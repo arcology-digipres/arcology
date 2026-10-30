@@ -355,7 +355,7 @@ Each derived artefact (e.g., decoded IMG from SCP) triggers its own analysis cha
 - **Fluxfox** (imgviz) - Flux visualisation
 - **HxCFE** - Flux conversion and visualisation
 - **Greaseweazle** (gw) - Sector image conversion
-- **DiscImageManager** - Acorn filesystem extraction
+- **acornfsextract** - Acorn DFS, ADFS, and FileStore AFS filesystem extraction
 - **7z** - DOS/FAT/ISO extraction
 
 ## API Endpoints

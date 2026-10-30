@@ -4,6 +4,7 @@ Analysis tools package.
 Contains wrappers for external analysis tools.
 """
 
+from .acorn import extract_acorn
 from .archives import (
     decompress_single_file,
     extract_7z,
@@ -46,7 +47,6 @@ from .documents import (
 )
 from .extraction import (
     enumerate_extracted_files,
-    extract_acorn_disc_image_manager,
     extract_dos_7z,
     extract_iso_7z,
     parse_acorn_filename,
@@ -113,7 +113,7 @@ __all__ = [
     'a2r_to_scp_gw',
     'sector_image_to_raw_greaseweazle',
     'sector_image_to_raw_greaseweazle_one_side',
-    'extract_acorn_disc_image_manager',
+    'extract_acorn',
     'extract_dos_7z',
     'extract_iso_7z',
     'enumerate_extracted_files',

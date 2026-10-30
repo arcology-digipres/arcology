@@ -26,7 +26,7 @@ from ..tools import (
     detect_fat_filesystem,
     enumerate_extracted_files,
     extract_7z,
-    extract_acorn_disc_image_manager,
+    extract_acorn,
     extract_arj,
     extract_dos_7z,
     extract_lha,
@@ -44,9 +44,59 @@ from ..tools import (
     read_fat_volume_label,
     read_zip_comment,
 )
-from ..tools.extraction import _parse_dim_report, convert_fcfs_to_raw
+from ..tools.acorn import acorn_volume_format
+from ..tools.extraction import convert_fcfs_to_raw
 from ..tools.iso9660 import parse_iso9660_pvd
 from ._common import analysis_handler, find_extraction_path, resolve_extraction_file
+
+
+def _register_acorn_volumes(worker, analysis_id, artefact, result, extract_dir,
+                            partition_index, started_at, build_details):
+    """Keep file paths and follow-ups scoped to each logical volume."""
+    total = 0
+    summaries = []
+    volume_details = []
+    worker._upload_extraction_tree(extract_dir)
+    for offset, volume in enumerate(result['volumes']):
+        root = Path(volume['output_dir'])
+        fs_type, description = acorn_volume_format(volume)
+        files = enumerate_extracted_files(
+            root, acorn=True, inf_metadata=volume['inf_metadata'],
+            extraction_started_at=started_at,
+            progress_callback=lambda done, count: worker.progress.start(
+                total=count, label='Hashing extracted files').update(done),
+        )
+        partition, path_to_id = worker.api.register_file_listing(
+            artefact['uuid'], files, fs_type,
+            label=volume.get('disc_name') or volume['partition'],
+            container_format=description, partition_index=partition_index + offset,
+            progress_callback=lambda posted, count: worker.progress.start(
+                total=count, label='Registering files').update(posted),
+        )
+        if not partition:
+            worker.fail_analysis(analysis_id, 'Could not register Acorn volume',
+                                 tool_name='acornfsextract', details=build_details())
+            return
+        relative = worker._relative_output_path(root)
+        detect_and_queue_archives(worker, artefact['uuid'], files, path_to_id,
+                                  partition['uuid'], extraction_path=relative)
+        worker.queue_partition_follow_ups(
+            artefact['uuid'], partition['uuid'], extraction_path=relative,
+            categories=present_content_categories(files),
+        )
+        file_count = sum(not f.get('is_directory') for f in files)
+        total += file_count
+        summaries.append(f"{volume['partition']}: {file_count} files")
+        volume_details.append({
+            **{k: v for k, v in volume.items() if k not in ('inf_metadata', 'output_dir')},
+            'partition_uuid': partition['uuid'],
+            'output_subdir': root.relative_to(extract_dir).as_posix(),
+        })
+    worker.complete_analysis(
+        analysis_id, tool_name='acornfsextract',
+        summary=f"Extracted {total} files ({'; '.join(summaries)})",
+        details=build_details({'volumes': volume_details}),
+    )
 
 
 def _apply_pling_renames(extract_dir: Path, rename_map: dict[str, str]) -> None:
@@ -687,10 +737,7 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     # are dropped to "unknown" by enumerate_extracted_files().
     extraction_started_at = datetime.now(timezone.utc)
 
-    # Determine filesystem type.
-    # Treat 'unknown' the same as an absent hint so that a successful DIM
-    # run can upgrade the filesystem type (fixes the case where
-    # PARTITION_DETECT couldn't identify the format but DIM can).
+    # Treat 'unknown' as an absent hint and let the extractor identify it.
     if filesystem and filesystem != 'unknown':
         fs_type = filesystem
     elif artefact_type == ArtefactType.ISO.value:
@@ -711,9 +758,9 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     # Choose extraction method based on filesystem hint
     is_acorn = False
     log.info(f"file_extraction: FS is '{fs_type}' on a {artefact_type} artefact")
-    if fs_type in ('dfs', 'adfs', 'acorn'):
-        result = extract_acorn_disc_image_manager(input_path, extract_dir)
-        all_results['dim'] = result
+    if fs_type in ('dfs', 'adfs', 'afs', 'acorn'):
+        result = extract_acorn(input_path, extract_dir)
+        all_results['acornfsextract'] = result
         is_acorn = True
     elif fs_type in ('fat', 'fat12', 'fat16', 'fat32', 'dos', 'msdos', 'iso9660'):
         result = extract_dos_7z(input_path, extract_dir)
@@ -721,8 +768,7 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     else:
         log.info(f"file_extraction: no usable filesystem hint ('{fs_type}'), probing")
         # No filesystem hint — read the boot-sector BPB first.  If the
-        # image is FAT12/16/32, skip DIM entirely and go straight to 7z:
-        # DIM can read DOS FAT images but produces double-extension names.
+        # image is FAT12/16/32, go straight to 7z.
         # We must NOT try 7z first without this check because 7z will
         # "succeed" on ADFS images containing ZIP files by extracting the
         # embedded ZIP rather than the actual disc filesystem.
@@ -730,8 +776,8 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
             result = extract_dos_7z(input_path, extract_dir)
             all_results['7z'] = result
         else:
-            result = extract_acorn_disc_image_manager(input_path, extract_dir)
-            all_results['dim'] = result
+            result = extract_acorn(input_path, extract_dir)
+            all_results['acornfsextract'] = result
             if result['success']:
                 is_acorn = True
             else:
@@ -758,6 +804,11 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         )
         return
 
+    if is_acorn:
+        _register_acorn_volumes(self, analysis_id, artefact, result, extract_dir,
+                                partition_index, extraction_started_at, _build_details)
+        return
+
     # For ISO 9660 artefacts: parse the ARCHIMEDES extension to obtain
     # per-file RISC OS filetypes from load/exec addresses.  Also enable
     # acorn='auto' so that any files whose names already carry a ',xxx'
@@ -777,9 +828,7 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         if iso_rename_map:
             _apply_pling_renames(extract_dir, iso_rename_map)
 
-    # DIM processes INF sidecar files during extraction and returns
-    # the collected metadata.  For non-DIM paths (DOS/ISO), no INFs
-    # are produced so the dict is empty.
+    # DOS/ISO extraction does not produce INF sidecars.
     inf_metadata = result.get('inf_metadata', {})
 
     # Enumerate extracted files to build file listing.
@@ -812,13 +861,9 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         except OSError as _e:
             log.warning(f"Could not write ISO metadata sidecar: {_e}")
 
-    # Extract disc metadata from DIM report output (if Acorn)
+    # Acorn volume metadata was handled above; DOS/ISO labels come from media.
     disc_name = None
     container_format = None
-    if is_acorn and result.get('process_output'):
-        metadata = _parse_dim_report(result['process_output'].get('stdout', ''))
-        disc_name = metadata.get('disc_name')
-        container_format = metadata.get('container_format')
 
     # For DOS/FAT images, read the volume label straight from the boot
     # sector / root directory.  7z does not surface this information, so
@@ -836,30 +881,11 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     if disc_name is None and fs_type == 'iso9660':
         disc_name = parse_iso9660_pvd(input_path).get('volume_identifier')
 
-    # When DIM reports a generic format ("Acorn ADFS Hard Disc") but
-    # PARTITION_DETECT already identified a specific subformat (e.g.
-    # "Acorn ADFS F"), prefer the more specific hint.  Also use the hint
-    # when DIM produced no container_format at all.
-    if hint_container_format and (
-        not container_format
-        or 'hard disc' in container_format.lower()
-    ):
+    if hint_container_format and not container_format:
         container_format = hint_container_format
 
-    # If fs_type is still 'unknown' but DIM identified the format via
-    # container_format, upgrade fs_type now.  This handles the case where
-    # PARTITION_DETECT could not identify the disc (fell back to 'unknown')
-    # but DIM succeeded and reported e.g. "Acorn ADFS E".
-    if fs_type == 'unknown' and container_format:
-        _cf_lower = container_format.lower()
-        if 'adfs' in _cf_lower:
-            fs_type = 'adfs'
-        elif 'dfs' in _cf_lower:
-            fs_type = 'dfs'
-
     # For DOS/FAT filesystems processed by 7z, construct a human-readable
-    # container_format so the UI hover tooltip is populated.  DIM sets this
-    # automatically for Acorn images; for DOS images DIM is never used.
+    # container_format so the UI hover tooltip is populated.
     if not container_format:
         _iso_and_fat_labels = {
             'iso9660': 'ISO 9660',
@@ -1148,7 +1174,7 @@ def process_archive_extract(self, analysis: dict, artefact: dict, work_dir: Path
             result = conv_result
         else:
             # Extract the converted image
-            result = extract_acorn_disc_image_manager(raw_path, temp_output_dir)
+            result = extract_acorn(raw_path, temp_output_dir)
     else:
         extractor = _NESTED_EXTRACTORS.get(archive_type)
         if extractor is None:

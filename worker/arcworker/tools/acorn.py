@@ -1,0 +1,96 @@
+"""Structured, multi-volume Acorn filesystem extraction."""
+
+import json
+from pathlib import Path
+from .base import exception_result, run_tool_with_output, tool_result
+from .extraction import process_inf_sidecars
+
+
+def acorn_volume_format(volume: dict) -> tuple[str, str]:
+    """Return the catalogue filesystem and an evidence-based description."""
+    fs = volume['filesystem']
+    if fs == 'FileCore':
+        return 'adfs', (
+            f"Acorn ADFS ({volume['map_type']} map, {volume['dir_type']} directories)"
+        )
+    if fs in ('AFS2', 'AFS3'):
+        return 'afs', f'Acorn {fs}'
+    if fs == 'DFS':
+        return 'dfs', 'Acorn DFS'
+    raise ValueError(f'Unsupported Acorn filesystem: {fs}')
+
+
+def _volumes(stdout: str) -> list[dict]:
+    volumes = json.loads(stdout)
+    if not isinstance(volumes, list) or not volumes:
+        raise ValueError('Expected a non-empty JSON volume list')
+    labels = set()
+    for volume in volumes:
+        label = volume['partition']
+        # Labels become directory components in multi-volume extractions.
+        if label not in ('ADFS', 'AFS', 'DFS') or label in labels:
+            raise ValueError(f'Invalid or duplicate volume label: {label!r}')
+        labels.add(label)
+        acorn_volume_format(volume)
+    return volumes
+
+
+def probe_acorn_volumes(input_path: Path) -> dict:
+    process_output = None
+    try:
+        result, process_output = run_tool_with_output([
+            'acornfsextract', 'info', str(input_path), '--format', 'json',
+        ], write_dirs=())
+        if result.returncode:
+            return tool_result(False, tool='acornfsextract',
+                               error='Unrecognised Acorn image', process_output=process_output)
+        return tool_result(True, tool='acornfsextract', process_output=process_output,
+                           volumes=_volumes(result.stdout))
+    except Exception:
+        return exception_result('acornfsextract', 'Cannot inspect Acorn volumes',
+                                process_output=process_output)
+
+
+def extract_acorn(input_path: Path, output_dir: Path) -> dict:
+    """Extract all volumes, preserving full-image addresses for ADFS/AFS hybrids."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    process_output = None
+    try:
+        result, process_output = run_tool_with_output([
+            'acornfsextract', 'extract', str(input_path), '--output', str(output_dir),
+            '--inf', '--format', 'json',
+        ], write_dirs=(output_dir,))
+        if result.returncode:
+            return tool_result(False, tool='acornfsextract',
+                               error='Acorn extraction failed', process_output=process_output)
+        volumes = _volumes(result.stdout)
+        all_metadata = {}
+        for volume in volumes:
+            root = output_dir / volume['partition'] if len(volumes) > 1 else output_dir
+            metadata = process_inf_sidecars(root)
+            for entry in metadata.values():
+                # INF contains native FileCore flags; the catalogue stores
+                # OS_File flags, as emitted by the previous extractor.
+                raw = entry.get('attributes')
+                if raw is not None:
+                    attrs = int(raw, 16)
+                    attrs = (attrs & 0x33) | ((attrs & 4) << 1) | (
+                        ((attrs & 0x40) >> 4) if volume['dir_type'] == 'old' else 0
+                    )
+                    if volume['filesystem'] == 'DFS':
+                        attrs |= 3  # DFS files are readable/writable unless locked.
+                    entry['attributes'] = f'{attrs:02X}' if attrs else None
+            volume['output_dir'] = str(root)
+            volume['inf_metadata'] = metadata
+            prefix = f"{volume['partition']}/" if len(volumes) > 1 else ''
+            all_metadata.update({prefix + path: entry for path, entry in metadata.items()})
+        return tool_result(True, tool='acornfsextract', process_output=process_output,
+                           output_dir=str(output_dir), volumes=volumes,
+                           inf_metadata=all_metadata,
+                           file_count=sum(v['files_extracted'] for v in volumes))
+    except Exception:
+        return exception_result('acornfsextract', 'Cannot extract Acorn volumes',
+                                process_output=process_output)
+
+
+# vim: ts=4 sw=4 et

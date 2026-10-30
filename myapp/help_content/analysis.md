@@ -58,7 +58,7 @@ If you upload an SCP and the queue looks empty, wait for track detection to fini
 | Analysis | What it does |
 |----------|-------------|
 | **PARTITION\_DETECT** | Identifies partitions and filesystems on the disc |
-| **FILE\_EXTRACTION** | Extracts all files from the disc image using DiscImageManager; registers the files for search |
+| **FILE\_EXTRACTION** | Extracts files using acornfsextract (Acorn DFS, ADFS, and FileStore AFS) or 7z (DOS/ISO); registers each volume's files for search |
 | **CHECKSUM\_COMPUTE** | Computes MD5, SHA-1, and SHA-256 hashes for every extracted file |
 | **FORMAT\_IDENTIFY** | Identifies the format of each extracted file using magic-byte detection |
 | **DISC\_PROTECTION\_DETECT** | Detects copy protection indicators: weak bits, CRC errors, ID mismatches, deleted data address marks |

@@ -1,0 +1,208 @@
+"""Acorn JSON adapter and logical-volume pipeline regressions."""
+
+import json
+import subprocess
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+from worker.arcworker.analyses import extraction, partition
+from worker.arcworker.tools import acorn
+
+
+def volume(label='ADFS', filesystem='FileCore', **extra):
+    return dict(partition=label, filesystem=filesystem, map_type='old',
+                dir_type='old', disc_name='Test', files_extracted=0, **extra)
+
+
+class TestAcornAdapter(unittest.TestCase):
+    def run_extract(self, rows, code=0, files=None):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        output = root / 'out'
+
+        def run(cmd, **kwargs):
+            self.assertEqual(kwargs['write_dirs'], (output,))
+            for name, contents in (files or {}).items():
+                path = output / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(contents)
+            stdout = json.dumps(rows).encode()
+            # Process logs may be truncated; parse the actual subprocess output.
+            return subprocess.CompletedProcess(cmd, code, stdout, b''), {'stdout': 'truncated'}
+
+        with patch.object(acorn, 'run_tool_with_output', side_effect=run):
+            return acorn.extract_acorn(root / 'input.img', output)
+
+    def test_empty_and_nonempty_hybrid_roots(self):
+        afs = volume('AFS', 'AFS3')
+        afs['files_extracted'] = 1
+        afs['dir_type'] = 'sequential'
+        result = self.run_extract([volume(), afs], files={
+            'AFS/hello': b'data',
+            'AFS/hello.inf': b'hello FFFABC00 00000000 00000004 95\n',
+        })
+        self.assertTrue(result['success'])
+        adfs, afs = result['volumes']
+        self.assertEqual(adfs['inf_metadata'], {})
+        self.assertEqual(afs['inf_metadata']['hello']['attributes'], '19')
+        self.assertTrue((Path(afs['output_dir']) / 'hello').exists())
+        self.assertFalse((Path(afs['output_dir']) / 'hello.inf').exists())
+
+    def test_native_locked_and_execute_flags(self):
+        result = self.run_extract([volume()], files={
+            'one': b'a', 'one.inf': b'one 00000000 00000000 00000001 45\n',
+        })
+        self.assertEqual(result['inf_metadata']['one']['attributes'], '0D')
+
+    def test_dfs_default_access(self):
+        dfs = volume('DFS', 'DFS')
+        dfs['dir_type'] = 'single-sided'
+        result = self.run_extract([dfs], files={
+            'one': b'a', 'one.inf': b'one 00000000 00000000 00000001 00\n',
+        })
+        self.assertEqual(result['inf_metadata']['one']['attributes'], '03')
+
+    def test_failure_even_if_partial_files_exist(self):
+        self.assertFalse(self.run_extract([volume()], code=1,
+                                         files={'partial': b'x'})['success'])
+
+    def test_invalid_volume_lists_fail(self):
+        for rows in ([], {}, [volume('../escape')], [volume(), volume()]):
+            with self.subTest(rows=rows):
+                self.assertFalse(self.run_extract(rows)['success'])
+
+    def test_valid_empty_disc_succeeds(self):
+        self.assertTrue(self.run_extract([volume()])['success'])
+
+
+class TestLogicalVolumes(unittest.TestCase):
+    def test_partition_detection_never_carves_hybrid_and_queues_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / 'disc.img'
+            image.write_bytes(bytes(1024))
+            worker = MagicMock()
+            worker.get_input_path.return_value = image
+            worker._decompression_info = None
+            with patch.multiple(partition,
+                                detect_acorn_partitions=MagicMock(return_value={'detected': False}),
+                                detect_acorn_adfs=MagicMock(return_value={'adfs_detected': True}),
+                                detect_fat_filesystem=MagicMock(return_value=None),
+                                detect_format_file_cmd=MagicMock(return_value={}),
+                                probe_acorn_volumes=MagicMock(return_value={
+                                    'success': True, 'volumes': [volume(), volume('AFS', 'AFS3')]}),
+                                extract_partition_range=MagicMock(),
+                                queue_extraction_or_protection_remove=MagicMock()):
+                partition.process_partition_detect(worker, {'id': 1}, {'uuid': 'art'}, root)
+                partition.extract_partition_range.assert_not_called()
+                partition.queue_extraction_or_protection_remove.assert_called_once()
+            details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
+            self.assertEqual([p['filesystem'] for p in details['partitions']], ['adfs', 'afs'])
+            worker.api.register_derived_artefact.assert_not_called()
+
+    def test_registration_and_followups_have_separate_roots(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            volumes = [volume(), volume('AFS', 'AFS3')]
+            for v in volumes:
+                path = root / v['partition']
+                path.mkdir()
+                v.update(output_dir=str(path), inf_metadata={})
+            (root / 'AFS' / 'hello').write_bytes(b'content')
+            worker = MagicMock()
+            worker.api.register_file_listing.side_effect = [({'uuid': 'p0'}, {}), ({'uuid': 'p1'}, {})]
+            worker._relative_output_path.side_effect = lambda p: str(p.relative_to(root))
+            with patch.object(extraction, 'detect_and_queue_archives') as archives:
+                extraction._register_acorn_volumes(
+                    worker, 1, {'uuid': 'art'}, {'volumes': volumes}, root, 3,
+                    datetime.now(timezone.utc), json.dumps,
+                )
+            calls = worker.api.register_file_listing.call_args_list
+            self.assertEqual([c.kwargs['partition_index'] for c in calls], [3, 4])
+            self.assertEqual(calls[0].args[1], [])
+            self.assertEqual(calls[1].args[1][0]['path'], 'hello')
+            self.assertEqual([c.kwargs['extraction_path'] for c in archives.call_args_list],
+                             ['ADFS', 'AFS'])
+            self.assertIn('Extracted 1 files', worker.complete_analysis.call_args.kwargs['summary'])
+            details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
+            self.assertEqual([(v['partition_uuid'], v['output_subdir'])
+                              for v in details['volumes']], [('p0', 'ADFS'), ('p1', 'AFS')])
+
+    def test_registration_failure_is_not_completed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = MagicMock()
+            worker.api.register_file_listing.return_value = (None, {})
+            v = volume(output_dir=tmp, inf_metadata={})
+            extraction._register_acorn_volumes(worker, 1, {'uuid': 'art'}, {'volumes': [v]},
+                                               Path(tmp), 0, datetime.now(timezone.utc),
+                                               lambda obj=None: json.dumps(obj))
+            worker.fail_analysis.assert_called_once()
+            worker.complete_analysis.assert_not_called()
+
+
+class TestAcornDownloads(unittest.TestCase):
+    def test_same_filename_resolves_only_within_owning_volume(self):
+        from arcology_shared.enums import AnalysisType, ArtefactType
+        from myapp.app import create_app
+        from myapp.database import (
+            Analysis,
+            AnalysisStatus,
+            Artefact,
+            ExtractedFile,
+            FilesystemType,
+            Item,
+            Partition,
+            StorageDirectory,
+        )
+        from myapp.extensions import db
+        from myapp.services.artefact_storage import resolve_extracted_file_path
+
+        app = create_app()
+        with tempfile.TemporaryDirectory() as tmp, app.app_context():
+            app.config['OUTPUT_FOLDER'] = tmp
+            root = Path(tmp) / 'extract'
+            for label in ('ADFS', 'AFS'):
+                (root / label).mkdir(parents=True)
+                (root / label / 'same').write_text(label)
+            # A flat file must not shadow either volume's file.
+            (root / 'same').write_text('wrong root')
+            db.create_all()
+            try:
+                item = Item(name='Hybrid')
+                db.session.add(item)
+                db.session.flush()
+                art = Artefact(item_id=item.id, label='Hybrid',
+                               artefact_type=ArtefactType.RAW_SECTOR,
+                               storage_directory=StorageDirectory.UPLOADS,
+                               storage_path='hybrid.img', original_filename='hybrid.img')
+                db.session.add(art)
+                db.session.flush()
+                parts = [Partition(artefact_id=art.id, partition_index=i, filesystem=fs)
+                         for i, fs in enumerate((FilesystemType.ADFS, FilesystemType.AFS))]
+                db.session.add_all(parts)
+                db.session.flush()
+                analysis = Analysis(
+                    artefact_id=art.id, analysis_type=AnalysisType.FILE_EXTRACTION,
+                    status=AnalysisStatus.COMPLETED, tool_name='acornfsextract',
+                    output_path=str(root), details=json.dumps({'volumes': [
+                        {'partition_uuid': p.uuid, 'output_subdir': label}
+                        for p, label in zip(parts, ('ADFS', 'AFS'), strict=True)
+                    ]}),
+                )
+                db.session.add(analysis)
+                for p, label in zip(parts, ('ADFS', 'AFS'), strict=True):
+                    ef = ExtractedFile(partition_id=p.id, filename='same', path='same')
+                    db.session.add(ef)
+                    db.session.flush()
+                    self.assertEqual(resolve_extracted_file_path(ef), str(root / label / 'same'))
+                (root / 'AFS' / 'same').unlink()
+                self.assertIsNone(resolve_extracted_file_path(ef))
+            finally:
+                db.session.remove()
+                db.drop_all()
+
+
+# vim: ts=4 sw=4 et
