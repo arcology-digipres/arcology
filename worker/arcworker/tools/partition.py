@@ -1288,6 +1288,29 @@ _FAT_VALID_MEDIA = frozenset({
 })
 
 
+def detect_non_acorn_filesystem(input_path: Path) -> str | None:
+    """Recognise signature-backed whole-volume formats before weak DFS guesses."""
+    try:
+        with input_path.open('rb') as stream:
+            boot = stream.read(512)
+            stream.seek(0x8000)
+            iso = stream.read(7)
+        fat = detect_fat_filesystem(boot)
+        if fat:
+            return fat
+        if (len(boot) == 512 and boot[3:11] == b'NTFS    '
+                and boot[510:512] == b'\x55\xaa'
+                and int.from_bytes(boot[11:13], 'little') in (256, 512, 1024, 2048, 4096)
+                and boot[13] in (1, 2, 4, 8, 16, 32, 64, 128)
+                and int.from_bytes(boot[40:48], 'little') > 0):
+            return 'ntfs'
+        if iso == b'\x01CD001\x01':
+            return 'iso9660'
+    except OSError:
+        pass
+    return None
+
+
 def detect_fat_filesystem(source: bytes | Path) -> str | None:
     """
     Identify a FAT12/16/32 filesystem from a raw disc image.

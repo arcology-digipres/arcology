@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from .base import exception_result, run_tool_with_output, tool_result
 from .extraction import process_inf_sidecars
-from .partition import detect_acorn_adfs
+from .partition import detect_acorn_adfs, detect_non_acorn_filesystem
 
 
 def acorn_volume_format(volume: dict) -> tuple[str, str]:
@@ -40,6 +40,9 @@ def _volumes(stdout: str) -> list[dict]:
 
 def _identify_subformat(volumes: list[dict], input_path: Path) -> list[dict]:
     """Keep validated standard formats when the two parsers agree on structure."""
+    if (all(v['filesystem'] == 'DFS' for v in volumes)
+            and detect_non_acorn_filesystem(input_path)):
+        raise ValueError('DFS heuristic conflicts with a recognised non-Acorn filesystem')
     if any(v['filesystem'] == 'FileCore' for v in volumes):
         detected = detect_acorn_adfs(input_path)
         for volume in volumes:

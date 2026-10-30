@@ -23,7 +23,6 @@ from arcology_shared.hints import HintKey
 from ..config import MAX_ARCHIVE_DEPTH, log
 from ..tools import (
     decompress_single_file,
-    detect_fat_filesystem,
     enumerate_extracted_files,
     extract_7z,
     extract_acorn,
@@ -766,17 +765,20 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         result = extract_acorn(input_path, extract_dir)
         all_results['acornfsextract'] = result
         is_acorn = True
-    elif fs_type in ('fat', 'fat12', 'fat16', 'fat32', 'dos', 'msdos', 'iso9660'):
+    elif fs_type != 'unknown':
         result = extract_dos_7z(input_path, extract_dir)
         all_results['7z'] = result
     else:
         log.info(f"file_extraction: no usable filesystem hint ('{fs_type}'), probing")
-        # No filesystem hint — read the boot-sector BPB first.  If the
-        # image is FAT12/16/32, go straight to 7z.
+        # Prefer recognised filesystem signatures to heuristic DFS detection.
         # We must NOT try 7z first without this check because 7z will
         # "succeed" on ADFS images containing ZIP files by extracting the
         # embedded ZIP rather than the actual disc filesystem.
-        if detect_fat_filesystem(input_path):
+        from ..tools.partition import detect_non_acorn_filesystem
+
+        detected_fs = detect_non_acorn_filesystem(input_path)
+        if detected_fs:
+            fs_type = detected_fs
             result = extract_dos_7z(input_path, extract_dir)
             all_results['7z'] = result
         else:

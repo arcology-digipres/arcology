@@ -16,6 +16,60 @@ def volume(label='ADFS', filesystem='FileCore', **extra):
                 dir_type='old', disc_name='Test', files_extracted=0, **extra)
 
 
+def ntfs_boot():
+    boot = bytearray(512)
+    boot[3:11] = b'NTFS    '
+    boot[11:13] = (512).to_bytes(2, 'little')
+    boot[13] = 8
+    boot[40:48] = (32768).to_bytes(8, 'little')
+    boot[510:512] = b'\x55\xaa'
+    return boot
+
+
+class TestFilesystemDispatch(unittest.TestCase):
+    def test_non_acorn_hints_and_signatures_bypass_dfs(self):
+        for hint, contents in (
+            ('ntfs', ntfs_boot()), ('unknown', ntfs_boot()),
+            ('unknown', bytes(0x8000) + b'\x01CD001\x01'),
+            ('hfs', bytes(512)),
+        ):
+            with self.subTest(hint=hint, size=len(contents)), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                image = root / 'disc.img'
+                image.write_bytes(contents)
+                worker = MagicMock()
+                worker._resolve_partition_image.return_value = image
+                with patch('worker.arcworker.utils.paths.get_output_path', return_value=root / 'out'), \
+                        patch.object(extraction, 'extract_acorn') as acorn_extract, \
+                        patch.object(extraction, 'extract_dos_7z', return_value={
+                            'success': False, 'error': 'test stops after dispatch',
+                        }) as seven_zip:
+                    extraction.process_file_extraction(worker, {
+                        'id': 1, 'hints': json.dumps({'filesystem': hint}),
+                    }, {'uuid': 'art', 'artefact_type': 'raw_sector'}, root)
+                seven_zip.assert_called_once_with(image, root / 'out')
+                acorn_extract.assert_not_called()
+
+    def test_acorn_with_embedded_zip_is_not_sent_to_7z(self):
+        from ci.test_adfs_detection import _old_map
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / 'disc.img'
+            image.write_bytes(_old_map(163840) + b'PK\x03\x04embedded archive')
+            worker = MagicMock()
+            worker._resolve_partition_image.return_value = image
+            with patch('worker.arcworker.utils.paths.get_output_path', return_value=root / 'out'), \
+                    patch.object(extraction, 'extract_acorn', return_value={'success': True}), \
+                    patch.object(extraction, '_register_acorn_volumes') as register, \
+                    patch.object(extraction, 'extract_dos_7z') as seven_zip:
+                extraction.process_file_extraction(worker, {'id': 1}, {
+                    'uuid': 'art', 'artefact_type': 'raw_sector',
+                }, root)
+            register.assert_called_once()
+            seven_zip.assert_not_called()
+
+
 class TestAcornAdapter(unittest.TestCase):
     def run_extract(self, rows, code=0, files=None):
         temporary = tempfile.TemporaryDirectory()
@@ -77,6 +131,18 @@ class TestAcornAdapter(unittest.TestCase):
     def test_valid_empty_disc_succeeds(self):
         self.assertTrue(self.run_extract([volume()])['success'])
 
+    def test_dfs_guess_rejected_for_ntfs_but_empty_dfs_preserved(self):
+        for contents, expected in ((ntfs_boot(), False), (bytes(512), True)):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                image = root / 'disc.img'
+                image.write_bytes(contents)
+                completed = subprocess.CompletedProcess([], 0,
+                    json.dumps([volume('DFS', 'DFS')]).encode(), b'')
+                with patch.object(acorn, 'run_tool_with_output', return_value=(completed, {})):
+                    self.assertEqual(acorn.probe_acorn_volumes(image)['success'], expected)
+                    self.assertEqual(acorn.extract_acorn(image, root / 'out')['success'], expected)
+
     def test_standard_labels_survive_probe_and_extraction(self):
         from ci.test_adfs_detection import _new_map
 
@@ -102,18 +168,17 @@ class TestAcornAdapter(unittest.TestCase):
 
 
 class TestLogicalVolumes(unittest.TestCase):
-    def detect_with_weak_dfs(self, table, adfs=None):
+    def detect_with_weak_dfs(self, table, adfs=None, contents=None):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             image = root / 'disc.img'
-            image.write_bytes(bytes(4096))
+            image.write_bytes(contents if contents is not None else bytes(4096))
             worker = MagicMock()
             worker.get_input_path.return_value = image
             worker._decompression_info = None
             with patch.multiple(partition,
                                 detect_acorn_partitions=MagicMock(return_value={'detected': False}),
                                 detect_acorn_adfs=MagicMock(return_value=adfs or {'adfs_detected': False}),
-                                detect_fat_filesystem=MagicMock(return_value=None),
                                 detect_format_file_cmd=MagicMock(return_value={}),
                                 probe_acorn_volumes=MagicMock(return_value={
                                     'success': True, 'volumes': [volume('DFS', 'DFS')]}),
@@ -145,6 +210,13 @@ class TestLogicalVolumes(unittest.TestCase):
         self.assertEqual(details['partitions'][0]['filesystem'], 'dfs')
         self.assertEqual(queued[0].args[3], 'dfs')
 
+    def test_ntfs_signature_overrides_weak_dfs(self):
+        details, calls, queued = self.detect_with_weak_dfs(
+            {'success': False}, contents=ntfs_boot())
+        self.assertEqual(calls, 1)
+        self.assertEqual(details['partitions'][0]['filesystem'], 'ntfs')
+        self.assertEqual(queued[0].args[3], 'ntfs')
+
     def test_weak_dfs_does_not_override_existing_filecore_evidence(self):
         details, calls, queued = self.detect_with_weak_dfs(
             {'success': False}, {'adfs_detected': True, 'container_format': 'Acorn ADFS S'})
@@ -163,7 +235,6 @@ class TestLogicalVolumes(unittest.TestCase):
             with patch.multiple(partition,
                                 detect_acorn_partitions=MagicMock(return_value={'detected': False}),
                                 detect_acorn_adfs=MagicMock(return_value={'adfs_detected': True}),
-                                detect_fat_filesystem=MagicMock(return_value=None),
                                 detect_format_file_cmd=MagicMock(return_value={}),
                                 probe_acorn_volumes=MagicMock(return_value={
                                     'success': True, 'volumes': [volume(), volume('AFS', 'AFS3')]}),

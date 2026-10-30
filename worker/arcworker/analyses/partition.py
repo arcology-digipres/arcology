@@ -18,11 +18,11 @@ from ..config import log
 from ..tools import (
     detect_acorn_adfs,
     detect_acorn_partitions,
-    detect_fat_filesystem,
     detect_format_file_cmd,
     detect_partitions_sfdisk,
 )
 from ..tools.acorn import acorn_volume_format, probe_acorn_volumes
+from ..tools.partition import detect_non_acorn_filesystem
 from ._common import analysis_handler
 from ._protections import queue_extraction_or_protection_remove
 
@@ -121,7 +121,8 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     # image intact and let a single extraction enumerate all of its volumes.
     logical_volumes = False
     weak_dfs_partitions = []
-    if not acorn_result['detected'] and not detect_fat_filesystem(input_path):
+    non_acorn_fs = detect_non_acorn_filesystem(input_path)
+    if not acorn_result['detected'] and not non_acorn_fs:
         volume_result = probe_acorn_volumes(input_path)
         results['acorn_volumes'] = volume_result
         if volume_result['success']:
@@ -161,13 +162,13 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     results['file'] = file_result
 
     # 5. If nothing detected, report whole disc as single unknown partition.
-    # Use boot-sector BPB parsing to identify FAT12/16/32 before falling
+    # Use filesystem signatures and BPB parsing to identify non-Acorn volumes before falling
     # back to 'unknown'.  The 'file' command output is intentionally not
     # used for this decision because its output format is not stable enough
     # for machine parsing.
     if not detected_partitions:
         file_size = input_path.stat().st_size
-        inferred_fs = detect_fat_filesystem(input_path) or 'unknown'
+        inferred_fs = non_acorn_fs or 'unknown'
         detected_partitions = [{
             'index': 0,
             'start_byte': 0,
