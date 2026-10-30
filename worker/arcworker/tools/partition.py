@@ -54,21 +54,22 @@ _DR_DISC_NAME = 0x16      # 10 bytes, CR or null terminated
 def _validate_filecore_boot_block_checksum(boot_block: bytes) -> bool:
     """Validate a 512-byte FileCore boot block checksum.
 
-    The checksum byte at offset 0x1FF is computed by walking backwards from
-    byte 0x1FE to 0x000, accumulating each byte with 8-bit carry propagation,
+    The checksum byte at offset 0x1FF is computed by walking forwards from
+    byte 0x000 to 0x1FE, accumulating each byte with 8-bit carry propagation,
     and storing the result at 0x1FF.  Simple modular addition (sum % 256)
     gives a different result whenever the running total carries, so it must
     not be used here.
 
-    Reference: partition_ics_idefs.md, "Boot Block Checksum" section.
+    Reference: filecore_guide.md, section 2.2 (PRM vol. 2, ch. 28).
     """
     if len(boot_block) < FILECORE_BOOT_BLOCK_SIZE:
         return False
     s = 0
-    for i in range(510, -1, -1):
-        s += boot_block[i]
-        s = (s & 0xFF) + (s >> 8)
-    return (s & 0xFF) == boot_block[511]
+    for byte in boot_block[:511]:
+        s += byte
+        if s > 255:
+            s = (s + 1) & 255
+    return s == boot_block[511]
 
 
 # =========================================================================
@@ -184,7 +185,7 @@ def parse_filecore_disc_record(disc_record: bytes) -> dict:
     Args:
         disc_record: The disc record itself, i.e.
             ``boot_block[FILECORE_BB_DISC_RECORD_OFFSET:]`` (disc address
-            &C00 + &1C0 on a whole disc).  At least 64 bytes for full coverage.
+            &C00 + &1C0 on a whole disc).  The on-disc record is 60 bytes.
 
     Returns:
         Dict of the raw fields plus the derived ``nzones``, ``disc_size`` (full
@@ -268,8 +269,8 @@ def _is_valid_filecore_disc_record(disc_record: bytes) -> bool:
 
     Two fields are checked:
 
-    * ``log2_sector_size`` (byte 0): must be one of 8, 9, 10, or 12,
-      corresponding to 256, 512, 1024, or 4096-byte sectors.  4096-byte
+    * ``log2_sector_size`` (byte 0): must be between 8 and 12,
+      corresponding to 256 through 4096-byte sectors.  2048/4096-byte
       sectors appear on Extended Format drives.  Any other value is not
       used by a real Filecore volume and almost certainly indicates that
       the boot block passed the checksum by coincidence.
@@ -281,7 +282,7 @@ def _is_valid_filecore_disc_record(disc_record: bytes) -> bool:
     """
     if len(disc_record) < 0x14:
         return False
-    if disc_record[0] not in (8, 9, 10, 12):
+    if disc_record[0] not in (8, 9, 10, 11, 12):
         return False
     disc_size = struct.unpack_from('<I', disc_record, _DR_DISC_SIZE)[0]
     return disc_size > 0
@@ -1042,198 +1043,182 @@ def detect_partitions_sfdisk(input_path: Path) -> dict:
 # =========================================================================
 
 def _determine_adfs_subformat(
-    adfs_variant: str | None,
-    boot_block_at: str | None,
+    map_type: str | None,
+    directory_type: str | None,
     disc_size: int,
-    header: bytes,
-    sbpr_offset: int | None,
+    disc_record: dict | None = None,
 ) -> str | None:
+    """Name standard formats only when structure and geometry agree.
+
+    Boot-block location does not distinguish E from F. Arbitrary hard-disc
+    geometry has no recoverable E/F letter (FileCore guide, sections 1–2).
     """
-    Determine the specific ADFS subformat (S, M, L, D, E, E+, F, F+).
-
-    Old-format (Hugo directories) variants are distinguished by disc size:
-      S: 40 tracks × 16 sectors × 256 B × 1 side = 163,840 B
-      M: 80 tracks × 16 sectors × 256 B × 1 side = 327,680 B
-      L: 80 tracks × 16 sectors × 256 B × 2 sides = 655,360 B
-      D: 80 tracks × 5 sectors × 1024 B × 2 sides = 819,200 B
-
-    New-format (SBPr directories) variants are distinguished by boot block
-    location (floppy vs hard disc) and the "big directory" flag:
-      E / E+: boot block at sector 0 (floppy)
-      F / F+: boot block at disc address &C00 (hard disc)
-
-    E+ and F+ use 4 KB "big directories".  They are identified by byte 5 of
-    the SBPr directory header being 0xFF (IsNewBigDir flag).
-
-    Returns one of 'S', 'M', 'L', 'D', 'E', 'E+', 'F', 'F+', or None.
-    """
-    if adfs_variant == 'old_map':
-        # Old-format ADFS: S, M, L, D — identified by disc size
-        if disc_size <= 163840:
-            return 'S'
-        elif disc_size <= 327680:
-            return 'M'
-        elif disc_size <= 655360:
-            return 'L'
-        else:
+    if map_type == 'old_map':
+        if directory_type == 'old':
+            return {163840: 'S', 327680: 'M', 655360: 'L'}.get(disc_size)
+        if directory_type == 'new' and disc_size == 819200:
             return 'D'
-
-    elif adfs_variant == 'new_map':
-        # New-format ADFS: E, E+, F, F+
-        # Check for big directories (E+ / F+): byte 5 of the SBPr header == 0xFF
-        is_plus = (
-            sbpr_offset is not None
-            and sbpr_offset + 6 <= len(header)
-            and header[sbpr_offset + 5] == 0xFF
-        )
-        if boot_block_at == 'C00':
-            return 'F+' if is_plus else 'F'
-        else:
-            # boot_block_at == 'sector0' or None (directory-only detection)
-            return 'E+' if is_plus else 'E'
-
+    elif map_type == 'new_map' and disc_record:
+        rec = disc_record
+        if directory_type == 'big' and rec['sector_size'] in (2048, 4096):
+            return 'G'
+        if (rec['density'] == 0 or rec['sector_size'] != 1024
+                or rec['heads'] != 2):
+            return None
+        geometry = (rec['sectors_per_track'], rec['nzones'], disc_size)
+        letter = {(5, 1, 819200): 'E', (10, 4, 1638400): 'F'}.get(geometry)
+        if letter and directory_type in ('new', 'big'):
+            return letter + ('+' if directory_type == 'big' else '')
     return None
 
 
+def _plausible_new_map_record(data: bytes, *, require_root: bool = True) -> dict | None:
+    """Validate a disc record, allowing an unused root in the zone-0 copy."""
+    if len(data) < 60 or not _is_valid_filecore_disc_record(data):
+        return None
+    rec = parse_filecore_disc_record(data[:60])
+    if not (1 <= rec['sectors_per_track'] <= 255 and rec['heads'] > 0
+            and 1 <= rec['idlen'] <= 21 and 1 <= rec['nzones']
+            and 0 <= rec['log2_bpmb'] <= 31
+            and 32 <= rec['zone_spare'] < rec['sector_size'] * 8
+            and (not require_root or rec['root_dir'] > 0)
+            and rec['format_version'] in (0, 1)
+            and rec['disc_size'] % rec['sector_size'] == 0):
+        return None
+    return rec
+
+
+def _filecore_zone_check(sector: bytes) -> int:
+    """Compute ZoneCheck, not the unrelated boot-block byte checksum."""
+    acc = carry = 0
+    for offset in range(len(sector) - 4, -1, -4):
+        total = acc + int.from_bytes(sector[offset:offset + 4], 'little') + carry
+        acc = total & 0xFFFFFFFF
+        carry = int(total > 0xFFFFFFFF)
+    acc = (acc - sector[0]) & 0xFFFFFFFF
+    acc ^= acc >> 16
+    acc ^= acc >> 8
+    return acc & 255
+
+
+def _old_map_directory(header: bytes) -> tuple[str | None, int | None]:
+    """Match a complete fixed-location root, including its validation tail."""
+    for root, size, kind in ((0x200, 0x500, 'old'), (0x400, 0x800, 'new')):
+        directory = header[root:root + size]
+        if len(directory) != size:
+            continue
+        magic = directory[1:5]
+        if (magic in ((b'Hugo',) if kind == 'old' else (b'Hugo', b'Nick'))
+                and directory[-5:-1] == magic
+                and directory[0] == directory[-6]):
+            return kind, root
+    return None, None
+
+
 def detect_acorn_adfs(input_path: Path) -> dict:
-    """
-    Detect Acorn ADFS filesystem by checking for known signatures.
+    """Probe FileCore structure using bounded reads; do not guess HD letters.
 
-    Checks for:
-    - ADFS boot block checksum (sum of first 512 bytes == 0 mod 256)
-    - ADFS disc record heuristics at &C00 (when checksum fails but disc
-      record fields pass stricter validation)
-    - "Hugo" signature (old-format ADFS directories: ADFS-S, M, L, D)
-    - "SBPr" / "Nick" signatures (new-format ADFS directories: ADFS-E, E+, F, F+)
-
-    A valid FAT BPB at sector 0 takes priority over all ADFS signatures.
-    The ADFS checksum is only a 1-in-256 coincidence for any 512-byte block,
-    while a matching FAT BPB requires several independent fields to be in
-    range simultaneously.  Returning early here prevents DOS FAT discs whose
-    sector-6 data happens to pass the Filecore checksum from being
-    misidentified as ADFS.
-
-    Args:
-        input_path: Path to raw disc image
-
-    Returns:
-        Result dict with detection info including ``adfs_subformat`` ('S', 'M',
-        'L', 'D', 'E', 'E+', 'F', 'F+') when determinable.
+    New-map directory type comes from the disc record, so roots beyond the
+    probe window and Hugo roots cannot be mistaken for old-map media.
+    Damaged checksums remain recoverable, with warnings and no format letter.
     """
     try:
         file_size = input_path.stat().st_size
-        # Read first 16KB - enough to cover boot block and start of root directory
-        read_size = min(file_size, 16384)
-
         with open(input_path, 'rb') as f:
-            header = f.read(read_size)
+            header = f.read(min(file_size, 16384))
 
         signatures = []
+        warnings = []
         adfs_variant = None
-        # Track boot block locations independently; &C00 takes priority over
-        # sector 0 when determining floppy vs hard-disc subformat because the
-        # sector-0 checksum has a 1-in-256 false-positive rate whereas the
-        # disc-record validation at &C00 is much stronger.
-        boot_block_sector0 = False
-        boot_block_C00 = False
-        sbpr_offset = None  # offset of first SBPr directory header found
+        directory_type = None
+        boot_block_at = None
+        disc_record = None
+        checksum_valid = None
+        root_offset = None
+        declared_size = None
+        boot_block = header[0xC00:0xE00]
+        candidate = _plausible_new_map_record(boot_block[0x1C0:])
+        if candidate:
+            disc_record = candidate
+            boot_block_at = 'C00'
+            checksum_valid = _validate_filecore_boot_block_checksum(boot_block)
+            signatures.append('FileCore disc record at &DC0 (boot block at &C00)')
+        elif detect_fat_filesystem(header[:512]) is None:
+            candidate = _plausible_new_map_record(header[4:64])
+            # Only a single-zone map belongs at zero. Multi-zone maps move.
+            if candidate and candidate['nzones'] == 1:
+                sector = header[:candidate['sector_size']]
+                if len(sector) == candidate['sector_size']:
+                    disc_record = candidate
+                    boot_block_at = 'sector0'
+                    checksum_valid = _filecore_zone_check(sector) == sector[0]
+                    signatures.append('FileCore disc record at &4 (zone 0 map)')
 
-        # Check ADFS boot block checksum at sector 0 (floppy new-map formats:
-        # D, E, E+).  Sector 0 on a floppy holds the zone-0 map block; the
-        # disc record is at byte 4 of that block.
-        #
-        # Skip this check when sector 0 contains a FAT BPB: both structures
-        # occupy the same physical sector so they are mutually exclusive, and
-        # a real FAT BPB is a much stronger identifier than an 8-bit checksum.
-        # (The 0xC00 check below is for a different sector and is unaffected.)
-        if len(header) >= 512 and detect_fat_filesystem(header[:512]) is None:
-            if sum(header[0:512]) & 0xFF == 0:
-                if _is_valid_filecore_disc_record(header[4:]):
-                    signatures.append('Valid ADFS boot block checksum (sector 0)')
-                    adfs_variant = 'new_map'
-                    boot_block_sector0 = True
-
-        # Check ADFS boot block checksum at disc address 0xC00 (hard-disc
-        # new-map formats: F, F+).  The disc record lives at +0x1C0 within
-        # this 512-byte boot block.
-        #
-        # No FAT BPB guard here: the FAT BPB is always in sector 0, which is
-        # a completely different sector from 0xC00.  A disc reformatted from
-        # FAT to ADFS may still carry the old BPB in sector 0 while having a
-        # genuine Filecore boot block here.  Validate the disc record instead
-        # of relying on the checksum alone to avoid coincidental matches.
-        if len(header) >= 0xC00 + 512:
-            boot_block = header[0xC00:0xC00 + 512]
-            if sum(boot_block) & 0xFF == 0:
-                if _is_valid_filecore_disc_record(boot_block[FILECORE_BB_DISC_RECORD_OFFSET:]):
-                    signatures.append('Valid ADFS boot block checksum (disc address &C00)')
-                    adfs_variant = 'new_map'
-                    boot_block_C00 = True
-            elif _is_valid_filecore_disc_record_strict(boot_block):
-                # Checksum failed but the disc record fields are
-                # individually valid.  Some ADFS formatters or disc
-                # utilities produce boot blocks with incorrect checksums;
-                # accept them via stricter disc record validation.
-                signatures.append('Valid ADFS disc record without checksum (disc address &C00)')
-                adfs_variant = 'new_map'
-                boot_block_C00 = True
-
-        # Check for old-format directory signature "Hugo".
-        # "Hugo" appears at byte 1 of the directory header (after the master
-        # sequence number) and again near the end of the directory tail.
-        #
-        # Root directory location depends on sector size:
-        #   - 256-byte sectors (floppy S/M/L/D): root at 0x200
-        #       header Hugo: 0x201
-        #       tail Hugo (1280-byte dir): 0x6CB  (0x200 + 0x4CB)
-        #       tail Hugo (2048-byte dir): 0x9FB  (0x200 + 0x7FB)
-        #   - 512-byte sectors (hard disc, D+ variants): root at 0x400
-        #       header Hugo: 0x401
-        #       tail Hugo (1280-byte dir): 0x8CB  (0x400 + 0x4CB)
-        #       tail Hugo (2048-byte dir): 0xBFB  (0x400 + 0x7FB)
-        #
-        # 0x4CB is also checked for images where the directory starts at byte 0
-        # (non-standard but seen in some extracted/synthetic images).
-        for offset in [0x201, 0x401, 0x4CB, 0x6CB, 0x8CB, 0x9FB, 0xBFB]:
-            if offset + 4 <= len(header) and header[offset:offset + 4] == b"Hugo":
-                signatures.append(f'"Hugo" at 0x{offset:X} (old-format directory)')
+        if disc_record:
+            if boot_block_at == 'C00':
+                # The boot copy locates the map; zone 0 has authoritative
+                # extended metadata, often absent from the boot copy.
+                rec = disc_record
+                middle = rec['nzones'] // 2
+                map_units = max(0, middle * (rec['sector_size'] * 8 - rec['zone_spare']) - 480)
+                map_offset = map_units << rec['log2_bpmb']
+                for offset in (map_offset, map_offset + rec['nzones'] * rec['sector_size']):
+                    if offset + rec['sector_size'] > file_size:
+                        continue
+                    with open(input_path, 'rb') as f:
+                        f.seek(offset)
+                        sector = f.read(rec['sector_size'])
+                    # Only the boot copy supplies the root SIN. Zone 0 may
+                    # leave it zero while carrying authoritative big-dir metadata.
+                    zone_rec = _plausible_new_map_record(sector[4:64], require_root=False)
+                    geometry = ('sector_size', 'sectors_per_track', 'heads', 'idlen',
+                                'log2_bpmb', 'nzones', 'zone_spare', 'disc_size')
+                    if (zone_rec and _filecore_zone_check(sector) == sector[0]
+                            and all(zone_rec[key] == rec[key] for key in geometry)):
+                        disc_record['format_version'] = zone_rec['format_version']
+                        signatures.append(f'Validated zone 0 disc record at 0x{offset + 4:X}')
+                        break
+            adfs_variant = 'new_map'
+            directory_type = 'big' if disc_record['format_version'] == 1 else 'new'
+            declared_size = disc_record['disc_size']
+            if not checksum_valid:
+                warnings.append('FileCore checksum failed; using plausible disc record for recovery')
+        else:
+            directory_type, root_offset = _old_map_directory(header)
+            if directory_type:
                 adfs_variant = 'old_map'
+                declared_size = int.from_bytes(header[0xFC:0xFF], 'little') * 256
+                signatures.append(f'Old-map {directory_type} root directory at 0x{root_offset:X}')
 
-        # Check for new-format directory header "SBPr"
-        # Scan sector-aligned offsets in the first 16KB
-        for offset in range(0, len(header) - 4, 512):
-            if header[offset:offset + 4] == b"SBPr":
-                signatures.append(f'"SBPr" at 0x{offset:X} (new-format directory)')
-                if not adfs_variant:
-                    adfs_variant = 'new_map'
-                if sbpr_offset is None:
-                    sbpr_offset = offset
-                break
-
-        # Check for new-format directory tail "Nick".
-        # Offsets mirror the Hugo tail offsets above, covering both 256-byte
-        # and 512-byte sector layouts.
-        for offset in [0x4CB, 0x6CB, 0x7FF, 0x8CB, 0x9FB, 0xBFF, 0xBFB]:
-            if offset + 4 <= len(header) and header[offset:offset + 4] == b"Nick":
-                signatures.append(f'"Nick" at 0x{offset:X} (new-format directory tail)')
-                if not adfs_variant:
-                    adfs_variant = 'new_map'
-
-        # &C00 boot block takes priority over sector-0 boot block for
-        # floppy/hard-disc subformat classification.
-        boot_block_at = 'C00' if boot_block_C00 else ('sector0' if boot_block_sector0 else None)
-
-        adfs_subformat = _determine_adfs_subformat(
-            adfs_variant, boot_block_at, file_size, header, sbpr_offset,
-        ) if adfs_variant else None
+        if declared_size and declared_size != file_size:
+            warnings.append(f'Declared size {declared_size} differs from image size {file_size}')
+        # Exact capacities are evidence only for complete, standard media.
+        adfs_subformat = None
+        if declared_size == file_size and checksum_valid is not False:
+            adfs_subformat = _determine_adfs_subformat(
+                adfs_variant, directory_type, declared_size, disc_record,
+            )
+        container_format = None
+        if adfs_subformat:
+            container_format = f'Acorn ADFS {adfs_subformat}'
+        elif adfs_variant:
+            map_label = 'old map' if adfs_variant == 'old_map' else 'new map'
+            container_format = f'Acorn ADFS ({map_label}, {directory_type} directories)'
 
         return {
             'adfs_detected': len(signatures) > 0,
             'adfs_variant': adfs_variant,
             'adfs_subformat': adfs_subformat,
+            'directory_type': directory_type,
+            'disc_record': disc_record,
+            'declared_disc_size': declared_size,
+            'root_offset': root_offset,
+            'checksum_valid': checksum_valid,
+            'container_format': container_format,
             'boot_block_at': boot_block_at,
             'disc_size': file_size,
             'signatures': signatures,
+            'warnings': warnings,
         }
 
     except Exception as e:
