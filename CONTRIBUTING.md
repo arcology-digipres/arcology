@@ -109,7 +109,7 @@ The worker is a standalone Python process that polls the web app's REST API for 
 |---------------|-------|-------------|
 | `FLUX_VISUALISATION` | Fluxfox, HxCFE | Generates graphical plots of magnetic flux data |
 | `FLUX_DECODE` | HxCFE, Greaseweazle | Converts flux images to sector formats (IMD, HFE, IMG) |
-| `FILE_EXTRACTION` | 7z, DiscImageManager | Extracts files, registers the listing, and detects archives inline (queues `ARCHIVE_EXTRACT`) |
+| `FILE_EXTRACTION` | 7z, acornfsextract | Extracts files, registers each volume's listing, and detects archives inline (queues `ARCHIVE_EXTRACT`) |
 | `ARCHIVE_EXTRACT` | 7z, ArcFS tools | Extracts nested archives and registers contained files |
 | `METADATA_EXTRACT` | (built-in) | Computes hashes and extracts format metadata |
 | `PARTITION_DETECT` | sfdisk, ADFS signature detection, `file` | Detects partitions and filesystem types |

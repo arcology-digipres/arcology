@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from worker.arcworker.tools import archives, documents, extraction, flux, images_common, media_transcode  # noqa: E402
+from worker.arcworker.tools.acorn import extract_acorn  # noqa: E402
 from worker.arcworker.tools.base import run_tool  # noqa: E402
 from worker.arcworker.tools.process import check_sandbox  # noqa: E402
 
@@ -38,7 +39,7 @@ def main():
         payload.write_text('sandbox compatibility\n')
         # Exercise runtime startup, including Java and tools without encoders.
         for cmd in (
-            ['riscosarc'], ['tbafs-extractor', '--help'], ['DiscImageManager', '--help'],
+            ['riscosarc'], ['tbafs-extractor', '--help'], ['acornfsextract', '--help'],
             ['imgviz', '--help'], ['hxcfe', '-help'], ['gw', '--help'],
             ['wmf-cli', '--help'], ['/opt/dexvert/emf2svg.py', '--help'],
             ['replay-transcode', '--help'], ['fcfs2raw', '--help'],
@@ -124,8 +125,8 @@ def main():
         disk[512:517] = b'hello'
         ssd = source / 'sample.ssd'
         ssd.write_bytes(disk)
-        successful(extraction.extract_acorn_disc_image_manager(ssd, root / 'dim'))
-        assert any(p.read_bytes() == b'hello' for p in (root / 'dim').rglob('*') if p.is_file())
+        successful(extract_acorn(ssd, root / 'acorn'))
+        assert any(p.read_bytes() == b'hello' for p in (root / 'acorn').rglob('*') if p.is_file())
         hfe = root / 'sample.hfe'
         result = run_tool(['gw', 'convert', '--format', 'acorn.dfs.ss', str(ssd), str(hfe)],
                           write_dirs=(root,))
@@ -137,7 +138,7 @@ def main():
         fcfs.write_bytes(bytes(disk) + b'FCFS' + bytes(252))
         successful(extraction.convert_fcfs_to_raw(fcfs, root / 'sample.raw'))
         assert (root / 'sample.raw').read_bytes() == bytes(disk)
-        print('DIM, Greaseweazle, HxCFE, Fluxfox, FCFS: OK', flush=True)
+        print('acornfsextract, Greaseweazle, HxCFE, Fluxfox, FCFS: OK', flush=True)
 
         # ImageMagick's temporary/cache paths and ffmpeg/ffprobe intermediates.
         image = source / 'image.ppm'

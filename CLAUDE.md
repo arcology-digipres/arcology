@@ -566,7 +566,7 @@ Flask-Login, Flask-WTF, bootstrap-flask, bcrypt, python-dotenv, requests,
 psycopg2-binary, watchdog.
 
 Worker external tools (compiled in the worker Dockerfile): Fluxfox (Rust), HxCFE
-(C), Greaseweazle (Python), DiscImageManager (Pascal), 7z, fcfs2raw,
+(C), Greaseweazle (Python), acornfsextract (Rust), 7z, fcfs2raw,
 scotch `replay-transcode` + ffmpeg (Acorn Replay → MP4; see
 `doc/REPLAY_TRANSCODE.md`).
 

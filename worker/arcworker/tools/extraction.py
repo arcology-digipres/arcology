@@ -4,15 +4,11 @@ File extraction tools.
 Tools for listing and extracting files from disk images.
 Supports:
 - 7z - DOS/FAT, ISO, and many archive formats
-- Disc Image Manager - Acorn DFS/ADFS filesystems
 """
 
 import hashlib
 import logging
-import os
 import re
-import shutil
-import tempfile
 from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -38,125 +34,6 @@ def _decode_dos_cp850(data: bytes) -> str:
     to normalize_extracted_filenames() instead.
     """
     return data.decode('cp850')
-
-
-# Debugging option: if True, scripts and output files will not be deleted.
-_DEBUG_KEEP_OUTFILES = False
-
-
-def extract_acorn_disc_image_manager(input_path: Path, output_dir: Path) -> dict:
-    """
-    Extract files from Acorn DFS/ADFS disc image using Disc Image Manager.
-
-    DIM produces INF sidecar files alongside extracted data files.  These are
-    processed in-place: metadata is collected, files are renamed from
-    DOS-encoded names to BBC originals, and the INF files are deleted.
-
-    Args:
-        input_path: Path to Acorn disc image
-        output_dir: Directory for extracted files
-
-    Returns:
-        Result dict with success status, file count, output directory, and process_output
-    """
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    # Create DIM script
-    script_content = f"""config Allow_Damaged_ADFS true
-insert {input_path}
-report
-chdir {output_dir}
-extract *
-exit
-"""
-
-    with tempfile.NamedTemporaryFile(mode='w', suffix='.dim', delete=False) as f:
-        f.write(script_content)
-        script_path = f.name
-
-    process_output = None
-    try:
-        cmd = [
-            'DiscImageManager',
-            '-s', script_path
-        ]
-        result, process_output = run_tool_with_output(cmd, write_dirs=(output_dir,))
-        process_output['script'] = script_content
-
-        # DIM can read DOS FAT12/16/32 images but produces double-extension
-        # filenames (e.g. E002.ZIP → E002.ZIP.ZIP).  Detect this via the
-        # 'report' output line "Container format: DOS ..." and reject it so
-        # the caller falls through to extract_dos_7z.  The check is line-based
-        # to avoid false positives from files named e.g. "The DOS FAT".
-        stdout_text = process_output.get('stdout', '') if process_output else ''
-        if any(line.strip().startswith('Container format: DOS')
-               for line in stdout_text.splitlines()):
-            shutil.rmtree(output_dir, ignore_errors=True)
-            return tool_result(
-                False, tool='DiscImageManager',
-                error='DOS FAT filesystem — not an Acorn image',
-                process_output=process_output,
-            )
-
-        # Pre-process extracted files before counting:
-        # 1. Normalise RISC OS Latin-1 byte sequences in filenames to Unicode.
-        # 2. Process INF sidecar files (extract metadata, rename DOS-encoded
-        #    filenames to BBC originals, delete the .inf files).
-        # Both must happen before enumerate_extracted_files() or any
-        # downstream tool receives these paths.
-        extracted_files = list(output_dir.rglob('*'))
-        has_files = any(f.is_file() for f in extracted_files)
-
-        inf_metadata = {}
-        if has_files:
-            normalize_extracted_filenames(output_dir)
-            inf_metadata = process_inf_sidecars(output_dir)
-
-        file_count = sum(1 for f in output_dir.rglob('*') if f.is_file())
-
-        if file_count > 0:
-            return tool_result(
-                True, tool='DiscImageManager',
-                process_output=process_output,
-                output_dir=str(output_dir),
-                file_count=file_count,
-                inf_metadata=inf_metadata,
-                summary=f'Extracted {file_count} files from Acorn disc image',
-            )
-
-        # No files extracted.  Distinguish a valid-but-empty disc (DIM read
-        # the image successfully) from a genuine failure (unrecognised format).
-        # DIM prints "… image read OK." on success regardless of file count.
-        stdout = ''
-        if process_output:
-            stdout = process_output.get('stdout', '')
-        dim_read_ok = result.returncode == 0 and 'read OK' in stdout
-
-        if dim_read_ok:
-            return tool_result(
-                True, tool='DiscImageManager',
-                process_output=process_output,
-                output_dir=str(output_dir),
-                file_count=0,
-                summary='Acorn disc image is valid but contains no files',
-            )
-
-        return tool_result(
-            False, tool='DiscImageManager',
-            error='No files extracted - may not be Acorn format',
-            process_output=process_output,
-        )
-
-    except Exception:
-        # Ensure process output is logged even when extraction fails
-        return exception_result(
-            'DiscImageManager', 'Error extracting from disc image',
-            process_output=process_output,
-        )
-
-    finally:
-        if not _DEBUG_KEEP_OUTFILES:
-            os.unlink(script_path)
 
 
 def extract_dos_7z(input_path: Path, output_dir: Path) -> dict:
@@ -805,36 +682,6 @@ def process_inf_sidecars(output_dir: Path) -> dict[str, dict]:
         metadata[display_rel] = parsed
 
     return metadata
-
-
-def _parse_dim_report(output: str) -> dict:
-    """
-    Parse Disc Image Manager report output to extract disc metadata.
-
-    Args:
-        output: DIM process output containing report data
-
-    Returns:
-        Dict with 'disc_name' and 'container_format' if found
-    """
-    result = {}
-
-    for line in output.split('\n'):
-        line = line.strip()
-
-        # Extract disc name (e.g., "Disc Name: TheHacker")
-        if line.startswith('Disc Name:'):
-            disc_name = line.split(':', 1)[1].strip()
-            if disc_name:
-                result['disc_name'] = disc_name
-
-        # Extract container format (e.g., "Container format: Acorn ADFS E")
-        elif line.startswith('Container format:'):
-            container_format = line.split(':', 1)[1].strip()
-            if container_format:
-                result['container_format'] = container_format
-
-    return result
 
 
 def convert_fcfs_to_raw(input_path: Path, output_path: Path) -> dict:

@@ -119,97 +119,15 @@ RUN git clone "${WFMRS_REPO}" && \
 
 
 #################
-# Build DiscImageManager - toolchain layer
-#
-# Installs Lazarus/FPC and its ~700 packages.  No version-specific ARGs are
-# declared here, so Docker can cache this layer independently of the DIM
-# source SHA/repo.  Changing the git hash or repo URL only invalidates the
-# build stage below, not this one.
+# Build Acorn filesystem extractor (no Lazarus/FPC toolchain).
 #################
-FROM ubuntu:24.04 AS build-dim-toolchain
-
-# If 1, install Lazarus for a source build; if 0, only wget/unzip are needed.
-ARG DISCIMAGEMANAGER_SOURCEBUILD=1
-
-ARG DEBIAN_FRONTEND=noninteractive
-
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
-	apt -y update && apt -y upgrade && \
-	apt -y install unzip wget && \
-	if [ "${DISCIMAGEMANAGER_SOURCEBUILD}" = "1" ]; then \
-		apt -y install git lazarus ; \
-	fi
-
-
-#################
-# Build DiscImageManager
-#################
-FROM build-dim-toolchain AS build-discimagemanager
-
-# If 1, build from source
-ARG DISCIMAGEMANAGER_SOURCEBUILD=1
-
-# Github repo location
-# Currently we use a fork, but it would be nice to move back to upstream.
-#ARG DISCIMAGEMANAGER_REPO=https://github.com/geraldholdsworth/DiscImageManager
-ARG DISCIMAGEMANAGER_REPO=https://github.com/philpem/DiscImageManager
-
-# Pinned commit SHAs/tags: update these when upgrading DiscImageManager or its deps.
-# Current as of 2026-04-02.
-#ARG DISCIMAGEMANAGER_VERSION=1.49
-#ARG DISCIMAGEMANAGER_VERSION=285e859658a6b88e4324eb299efa7f73ef91a74a
-
-# Mmap fix only
-#ARG DISCIMAGEMANAGER_VERSION=b551de74874059527f7fae4c4aa35da5e7f91780
-
-# Large image support and ADFS fault tolerance
-ARG DISCIMAGEMANAGER_VERSION=9e27861670e99f9401279e365de58b442cb5ff04
-
-# SpriteToBitmap and GJHCustomComponents pinned commit SHAs
-ARG DISCIMAGEMANAGER_STB_VERSION=2cbd3ac945186bb5ed7e31685ee4e8287589ddd9
-ARG DISCIMAGEMANAGER_GJHCC_VERSION=9f1397c7cb69aa117cfebf687eee701866f9da7c
-
-# Binary release version — only used when DISCIMAGEMANAGER_SOURCEBUILD=0.
-# Kept separate from DISCIMAGEMANAGER_VERSION (a commit SHA for source builds)
-# so the binary download URL stays valid when the source SHA changes.
-ARG DISCIMAGEMANAGER_BINARY_VERSION=1.49
-ARG DISCIMAGEMANAGER_URL=https://github.com/geraldholdsworth/DiscImageManager/releases/download/${DISCIMAGEMANAGER_BINARY_VERSION}/Disc.Image.Manager.${DISCIMAGEMANAGER_BINARY_VERSION}.Linux.64.bit.Intel.zip
-
-ARG DEBIAN_FRONTEND=noninteractive
-
-RUN	\
-	if [ "${DISCIMAGEMANAGER_SOURCEBUILD}" = "1" ]; then \
-		echo "Source build of DiscImageManager --" ; \
-		echo "  DIM   branch: ${DISCIMAGEMANAGER_VERSION}" ; \
-		echo "  STB   branch: ${DISCIMAGEMANAGER_STB_VERSION}" ; \
-		echo "  GJHCC branch: ${DISCIMAGEMANAGER_GJHCC_VERSION}" ; \
-		git clone ${DISCIMAGEMANAGER_REPO} DiscImageManager && \
-		git -C DiscImageManager checkout "${DISCIMAGEMANAGER_VERSION}" && \
-		git clone https://github.com/geraldholdsworth/SpriteToBitmap && \
-		git -C SpriteToBitmap checkout "${DISCIMAGEMANAGER_STB_VERSION}" && \
-		git clone https://github.com/geraldholdsworth/GJHCustomComponents && \
-		git -C GJHCustomComponents checkout "${DISCIMAGEMANAGER_GJHCC_VERSION}" && \
-		cd DiscImageManager && \
-		ln -s ../GJHCustomComponents/Source GJHCustomComponents && \
-		ln -s ../GJHCustomComponents/Source GJHCustomConponents && \
-		ln -s ../SpriteToBitmap/Lazarus\ Source SpriteToBitmap && \
-		cd GJHCustomComponents && \
-		echo "--- Building GJHCustomComponents ---" && \
-		lazbuild GJHComponents.lpi && \
-		cd .. && \
-		cd LazarusSource && \
-		echo "--- Building DiscImageManager ---" && \
-		lazbuild DiscImageManagerCLI.lpi --build-mode="Release Linux 64 bit" && \
-		cp ./lib-cli/Release/x86_64-linux/DiscImageManagerCLI /usr/local/bin/DiscImageManager && \
-		echo ; \
-	else	\
-		echo "Binary of DiscImageManager -- version ${DISCIMAGEMANAGER_BINARY_VERSION}" ; \
-		wget ${DISCIMAGEMANAGER_URL} -O discimagemanager.zip && \
-		unzip discimagemanager.zip && \
-		cp DiscImageManager /usr/local/bin && \
-		echo ; \
-	fi
+FROM rust:1-bookworm AS build-acornfsextract
+ARG ACORNFSEXTRACT_REPO=https://github.com/philpem/acornfsextract.git
+ARG ACORNFSEXTRACT_VERSION=c7393c4ef7b5be1d2c49a1987d801e0bce67ffca
+RUN git clone "${ACORNFSEXTRACT_REPO}" /src/acornfsextract
+WORKDIR /src/acornfsextract
+RUN git checkout "${ACORNFSEXTRACT_VERSION}" && cargo build --release --locked && \
+    install -m755 target/release/acornfsextract /usr/local/bin/acornfsextract
 
 
 #################
@@ -348,8 +266,8 @@ COPY --from=build-hxcfe /usr/local/lib/lib* /usr/local/lib/
 COPY --from=build-fluxfox /usr/local/bin/imgviz /usr/local/bin/
 COPY --from=build-fluxfox /usr/local/bin/fluxfox_cli /usr/local/bin/
 
-# Copy DiscImageManager
-COPY --from=build-discimagemanager /usr/local/bin/DiscImageManager /usr/local/bin/
+# Copy Acorn filesystem extractor
+COPY --from=build-acornfsextract /usr/local/bin/acornfsextract /usr/local/bin/
 
 # Copy local tools
 COPY --from=build-arcology-tools /usr/local/bin/fcfs2raw /usr/local/bin/

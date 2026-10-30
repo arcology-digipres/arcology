@@ -18,10 +18,11 @@ from ..config import log
 from ..tools import (
     detect_acorn_adfs,
     detect_acorn_partitions,
-    detect_fat_filesystem,
     detect_format_file_cmd,
     detect_partitions_sfdisk,
 )
+from ..tools.acorn import acorn_volume_format, probe_acorn_volumes
+from ..tools.partition import detect_non_acorn_filesystem
 from ._common import analysis_handler
 from ._protections import queue_extraction_or_protection_remove
 
@@ -41,6 +42,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
        stale MBR, so sfdisk must come after.
     2. ADFS filesystem signatures — for unpartitioned Acorn discs.
     3. sfdisk — standard MBR/GPT partition tables.
+    4. Heuristic DFS detection, if no stronger format was identified.
 
     Fully-decoded schemes (Nexus, HCCS) provide per-partition metadata
     including disc names and access information.  Signature-only
@@ -115,6 +117,34 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
             'signatures': adfs_result.get('signatures', []),
         }]
 
+    # Logical ADFS/AFS volumes share absolute disc addresses. Keep the original
+    # image intact and let a single extraction enumerate all of its volumes.
+    logical_volumes = False
+    weak_dfs_partitions = []
+    non_acorn_fs = detect_non_acorn_filesystem(input_path)
+    if not acorn_result['detected'] and not non_acorn_fs:
+        volume_result = probe_acorn_volumes(input_path)
+        results['acorn_volumes'] = volume_result
+        if volume_result['success']:
+            logical_partitions = []
+            for index, volume in enumerate(volume_result['volumes']):
+                fs, description = acorn_volume_format(volume)
+                logical_partitions.append({
+                    'index': index, 'start_byte': 0,
+                    'size_bytes': input_path.stat().st_size,
+                    'filesystem': fs, 'description': description,
+                    'container_format': description, 'disc_name': volume.get('disc_name'),
+                    'volume': volume['partition'],
+                })
+            if all(volume['filesystem'] == 'DFS' for volume in volume_result['volumes']):
+                # DFS has no signature: even a zero-filled MBR boot-code area
+                # can look like an empty catalogue. Prefer validated partition
+                # tables and any FileCore evidence already found above.
+                weak_dfs_partitions = logical_partitions
+            else:
+                logical_volumes = True
+                detected_partitions = logical_partitions
+
     # 3. If no Acorn formats, try sfdisk for standard partition tables (MBR/GPT)
     if not detected_partitions:
         sfdisk_result = detect_partitions_sfdisk(input_path)
@@ -123,18 +153,22 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
         if sfdisk_result['success']:
             detected_partitions = sfdisk_result['partitions']
 
+    if not detected_partitions and weak_dfs_partitions:
+        logical_volumes = True
+        detected_partitions = weak_dfs_partitions
+
     # 4. Use file command for additional format info
     file_result = detect_format_file_cmd(input_path)
     results['file'] = file_result
 
     # 5. If nothing detected, report whole disc as single unknown partition.
-    # Use boot-sector BPB parsing to identify FAT12/16/32 before falling
+    # Use filesystem signatures and BPB parsing to identify non-Acorn volumes before falling
     # back to 'unknown'.  The 'file' command output is intentionally not
     # used for this decision because its output format is not stable enough
     # for machine parsing.
     if not detected_partitions:
         file_size = input_path.stat().st_size
-        inferred_fs = detect_fat_filesystem(input_path) or 'unknown'
+        inferred_fs = non_acorn_fs or 'unknown'
         detected_partitions = [{
             'index': 0,
             'start_byte': 0,
@@ -166,7 +200,9 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     # All partition schemes normalise to start_byte / size_bytes so the
     # logic below is addressing-mode agnostic.
     should_register_derived = False
-    if len(detected_partitions) > 1:
+    if logical_volumes:
+        pass  # Logical volumes must not be carved into independently addressed images.
+    elif len(detected_partitions) > 1:
         should_register_derived = True
     elif len(detected_partitions) == 1:
         p = detected_partitions[0]
@@ -279,7 +315,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
         if is_compressed:
             cache_dir = self.outputs / '.cache' / artefact['uuid']
             cache_dir.mkdir(parents=True, exist_ok=True)
-            for partition in detected_partitions:
+            for partition in detected_partitions[:1] if logical_volumes else detected_partitions:
                 idx = partition['index']
                 image_name = partition_image_filename(idx)
                 partition_path = cache_dir / image_name
@@ -293,7 +329,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
 
         # Queue FILE_EXTRACTION (or ARMLOCK_REMOVE if protected) against
         # the original artefact.
-        for partition in detected_partitions:
+        for partition in detected_partitions[:1] if logical_volumes else detected_partitions:
             idx = partition['index']
             fs = partition.get('filesystem', 'unknown')
             part_cf = partition.get('container_format')
@@ -356,7 +392,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
 
     self.complete_analysis(
         analysis_id,
-        tool_name='sfdisk,adfs_detect,file',
+        tool_name='sfdisk,adfs_detect,acornfsextract,file',
         summary=summary,
         details=json.dumps(details)
     )

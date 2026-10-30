@@ -9,7 +9,7 @@ Tools required in container:
 - imgviz (Fluxfox) - flux visualisation
 - hxcfe (HxC Floppy Emulator) - flux conversion and visualisation
 - gw (Greaseweazle) - sector image conversion
-- xvfb-run + DiscImageManager - Acorn filesystem extraction
+- acornfsextract - Acorn DFS/ADFS/AFS filesystem extraction
 - 7z - DOS/ISO file extraction
 - zstd, gzip, bzip2 - decompression
 

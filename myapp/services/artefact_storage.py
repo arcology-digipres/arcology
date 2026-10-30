@@ -10,6 +10,7 @@ Moved verbatim from myapp/blueprints/artefacts.py.
 
 import glob
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -304,6 +305,21 @@ def resolve_extracted_file_path(ef):
         )
         for extraction in extractions:
             base = extraction.output_path
+            if (analysis_type == AnalysisType.FILE_EXTRACTION
+                    and extraction.tool_name == 'acornfsextract'):
+                # Logical volumes share an image but have separate output roots.
+                # Select by partition identity, never by filename existence.
+                try:
+                    volumes = json.loads(extraction.details or '{}').get('volumes', [])
+                    volume = next(v for v in volumes
+                                  if v.get('partition_uuid') == ef.partition.uuid)
+                    subdir = volume['output_subdir']
+                except (ValueError, TypeError, KeyError, StopIteration):
+                    continue
+                if subdir not in ('.', 'ADFS', 'AFS', 'DFS'):
+                    continue
+                if subdir != '.':
+                    base = os.path.join(base, subdir)
 
             # --- S3 storage mode ---
             if isinstance(storage, S3Storage):
