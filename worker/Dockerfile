@@ -121,12 +121,13 @@ RUN git clone "${WFMRS_REPO}" && \
 #################
 # Build Acorn filesystem extractor (no Lazarus/FPC toolchain).
 #################
-FROM rust:1-bookworm AS build-acornfsextract
+FROM rustbuild AS build-acornfsextract
+ARG MINUSJ=-j3
 ARG ACORNFSEXTRACT_REPO=https://github.com/philpem/acornfsextract.git
 ARG ACORNFSEXTRACT_VERSION=c7393c4ef7b5be1d2c49a1987d801e0bce67ffca
 RUN git clone "${ACORNFSEXTRACT_REPO}" /src/acornfsextract
 WORKDIR /src/acornfsextract
-RUN git checkout "${ACORNFSEXTRACT_VERSION}" && cargo build --release --locked && \
+RUN git checkout "${ACORNFSEXTRACT_VERSION}" && cargo build --release --locked ${MINUSJ} && \
     install -m755 target/release/acornfsextract /usr/local/bin/acornfsextract
 
 
