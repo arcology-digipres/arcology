@@ -104,10 +104,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     results['adfs'] = adfs_result
 
     if not detected_partitions and adfs_result.get('adfs_detected'):
-        _adfs_subformat = adfs_result.get('adfs_subformat')
-        _adfs_label = (
-            f'Acorn ADFS {_adfs_subformat}' if _adfs_subformat else 'Acorn ADFS'
-        )
+        _adfs_label = adfs_result.get('container_format') or 'Acorn ADFS'
         detected_partitions = [{
             'index': 0,
             'start_byte': 0,
