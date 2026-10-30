@@ -167,6 +167,129 @@ class TestLogicalVolumes(unittest.TestCase):
 
 
 class TestAcornDownloads(unittest.TestCase):
+    def test_s3_upload_cleanup_preserves_listings_and_download_keys(self):
+        from arcology_shared.enums import AnalysisType, ArtefactType
+        from arcology_shared.storage import S3Storage
+        from myapp.app import create_app
+        from myapp.database import (
+            Analysis,
+            AnalysisStatus,
+            Artefact,
+            ExtractedFile,
+            FilesystemType,
+            Item,
+            Partition,
+            StorageDirectory,
+        )
+        from myapp.extensions import db
+        from myapp.services.artefact_storage import resolve_extracted_file_path
+        from worker.arcworker.analysis import AnalysisWorker
+
+        app = create_app()
+        with tempfile.TemporaryDirectory() as tmp, app.app_context():
+            db.create_all()
+            try:
+                objects = {}
+                storage = object.__new__(S3Storage)
+                storage.bucket = 'test'
+                storage._upload_concurrency = 1
+                storage._client = MagicMock()
+
+                def upload(source, bucket, key, **kwargs):
+                    objects[key] = Path(source).read_bytes()
+
+                def download(bucket, key, destination):
+                    Path(destination).write_bytes(objects[key])
+
+                storage._client.upload_file.side_effect = upload
+                storage._client.download_file.side_effect = download
+                worker = object.__new__(AnalysisWorker)
+                worker.outputs = Path(tmp)
+                worker.storage = storage
+                worker.api = MagicMock()
+                worker.api.download_extracted_file.return_value = None
+                worker.progress = MagicMock()
+                worker.complete_analysis = MagicMock()
+                worker.queue_partition_follow_ups = MagicMock()
+                paths = ('short', '/'.join(['abcdefghij'] * 85) + '/file')
+                for labels in (('ADFS',), ('ADFS', 'AFS')):
+                    with self.subTest(labels=labels):
+                        root = Path(tmp) / ('i' * 60) / ('a' * 60) / f'extract{len(labels)}'
+                        item = Item(name='S3 hybrid')
+                        db.session.add(item)
+                        db.session.flush()
+                        art = Artefact(
+                            item_id=item.id, label='Hybrid', artefact_type=ArtefactType.RAW_SECTOR,
+                            storage_directory=StorageDirectory.UPLOADS, storage_path='hybrid.img',
+                            original_filename='hybrid.img',
+                        )
+                        db.session.add(art)
+                        db.session.flush()
+                        analysis = Analysis(artefact_id=art.id,
+                                            analysis_type=AnalysisType.FILE_EXTRACTION,
+                                            status=AnalysisStatus.RUNNING)
+                        db.session.add(analysis)
+                        db.session.flush()
+                        files = []
+
+                        def register(artefact_uuid, listing, filesystem, *, art=art, files=files, **kwargs):
+                            self.assertEqual(len(listing), len(paths))
+                            part = Partition(artefact_id=art.id,
+                                             partition_index=kwargs['partition_index'],
+                                             filesystem=FilesystemType(filesystem))
+                            db.session.add(part)
+                            db.session.flush()
+                            for entry in listing:
+                                ef = ExtractedFile(partition_id=part.id, filename=Path(entry['path']).name,
+                                                   path=entry['path'])
+                                db.session.add(ef)
+                                files.append(ef)
+                            db.session.flush()
+                            return {'uuid': part.uuid}, {}
+
+                        worker.api.register_file_listing.side_effect = register
+                        volumes = []
+                        for label in labels:
+                            volume_root = root / label if len(labels) > 1 else root
+                            for path in paths:
+                                destination = volume_root / path
+                                destination.parent.mkdir(parents=True, exist_ok=True)
+                                destination.write_text(label)
+                            volumes.append(volume(label, 'AFS3' if label == 'AFS' else 'FileCore',
+                                                  output_dir=str(volume_root), inf_metadata={}))
+                        with patch.object(extraction, 'detect_and_queue_archives'):
+                            extraction._register_acorn_volumes(
+                                worker, analysis.id, {'uuid': art.uuid}, {'volumes': volumes},
+                                root, 0, datetime.now(timezone.utc), json.dumps,
+                            )
+                        for v in volumes:
+                            self.assertFalse(Path(v['output_dir']).exists())
+                        payload = worker.complete_analysis.call_args.kwargs
+                        self.assertTrue(payload['summary'].startswith(
+                            f'Extracted {len(paths) * len(labels)} files ('))
+                        for key, value in payload.items():
+                            setattr(analysis, key, value)
+                        analysis.status = AnalysisStatus.COMPLETED
+                        with patch.object(app, 'storage', storage), patch(
+                            'myapp.services.artefact_storage._cleanup_temp_after_response',
+                        ):
+                            for ef in files:
+                                label = labels[ef.partition.partition_index]
+                                web_path = Path(resolve_extracted_file_path(ef))
+                                try:
+                                    self.assertEqual(web_path.read_text(), label)
+                                finally:
+                                    web_path.unlink()
+                                    web_path.parent.rmdir()
+                                base = root / label if len(labels) > 1 else root
+                                worker_path = worker._resolve_single_extraction_file(
+                                    worker._relative_output_path(base), ef.path, Path(tmp) / 'downloads')
+                                self.assertEqual(worker_path.read_text(), label)
+                        self.assertTrue(any('__arcology_longpaths__' in key for key in objects))
+            finally:
+                db.session.remove()
+                db.drop_all()
+
     def test_same_filename_resolves_only_within_owning_volume(self):
         from arcology_shared.enums import AnalysisType, ArtefactType
         from myapp.app import create_app

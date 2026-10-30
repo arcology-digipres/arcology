@@ -56,7 +56,6 @@ def _register_acorn_volumes(worker, analysis_id, artefact, result, extract_dir,
     total = 0
     summaries = []
     volume_details = []
-    worker._upload_extraction_tree(extract_dir)
     for offset, volume in enumerate(result['volumes']):
         root = Path(volume['output_dir'])
         fs_type, description = acorn_volume_format(volume)
@@ -66,6 +65,10 @@ def _register_acorn_volumes(worker, analysis_id, artefact, result, extract_dir,
             progress_callback=lambda done, count: worker.progress.start(
                 total=count, label='Hashing extracted files').update(done),
         )
+        # Upload removes this local tree in S3 mode, so enumerate first.
+        # Scope the upload to the same volume root used by downloads and
+        # follow-ups: long-key compaction hashes paths relative to this root.
+        worker._upload_extraction_tree(root)
         partition, path_to_id = worker.api.register_file_listing(
             artefact['uuid'], files, fs_type,
             label=volume.get('disc_name') or volume['partition'],
