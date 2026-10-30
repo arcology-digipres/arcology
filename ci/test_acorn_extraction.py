@@ -102,6 +102,56 @@ class TestAcornAdapter(unittest.TestCase):
 
 
 class TestLogicalVolumes(unittest.TestCase):
+    def detect_with_weak_dfs(self, table, adfs=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / 'disc.img'
+            image.write_bytes(bytes(4096))
+            worker = MagicMock()
+            worker.get_input_path.return_value = image
+            worker._decompression_info = None
+            with patch.multiple(partition,
+                                detect_acorn_partitions=MagicMock(return_value={'detected': False}),
+                                detect_acorn_adfs=MagicMock(return_value=adfs or {'adfs_detected': False}),
+                                detect_fat_filesystem=MagicMock(return_value=None),
+                                detect_format_file_cmd=MagicMock(return_value={}),
+                                probe_acorn_volumes=MagicMock(return_value={
+                                    'success': True, 'volumes': [volume('DFS', 'DFS')]}),
+                                detect_partitions_sfdisk=MagicMock(return_value=table),
+                                queue_extraction_or_protection_remove=MagicMock()):
+                partition.process_partition_detect(worker, {'id': 1}, {'uuid': 'art'}, root)
+                sfdisk_calls = partition.detect_partitions_sfdisk.call_count
+                queued = partition.queue_extraction_or_protection_remove.call_args_list
+            details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
+            return details, sfdisk_calls, queued
+
+    def test_mbr_and_gpt_override_empty_dfs_guess(self):
+        # A whole-disc partition avoids carving here; this tests which source
+        # is authoritative and which filesystem is queued for extraction.
+        for table_type in ('dos', 'gpt'):
+            with self.subTest(table_type=table_type):
+                table = {'success': True, 'table_type': table_type, 'partitions': [{
+                    'index': 0, 'start_byte': 0, 'size_bytes': 4096,
+                    'filesystem': 'ext4', 'description': 'Linux filesystem',
+                }]}
+                details, calls, queued = self.detect_with_weak_dfs(table)
+                self.assertEqual(calls, 1)
+                self.assertEqual(details['partitions'], table['partitions'])
+                self.assertEqual(queued[0].args[3], 'ext4')
+
+    def test_empty_dfs_still_works_without_partition_table(self):
+        details, calls, queued = self.detect_with_weak_dfs({'success': False})
+        self.assertEqual(calls, 1)
+        self.assertEqual(details['partitions'][0]['filesystem'], 'dfs')
+        self.assertEqual(queued[0].args[3], 'dfs')
+
+    def test_weak_dfs_does_not_override_existing_filecore_evidence(self):
+        details, calls, queued = self.detect_with_weak_dfs(
+            {'success': False}, {'adfs_detected': True, 'container_format': 'Acorn ADFS S'})
+        self.assertEqual(calls, 0)
+        self.assertEqual(details['partitions'][0]['container_format'], 'Acorn ADFS S')
+        self.assertEqual(queued[0].args[3], 'adfs')
+
     def test_partition_detection_never_carves_hybrid_and_queues_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -117,10 +167,12 @@ class TestLogicalVolumes(unittest.TestCase):
                                 detect_format_file_cmd=MagicMock(return_value={}),
                                 probe_acorn_volumes=MagicMock(return_value={
                                     'success': True, 'volumes': [volume(), volume('AFS', 'AFS3')]}),
+                                detect_partitions_sfdisk=MagicMock(),
                                 extract_partition_range=MagicMock(),
                                 queue_extraction_or_protection_remove=MagicMock()):
                 partition.process_partition_detect(worker, {'id': 1}, {'uuid': 'art'}, root)
                 partition.extract_partition_range.assert_not_called()
+                partition.detect_partitions_sfdisk.assert_not_called()
                 partition.queue_extraction_or_protection_remove.assert_called_once()
             details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
             self.assertEqual([p['filesystem'] for p in details['partitions']], ['adfs', 'afs'])

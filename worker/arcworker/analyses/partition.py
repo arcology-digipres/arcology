@@ -42,6 +42,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
        stale MBR, so sfdisk must come after.
     2. ADFS filesystem signatures — for unpartitioned Acorn discs.
     3. sfdisk — standard MBR/GPT partition tables.
+    4. Heuristic DFS detection, if no stronger format was identified.
 
     Fully-decoded schemes (Nexus, HCCS) provide per-partition metadata
     including disc names and access information.  Signature-only
@@ -119,21 +120,29 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     # Logical ADFS/AFS volumes share absolute disc addresses. Keep the original
     # image intact and let a single extraction enumerate all of its volumes.
     logical_volumes = False
+    weak_dfs_partitions = []
     if not acorn_result['detected'] and not detect_fat_filesystem(input_path):
         volume_result = probe_acorn_volumes(input_path)
         results['acorn_volumes'] = volume_result
         if volume_result['success']:
-            logical_volumes = True
-            detected_partitions = []
+            logical_partitions = []
             for index, volume in enumerate(volume_result['volumes']):
                 fs, description = acorn_volume_format(volume)
-                detected_partitions.append({
+                logical_partitions.append({
                     'index': index, 'start_byte': 0,
                     'size_bytes': input_path.stat().st_size,
                     'filesystem': fs, 'description': description,
                     'container_format': description, 'disc_name': volume.get('disc_name'),
                     'volume': volume['partition'],
                 })
+            if all(volume['filesystem'] == 'DFS' for volume in volume_result['volumes']):
+                # DFS has no signature: even a zero-filled MBR boot-code area
+                # can look like an empty catalogue. Prefer validated partition
+                # tables and any FileCore evidence already found above.
+                weak_dfs_partitions = logical_partitions
+            else:
+                logical_volumes = True
+                detected_partitions = logical_partitions
 
     # 3. If no Acorn formats, try sfdisk for standard partition tables (MBR/GPT)
     if not detected_partitions:
@@ -142,6 +151,10 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
 
         if sfdisk_result['success']:
             detected_partitions = sfdisk_result['partitions']
+
+    if not detected_partitions and weak_dfs_partitions:
+        logical_volumes = True
+        detected_partitions = weak_dfs_partitions
 
     # 4. Use file command for additional format info
     file_result = detect_format_file_cmd(input_path)
