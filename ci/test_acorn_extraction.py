@@ -12,8 +12,11 @@ from worker.arcworker.tools import acorn
 
 
 def volume(label='ADFS', filesystem='FileCore', **extra):
-    return dict(partition=label, filesystem=filesystem, map_type='old',
-                dir_type='old', disc_name='Test', files_extracted=0, **extra)
+    row = dict(partition=label, filesystem=filesystem, map_type='old',
+               dir_type='old', disc_name='Test', files_extracted=0)
+    if filesystem == 'DFS':
+        row.update(map_type='n/a', dir_type='single-sided', disc_size=204800)
+    return dict(row, **extra)
 
 
 def ntfs_boot():
@@ -76,6 +79,7 @@ class TestAcornAdapter(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         output = root / 'out'
+        (root / 'input.img').write_bytes(bytes(512))
 
         def run(cmd, **kwargs):
             self.assertEqual(kwargs['write_dirs'], (output,))
@@ -139,6 +143,31 @@ class TestAcornAdapter(unittest.TestCase):
                 image.write_bytes(contents)
                 completed = subprocess.CompletedProcess([], 0,
                     json.dumps([volume('DFS', 'DFS')]).encode(), b'')
+                with patch.object(acorn, 'run_tool_with_output', return_value=(completed, {})):
+                    self.assertEqual(acorn.probe_acorn_volumes(image)['success'], expected)
+                    self.assertEqual(acorn.extract_acorn(image, root / 'out')['success'], expected)
+
+    def test_dfs_capacity_bounds_apply_to_both_probe_and_extraction(self):
+        # Catalogue capacity is advisory: retain trimmed, padded and Watford
+        # dumps, but reject a whole hard disc that merely looks like DFS.
+        for kind, declared, size, expected in (
+            ('single-sided', 204800, 204800, True),
+            ('single-sided', 204800, 4096, True),
+            ('single-sided', 102400, 204800, True),
+            ('double-sided', 409600, 409600, True),
+            ('double-sided', 409600, 819200, True),
+            ('single-sided', 204800, 32 * 1024 * 1024, False),
+            ('double-sided', 409600, 32 * 1024 * 1024, False),
+            ('single-sided', 32 * 1024 * 1024, 204800, False),
+        ):
+            with self.subTest(kind=kind, declared=declared, size=size), \
+                    tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                image = root / 'disc.img'
+                with image.open('wb') as stream:
+                    stream.truncate(size)
+                row = volume('DFS', 'DFS', dir_type=kind, disc_size=declared)
+                completed = subprocess.CompletedProcess([], 0, json.dumps([row]).encode(), b'')
                 with patch.object(acorn, 'run_tool_with_output', return_value=(completed, {})):
                     self.assertEqual(acorn.probe_acorn_volumes(image)['success'], expected)
                     self.assertEqual(acorn.extract_acorn(image, root / 'out')['success'], expected)

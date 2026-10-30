@@ -40,9 +40,20 @@ def _volumes(stdout: str) -> list[dict]:
 
 def _identify_subformat(volumes: list[dict], input_path: Path) -> list[dict]:
     """Keep validated standard formats when the two parsers agree on structure."""
-    if (all(v['filesystem'] == 'DFS' for v in volumes)
-            and detect_non_acorn_filesystem(input_path)):
-        raise ValueError('DFS heuristic conflicts with a recognised non-Acorn filesystem')
+    if all(v['filesystem'] == 'DFS' for v in volumes):
+        if detect_non_acorn_filesystem(input_path):
+            raise ValueError('DFS heuristic conflicts with a recognised non-Acorn filesystem')
+        for volume in volumes:
+            sides = {'single-sided': 1, 'double-sided': 2}.get(volume['dir_type'])
+            # DFS sector addresses and catalogue capacity have 11 bits per
+            # side. Do not accept an arbitrary hard disc as an empty floppy.
+            # Do not require exact catalogue/image size equality either:
+            # trimmed dumps and Watford/padded images legitimately differ.
+            limit = 2048 * 256 * sides if sides else 0
+            declared = volume.get('disc_size')
+            if (not isinstance(declared, int) or not 0 < declared <= limit
+                    or input_path.stat().st_size > limit):
+                raise ValueError('DFS heuristic exceeds its addressable disc capacity')
     if any(v['filesystem'] == 'FileCore' for v in volumes):
         detected = detect_acorn_adfs(input_path)
         for volume in volumes:
