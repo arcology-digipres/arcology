@@ -94,6 +94,7 @@ def _register_acorn_volumes(worker, analysis_id, artefact, result, extract_dir,
         })
     worker.complete_analysis(
         analysis_id, tool_name='acornfsextract',
+        output_path=worker._relative_output_path(extract_dir),
         summary=f"Extracted {total} files ({'; '.join(summaries)})",
         details=build_details({'volumes': volume_details}),
     )

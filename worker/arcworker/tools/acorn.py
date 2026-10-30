@@ -4,12 +4,15 @@ import json
 from pathlib import Path
 from .base import exception_result, run_tool_with_output, tool_result
 from .extraction import process_inf_sidecars
+from .partition import detect_acorn_adfs
 
 
 def acorn_volume_format(volume: dict) -> tuple[str, str]:
     """Return the catalogue filesystem and an evidence-based description."""
     fs = volume['filesystem']
     if fs == 'FileCore':
+        if volume.get('adfs_subformat') in ('S', 'M', 'L', 'D', 'E', 'F', 'E+', 'F+', 'G'):
+            return 'adfs', f"Acorn ADFS {volume['adfs_subformat']}"
         return 'adfs', (
             f"Acorn ADFS ({volume['map_type']} map, {volume['dir_type']} directories)"
         )
@@ -35,6 +38,19 @@ def _volumes(stdout: str) -> list[dict]:
     return volumes
 
 
+def _identify_subformat(volumes: list[dict], input_path: Path) -> list[dict]:
+    """Keep validated standard formats when the two parsers agree on structure."""
+    if any(v['filesystem'] == 'FileCore' for v in volumes):
+        detected = detect_acorn_adfs(input_path)
+        for volume in volumes:
+            if (volume['filesystem'] == 'FileCore'
+                    and detected.get('adfs_subformat')
+                    and detected.get('adfs_variant') == volume['map_type'] + '_map'
+                    and detected.get('directory_type') == volume['dir_type']):
+                volume['adfs_subformat'] = detected['adfs_subformat']
+    return volumes
+
+
 def probe_acorn_volumes(input_path: Path) -> dict:
     process_output = None
     try:
@@ -45,7 +61,7 @@ def probe_acorn_volumes(input_path: Path) -> dict:
             return tool_result(False, tool='acornfsextract',
                                error='Unrecognised Acorn image', process_output=process_output)
         return tool_result(True, tool='acornfsextract', process_output=process_output,
-                           volumes=_volumes(result.stdout))
+                           volumes=_identify_subformat(_volumes(result.stdout), input_path))
     except Exception:
         return exception_result('acornfsextract', 'Cannot inspect Acorn volumes',
                                 process_output=process_output)
@@ -63,7 +79,7 @@ def extract_acorn(input_path: Path, output_dir: Path) -> dict:
         if result.returncode:
             return tool_result(False, tool='acornfsextract',
                                error='Acorn extraction failed', process_output=process_output)
-        volumes = _volumes(result.stdout)
+        volumes = _identify_subformat(_volumes(result.stdout), input_path)
         all_metadata = {}
         for volume in volumes:
             root = output_dir / volume['partition'] if len(volumes) > 1 else output_dir

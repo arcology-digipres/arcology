@@ -77,6 +77,29 @@ class TestAcornAdapter(unittest.TestCase):
     def test_valid_empty_disc_succeeds(self):
         self.assertTrue(self.run_extract([volume()])['success'])
 
+    def test_standard_labels_survive_probe_and_extraction(self):
+        from ci.test_adfs_detection import _new_map
+
+        for letter, size, spt, zones, big in (
+            ('E', 819200, 5, 1, False), ('F', 1638400, 10, 4, False),
+            ('E+', 819200, 5, 1, True), ('F+', 1638400, 10, 4, True),
+        ):
+            with self.subTest(letter=letter), tempfile.TemporaryDirectory() as tmp:
+                image = Path(tmp) / 'disc.img'
+                with image.open('wb') as stream:
+                    stream.write(_new_map(size, spt, zones, big, boot=zones > 1))
+                    stream.truncate(size)
+                row = volume()
+                row.update(map_type='new', dir_type='big' if big else 'new')
+                completed = subprocess.CompletedProcess([], 0, json.dumps([row]).encode(), b'')
+                with patch.object(acorn, 'run_tool_with_output', return_value=(completed, {})):
+                    probed = acorn.probe_acorn_volumes(image)
+                    extracted = acorn.extract_acorn(image, Path(tmp) / 'out')
+                for result in (probed, extracted):
+                    self.assertTrue(result['success'])
+                    self.assertEqual(acorn.acorn_volume_format(result['volumes'][0]),
+                                     ('adfs', f'Acorn ADFS {letter}'))
+
 
 class TestLogicalVolumes(unittest.TestCase):
     def test_partition_detection_never_carves_hybrid_and_queues_once(self):
@@ -186,13 +209,23 @@ class TestAcornDownloads(unittest.TestCase):
                 db.session.flush()
                 analysis = Analysis(
                     artefact_id=art.id, analysis_type=AnalysisType.FILE_EXTRACTION,
-                    status=AnalysisStatus.COMPLETED, tool_name='acornfsextract',
-                    output_path=str(root), details=json.dumps({'volumes': [
-                        {'partition_uuid': p.uuid, 'output_subdir': label}
-                        for p, label in zip(parts, ('ADFS', 'AFS'), strict=True)
-                    ]}),
+                    status=AnalysisStatus.RUNNING,
                 )
                 db.session.add(analysis)
+                worker = MagicMock()
+                worker._relative_output_path.side_effect = str
+                worker.api.register_file_listing.side_effect = [({'uuid': p.uuid}, {}) for p in parts]
+                rows = [volume(output_dir=str(root / 'ADFS'), inf_metadata={}),
+                        volume('AFS', 'AFS3', output_dir=str(root / 'AFS'), inf_metadata={})]
+                with patch.object(extraction, 'detect_and_queue_archives'):
+                    extraction._register_acorn_volumes(
+                        worker, analysis.id, {'uuid': art.uuid}, {'volumes': rows}, root,
+                        0, datetime.now(timezone.utc), json.dumps,
+                    )
+                # Consume the actual completion payload, including its output path.
+                for key, value in worker.complete_analysis.call_args.kwargs.items():
+                    setattr(analysis, key, value)
+                analysis.status = AnalysisStatus.COMPLETED
                 for p, label in zip(parts, ('ADFS', 'AFS'), strict=True):
                     ef = ExtractedFile(partition_id=p.id, filename='same', path='same')
                     db.session.add(ef)
@@ -200,6 +233,29 @@ class TestAcornDownloads(unittest.TestCase):
                     self.assertEqual(resolve_extracted_file_path(ef), str(root / label / 'same'))
                 (root / 'AFS' / 'same').unlink()
                 self.assertIsNone(resolve_extracted_file_path(ef))
+
+                from arcology_shared.storage import S3Storage
+
+                analysis.output_path = 'item/art/extract'
+                analysis.details = json.dumps({'volumes': [
+                    {'partition_uuid': ef.partition.uuid, 'output_subdir': '.'},
+                ]})
+                storage = MagicMock(spec=S3Storage)
+
+                def get(key, destination):
+                    self.assertEqual(key, 'outputs/item/art/extract/same')
+                    Path(destination).write_bytes(b's3 content')
+
+                storage.get.side_effect = get
+                with patch.object(app, 'storage', storage), patch(
+                    'myapp.services.artefact_storage._cleanup_temp_after_response',
+                ):
+                    downloaded = Path(resolve_extracted_file_path(ef))
+                    try:
+                        self.assertEqual(downloaded.read_bytes(), b's3 content')
+                    finally:
+                        downloaded.unlink()
+                        downloaded.parent.rmdir()
             finally:
                 db.session.remove()
                 db.drop_all()

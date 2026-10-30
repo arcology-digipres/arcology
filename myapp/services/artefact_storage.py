@@ -318,7 +318,8 @@ def resolve_extracted_file_path(ef):
                     continue
                 if subdir not in ('.', 'ADFS', 'AFS', 'DFS'):
                     continue
-                base = os.path.join(base, subdir)
+                if subdir != '.':
+                    base = os.path.join(base, subdir)
 
             # --- S3 storage mode ---
             if isinstance(storage, S3Storage):
