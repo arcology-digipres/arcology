@@ -152,6 +152,26 @@ class TestADFSDetection(unittest.TestCase):
         self.assertIsNone(result['adfs_subformat'])
         self.assertTrue(result['warnings'])
 
+    def test_bad_boot_candidate_cannot_override_old_root(self):
+        header = _old_map(163840)
+        boot = _new_map(size=163840, boot=True)
+        boot[0xDFF] ^= 1
+        header[0xC00:0xE00] = boot[0xC00:0xE00]
+        result = self.probe(header, 163840)
+        self.assertEqual(result['adfs_variant'], 'old_map')
+        self.assertEqual(result['adfs_subformat'], 'S')
+
+    def test_bad_boot_candidate_cannot_override_valid_zone_zero(self):
+        header = _new_map()
+        boot = _new_map(size=163840, boot=True)
+        boot[0xDFF] ^= 1
+        header[0xC00:0xE00] = boot[0xC00:0xE00]
+        result = self.probe(header, 819200)
+        self.assertEqual(result['boot_block_at'], 'sector0')
+        self.assertTrue(result['checksum_valid'])
+        self.assertEqual(result['declared_disc_size'], 819200)
+        self.assertEqual(result['adfs_subformat'], 'E')
+
     def test_stray_directory_markers_do_not_identify_a_filesystem(self):
         for offset, magic in ((0x201, b'Hugo'), (0x404, b'SBPr'), (0xBFB, b'Nick')):
             with self.subTest(offset=offset):

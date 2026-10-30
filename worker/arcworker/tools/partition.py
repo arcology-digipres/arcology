@@ -1136,23 +1136,34 @@ def detect_acorn_adfs(input_path: Path) -> dict:
         checksum_valid = None
         root_offset = None
         declared_size = None
+        candidates = []
         boot_block = header[0xC00:0xE00]
         candidate = _plausible_new_map_record(boot_block[0x1C0:])
         if candidate:
-            disc_record = candidate
-            boot_block_at = 'C00'
-            checksum_valid = _validate_filecore_boot_block_checksum(boot_block)
-            signatures.append('FileCore disc record at &DC0 (boot block at &C00)')
-        elif detect_fat_filesystem(header[:512]) is None:
+            candidates.append((candidate, 'C00',
+                               _validate_filecore_boot_block_checksum(boot_block)))
+        if detect_fat_filesystem(header[:512]) is None:
             candidate = _plausible_new_map_record(header[4:64])
             # Only a single-zone map belongs at zero. Multi-zone maps move.
             if candidate and candidate['nzones'] == 1:
                 sector = header[:candidate['sector_size']]
                 if len(sector) == candidate['sector_size']:
-                    disc_record = candidate
-                    boot_block_at = 'sector0'
-                    checksum_valid = _filecore_zone_check(sector) == sector[0]
-                    signatures.append('FileCore disc record at &4 (zone 0 map)')
+                    candidates.append((candidate, 'sector0',
+                                       _filecore_zone_check(sector) == sector[0]))
+
+        old_directory_type, old_root_offset = _old_map_directory(header)
+        selected = next((c for c in candidates if c[2]), None)
+        # A failed-checksum record can be ordinary file data. Use it for
+        # recovery only if neither a validated record nor a complete old root
+        # provides stronger evidence of the filesystem actually present.
+        if selected is None and not old_directory_type and candidates:
+            selected = candidates[0]
+        if selected:
+            disc_record, boot_block_at, checksum_valid = selected
+            signatures.append(
+                'FileCore disc record at &DC0 (boot block at &C00)'
+                if boot_block_at == 'C00' else 'FileCore disc record at &4 (zone 0 map)'
+            )
 
         if disc_record:
             if boot_block_at == 'C00':
@@ -1184,7 +1195,7 @@ def detect_acorn_adfs(input_path: Path) -> dict:
             if not checksum_valid:
                 warnings.append('FileCore checksum failed; using plausible disc record for recovery')
         else:
-            directory_type, root_offset = _old_map_directory(header)
+            directory_type, root_offset = old_directory_type, old_root_offset
             if directory_type:
                 adfs_variant = 'old_map'
                 declared_size = int.from_bytes(header[0xFC:0xFF], 'little') * 256
