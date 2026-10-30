@@ -1072,8 +1072,8 @@ def _determine_adfs_subformat(
     return None
 
 
-def _plausible_new_map_record(data: bytes) -> dict | None:
-    """Validate structural fields before trusting a new-map disc record."""
+def _plausible_new_map_record(data: bytes, *, require_root: bool = True) -> dict | None:
+    """Validate a disc record, allowing an unused root in the zone-0 copy."""
     if len(data) < 60 or not _is_valid_filecore_disc_record(data):
         return None
     rec = parse_filecore_disc_record(data[:60])
@@ -1081,7 +1081,8 @@ def _plausible_new_map_record(data: bytes) -> dict | None:
             and 1 <= rec['idlen'] <= 21 and 1 <= rec['nzones']
             and 0 <= rec['log2_bpmb'] <= 31
             and 32 <= rec['zone_spare'] < rec['sector_size'] * 8
-            and rec['root_dir'] > 0 and rec['format_version'] in (0, 1)
+            and (not require_root or rec['root_dir'] > 0)
+            and rec['format_version'] in (0, 1)
             and rec['disc_size'] % rec['sector_size'] == 0):
         return None
     return rec
@@ -1167,7 +1168,9 @@ def detect_acorn_adfs(input_path: Path) -> dict:
                     with open(input_path, 'rb') as f:
                         f.seek(offset)
                         sector = f.read(rec['sector_size'])
-                    zone_rec = _plausible_new_map_record(sector[4:64])
+                    # Only the boot copy supplies the root SIN. Zone 0 may
+                    # leave it zero while carrying authoritative big-dir metadata.
+                    zone_rec = _plausible_new_map_record(sector[4:64], require_root=False)
                     geometry = ('sector_size', 'sectors_per_track', 'heads', 'idlen',
                                 'log2_bpmb', 'nzones', 'zone_spare', 'disc_size')
                     if (zone_rec and _filecore_zone_check(sector) == sector[0]

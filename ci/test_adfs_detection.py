@@ -99,11 +99,17 @@ class TestADFSDetection(unittest.TestCase):
         self.assertEqual(result['directory_type'], 'new')
 
     def test_zone_zero_supplies_big_directory_metadata(self):
-        header = _new_map(big=True)
-        boot = _new_map(boot=True)
-        header[0xC00:0xE00] = boot[0xC00:0xE00]
-        result = self.probe(header, 819200)
-        self.assertEqual(result['adfs_subformat'], 'E+')
+        for root in (0, 0x209):
+            with self.subTest(zone_zero_root=root):
+                header = _new_map(big=True)
+                struct.pack_into('<I', header, 4 + 0xC, root)
+                header[0] = _filecore_zone_check(header[:1024])
+                boot = _new_map(boot=True)
+                header[0xC00:0xE00] = boot[0xC00:0xE00]
+                result = self.probe(header, 819200)
+                self.assertEqual(result['adfs_subformat'], 'E+')
+                self.assertEqual(result['directory_type'], 'big')
+                self.assertEqual(result['disc_record']['root_dir'], 0x209)
 
     def test_hard_disc_has_structural_description(self):
         size = 20 * 1024 * 1024
