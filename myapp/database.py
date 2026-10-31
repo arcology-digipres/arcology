@@ -925,6 +925,8 @@ class ExtractedFile(db.Model):
     modified_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     accessed_time: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     attributes: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    entry_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    unix_metadata: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     md5: Mapped[str | None] = mapped_column(String(32), index=True, nullable=True)
     sha1: Mapped[str | None] = mapped_column(String(40), index=True, nullable=True)
     sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -981,6 +983,21 @@ class ExtractedFile(db.Model):
         ``known_file_id``.
         """
         return self.known_file_id is not None
+
+    @property
+    def has_file_content(self) -> bool:
+        return not self.is_directory and self.entry_type in (None, 'regular')
+
+    @property
+    def entry_type_label(self) -> str:
+        labels = {'block': 'Unix block special', 'character': 'Unix character special',
+                  'fifo': 'Unix FIFO', 'socket': 'Unix socket', 'symlink': 'Unix symbolic link',
+                  'directory': 'Directory', 'regular': 'Regular file'}
+        label = labels.get(self.entry_type, 'Directory' if self.is_directory else 'Regular file')
+        metadata = self.unix_metadata or {}
+        if self.entry_type in ('block', 'character'):
+            label += f" {metadata.get('device_major', '?')},{metadata.get('device_minor', '?')}"
+        return label
 
     @is_known.expression
     def is_known(cls):

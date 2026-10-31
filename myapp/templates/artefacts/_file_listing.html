@@ -122,7 +122,7 @@
                         {% set _media = media_info.get(file.path) if media_info is defined and media_info else none %}
                         <tr class="{{ 'table-secondary' if file.is_known else '' }}{{ ' fst-italic' if file.is_directory else '' }}" id="file-row-{{ file.id }}">
                             {% if hashdb_mode %}
-                            <td>{% if not file.is_directory %}<input type="checkbox" name="file_ids" value="{{ file.id }}" class="file-checkbox">{% endif %}</td>
+                            <td>{% if file.has_file_content %}<input type="checkbox" name="file_ids" value="{{ file.id }}" class="file-checkbox">{% endif %}</td>
                             {% endif %}
                             <td>
                                 <span class="badge bg-{{ partition_color }} me-1" title="Partition {{ file.partition.partition_index }}: {{ file.partition.label or file.partition.filesystem.value }}">{{ file.partition.partition_index }}</span>
@@ -162,7 +162,13 @@
                                        title when known, otherwise the full path. #}
                                     <code title="{% if _replay %}Replay: {{ _replay.title or _name }}{% elif _media %}{{ 'Audio' if _media.media_kind == 'audio' else 'Video' }}: {{ _media.title or _name }}{% else %}{{ file.path }}{% endif %}">{{ _name }}</code>
                                 {% endif %}
-                                {% if not file.is_directory %}
+                                {% if file.entry_type and not file.has_file_content and not file.is_directory %}
+                                <span class="badge bg-secondary ms-1">{{ file.entry_type_label }}</span>
+                                {% if file.entry_type == 'symlink' and file.unix_metadata %}
+                                <span class="text-muted small">→ {{ file.unix_metadata.get('symlink_target', '') }}</span>
+                                {% endif %}
+                                {% endif %}
+                                {% if file.has_file_content %}
                                 {# Effective restrictions = direct on this file + inherited from ancestor archives #}
                                 {% set _eff_restr = file.restrictions + file_inherited_restrictions.get(file.id, []) %}
                                 {{ file_download_icon(file.uuid, artefact.restrictions, _eff_restr) }}
@@ -228,7 +234,9 @@
                             <td>{% if file.is_directory %}<span class="text-muted">DIR</span>{% elif file.file_size is not none %}<span title="{{ file.file_size }} bytes">{{ file.file_size | format_filesize }}</span>{% else %}-{% endif %}</td>
                             <td class="text-nowrap">{% set _fdate = file.modified_time or file.created_time %}{% if _fdate %}<span class="text-muted small" title="{{ 'modified' if file.modified_time else 'created' }}: {{ _fdate.isoformat() }}">{{ _fdate.strftime('%Y-%m-%d %H:%M') }}</span>{% else %}-{% endif %}</td>
                             <td>
-                                {% if file.risc_os_filetype %}
+                                {% if file.entry_type and not file.has_file_content %}
+                                    <small>{{ file.entry_type_label }}</small>
+                                {% elif file.risc_os_filetype %}
                                     <a href="?{{ dict(pagination_args, filetype=file.risc_os_filetype, page=1) | urlencode }}"
                                        class="text-muted text-decoration-none"
                                        title="{{ file.risc_os_filetype | format_filetype }} — click to filter">

@@ -47,6 +47,7 @@ from ..tools.acorn import acorn_volume_format
 from ..tools.extraction import convert_fcfs_to_raw
 from ..tools.filesystems import identify_filesystem
 from ..tools.iso9660 import parse_iso9660_pvd
+from ..tools.ufs import extract_ufs
 from ._common import analysis_handler, find_extraction_path, resolve_extraction_file
 
 
@@ -766,6 +767,9 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         result = extract_acorn(input_path, extract_dir)
         all_results['acornfsextract'] = result
         is_acorn = True
+    elif identification.backend == 'ufsreader':
+        result = extract_ufs(input_path, extract_dir)
+        all_results['ufsreader'] = result
     else:
         result = extract_dos_7z(input_path, extract_dir)
         all_results['7z'] = result
@@ -825,7 +829,7 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         acorn_mode = 'auto'
     else:
         acorn_mode = is_acorn
-    files = enumerate_extracted_files(
+    files = result['files'] if 'files' in result else enumerate_extracted_files(
         extract_dir,
         acorn=acorn_mode,
         filetype_map=iso_filetype_map,
@@ -876,6 +880,7 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     if not container_format:
         _iso_and_fat_labels = {
             'iso9660': 'ISO 9660',
+            'ufs': 'UFS1/FFS (RISC iX)',
             'fat12': 'DOS FAT12',
             'fat16': 'DOS FAT16',
             'fat32': 'DOS FAT32',
@@ -955,7 +960,7 @@ def detect_and_queue_archives(
     )
 
     for f in files:
-        if f.get('is_directory'):
+        if f.get('is_directory') or f.get('entry_type', 'regular') != 'regular':
             continue
         path = f.get('path', '')
         filename = Path(path).name

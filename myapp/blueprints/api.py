@@ -1968,6 +1968,17 @@ def add_files(uuid):
 
     candidates = []
     for f in incoming:
+        entry_type = f.get('entry_type') or ('directory' if f.get('is_directory') else 'regular')
+        if entry_type not in {'regular', 'directory', 'symlink', 'block', 'character', 'fifo', 'socket'}:
+            return error_response('Invalid entry_type')
+        metadata = f.get('unix_metadata')
+        if metadata is not None and (not isinstance(metadata, dict) or len(json.dumps(metadata)) > 16384):
+            return error_response('Invalid unix_metadata')
+        f = dict(f, entry_type=entry_type, is_directory=entry_type == 'directory')
+        if entry_type != 'regular':
+            # Non-content entries must never acquire hashes or hash-database matches.
+            f.update(dict.fromkeys(('md5', 'sha1', 'sha256', 'tlsh')))
+            f['file_size'] = None
         # If this file was extracted from an archive (has parent_file_id),
         # nest it under the parent archive's path so the archive appears
         # as a virtual directory in the UI.
@@ -2037,6 +2048,8 @@ def add_files(uuid):
             extension=_fit(f.get('extension'), 255, 'ExtractedFile.extension'),
             file_size=f.get('file_size'),
             modified_time=modified_time,
+            entry_type=f['entry_type'],
+            unix_metadata=f.get('unix_metadata'),
             md5=f.get('md5'),
             sha1=f.get('sha1'),
             sha256=f.get('sha256'),

@@ -133,6 +133,8 @@ def serve_extracted_file(ef, inline=False):
     extracted media.  As with ``serve_artefact_file``, only non-scriptable
     media types are served inline; anything else downloads as an attachment.
     """
+    if not ef.has_file_content:
+        return None
     file_path = resolve_extracted_file_path(ef)
     if not file_path:
         return None
