@@ -248,3 +248,23 @@
         });
         </script>
         {% endif %}
+{% if recovery_report %}
+<div class="card mb-3">
+  <div class="card-header">Historical filesystem recovery</div>
+  <div class="card-body">
+    <p>Independently readable filesystems are extracted as separate views. Overlapping regions may contain data changed by later disc use; readable files are not proof of original content integrity.</p>
+    {% if not recovery_report.complete %}<div class="alert alert-warning">Discovery was limited; additional tables may remain undiscovered.</div>{% endif %}
+    {% if recovery_report.validation_limited %}<div class="alert alert-warning">Validation or extraction reached a work limit. Unresolved views were retained in the report.</div>{% endif %}
+    <div class="table-responsive"><table class="table table-sm">
+      <thead><tr><th>Source offset</th><th>View size</th><th>Reader</th><th>Status</th><th>Evidence</th></tr></thead>
+      <tbody>{% for view in recovery_report.views %}<tr>
+        <td>{{ view.start_byte }}</td><td>{{ view.size_bytes | format_filesize }}</td>
+        <td>{{ view.validation.get('reader_format', 'Unresolved') if view.validation else 'Unknown' }}</td>
+        <td>{{ view.status | replace('_', ' ') }}{% if view.overlaps or view.normal_overlaps %} <span class="badge bg-warning text-dark">Overlapping claims</span>{% endif %}</td>
+        <td>{{ view.provenance | length }} supporting table interpretation(s)</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+    <details><summary>Discovery details</summary><pre class="small">{{ recovery_report | tojson(indent=2) }}</pre></details>
+  </div>
+</div>
+{% endif %}

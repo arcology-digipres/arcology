@@ -403,6 +403,20 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     if unpartitioned_notes:
         details['unpartitioned_notes'] = unpartitioned_notes
 
+    # Recovery runs independently at low priority; ordinary extraction need not
+    # wait for a whole-image scan. Preserve the normal views for deduplication.
+    if input_path.stat().st_size >= 4 * 1024 * 1024 and (
+        acorn_result.get('detected') or adfs_result.get('adfs_detected')
+        or any(p.get('filesystem') == 'ufs' for p in detected_partitions)
+    ):
+        self.api.queue_analysis(
+            artefact['uuid'], AnalysisType.FILESYSTEM_RECOVERY.value,
+            hints={HintKey.NORMAL_VIEWS: [
+                {key: p.get(key) for key in ('start_byte', 'size_bytes', 'filesystem')}
+                for p in detected_partitions
+            ]},
+        )
+
     self.complete_analysis(
         analysis_id,
         tool_name='sfdisk,adfs_detect,acornfsextract,file',

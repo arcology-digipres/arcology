@@ -18,7 +18,7 @@ _TYPES = {stat.S_IFREG: 'regular', stat.S_IFDIR: 'directory', stat.S_IFLNK: 'sym
           stat.S_IFSOCK: 'socket'}
 
 
-def extract_ufs(image: Path, output_dir: Path) -> dict:
+def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix') -> dict:
     """Extract a RISC iX UFS1 slice; leave no partial tree on failure."""
     result = {'success': False, 'tool': 'ufsreader'}
     # ufsreader requires a new destination. The caller supplies an empty root;
@@ -30,7 +30,9 @@ def extract_ufs(image: Path, output_dir: Path) -> dict:
         owns_output = True
         with tempfile.TemporaryDirectory(prefix='.arcology-ufs-', dir=output_dir.parent) as scratch:
             destination = Path(scratch) / 'files'
-            cmd = ['ufsreader', '--format', 'riscix', '--content-only',
+            if reader_format not in ('riscix', 'bsd44'):
+                raise ValueError('Unsupported UFS reader format')
+            cmd = ['ufsreader', '--format', reader_format, '--content-only',
                    'extract', str(image.resolve()), str(destination)]
             with (Path(scratch) / 'manifest.jsonl').open('w+b') as manifest:
                 process = run_tool(cmd, write_dirs=(Path(scratch),), stdout_file=manifest)

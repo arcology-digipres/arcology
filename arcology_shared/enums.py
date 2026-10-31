@@ -117,6 +117,7 @@ class AnalysisType(enum.Enum):
     # Metadata
     METADATA_EXTRACT       = "metadata_extract"       # Extract format metadata
     PARTITION_DETECT       = "partition_detect"       # Detect partitions (HDD/CD)
+    FILESYSTEM_RECOVERY    = "filesystem_recovery"    # Historical filesystem views
 
     # Verification
     CHECKSUM_COMPUTE       = "checksum_compute"       # Compute hashes
@@ -190,6 +191,7 @@ HEAVY_ANALYSIS_TYPES = frozenset({
     AnalysisType.MEDIA_TRANSCODE,
     AnalysisType.FLUX_DECODE,
     AnalysisType.PARTITION_DETECT,
+    AnalysisType.FILESYSTEM_RECOVERY,
     AnalysisType.ARMLOCK_REMOVE,
 })
 

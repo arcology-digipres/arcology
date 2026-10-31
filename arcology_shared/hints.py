@@ -38,6 +38,9 @@ class HintKey:
     PARTITION_IMAGE_PATH = 'partition_image_path'
     FILESYSTEM = 'filesystem'
     CONTAINER_FORMAT = 'container_format'
+    UFS_READER_FORMAT = 'ufs_reader_format'
+    RECOVERY_VIEW = 'recovery_view'
+    NORMAL_VIEWS = 'normal_views'
 
     # --- Archive / nested-extraction context ---
     # Threaded through ARCHIVE_EXTRACT and the follow-on analyses queued after
