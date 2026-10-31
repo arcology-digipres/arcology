@@ -30,6 +30,7 @@ jobs:
               - 'arcology_shared/enums.py'
               - 'requirements.txt'
             web:
+              - '.github/workflows/ci.yml'
               - 'Dockerfile'
               - 'Dentrypoint.sh'
               - '.flaskenv'
@@ -37,6 +38,7 @@ jobs:
               - 'myapp/**'
               - 'arcology_shared/**'
             worker:
+              - '.github/workflows/ci.yml'
               - 'worker/**'
               - 'arcology_shared/**'
 
@@ -267,8 +269,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: docker/setup-buildx-action@v3
+
+      # mode=max exports intermediate stages too. APT cache-mount contents stay
+      # builder-local; the installed-package layers are what survive runners.
       - name: Build web image
-        run: docker build -t arcology-web:test .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: arcology-web:test
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
 
   docker-build-worker:
     name: Docker Build (worker)
@@ -286,8 +298,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - uses: docker/setup-buildx-action@v3
+
       - name: Build worker image
-        run: docker build -t arcology-worker:test -f worker/Dockerfile .
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: worker/Dockerfile
+          load: true
+          tags: arcology-worker:test
+          cache-from: type=gha,scope=worker
+          cache-to: type=gha,scope=worker,mode=max
 
       - name: Real worker tool sandbox compatibility
         run: >-
