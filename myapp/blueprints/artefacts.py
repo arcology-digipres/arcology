@@ -276,16 +276,16 @@ class FileSearchForm(FlaskForm):
     path = StringField('Path/Directory', validators=[Optional()])
     md5 = StringField('MD5 Hash', validators=[Optional()])
     sha1 = StringField('SHA1 Hash', validators=[Optional()])
-    hide_known = SelectField('Known files', choices=[
-        ('', 'Known: All'),
-        ('hide', 'Known: Hide'),
-        ('only', 'Known: Only'),
-    ], default='', validators=[Optional()])
-    filter_products = SelectField('Product matches', choices=[
-        ('', 'Products: All'),
-        ('hide', 'Products: Hide'),
-        ('only', 'Products: Only'),
-    ], default='', validators=[Optional()])
+    hide_known = SelectField('Known files', choices={
+        '': 'Known: All',
+        'hide': 'Known: Hide',
+        'only': 'Known: Only',
+    }, default='', validators=[Optional()])
+    filter_products = SelectField('Product matches', choices={
+        '': 'Products: All',
+        'hide': 'Products: Hide',
+        'only': 'Products: Only',
+    }, default='', validators=[Optional()])
     show_directories = BooleanField('Show Dirs', default=False)
 
 
@@ -2916,16 +2916,16 @@ def upload(item_id):
     form = ArtefactUploadForm()
 
     # Build item choices
-    form.item_id.choices = [(0, '-- Select item --')] + indented_item_choices(viewer=current_user)
+    form.item_id.choices = {0: '-- Select item --'} | dict(indented_item_choices(viewer=current_user))
 
     # Build type choices with auto-detect as default
     type_choices = [('auto', '-- Auto-detect --')]
     type_choices.extend([(t.value, _type_display_name(t)) for t in ArtefactType if t != ArtefactType.UNKNOWN])
-    form.artefact_type.choices = type_choices
+    form.artefact_type.choices = dict(type_choices)
 
     # Build platform choices
     platforms = Platform.query.order_by(Platform.name).all()
-    form.platform_id.choices = [(0, '-- No hint --')] + [(p.id, p.name) for p in platforms]
+    form.platform_id.choices = {0: '-- No hint --'} | {p.id: p.name for p in platforms}
 
     if form.validate_on_submit():
         target_item = db.session.get(Item, form.item_id.data) or item
@@ -3400,7 +3400,7 @@ def edit(item_id=None, artefact_id=None, root_id=None, uuid=None):
     # can be reverted back to filename-based detection.
     type_choices = [('auto', '-- Auto-detect --')]
     type_choices.extend([(t.value, _type_display_name(t)) for t in ArtefactType])
-    form.artefact_type.choices = type_choices
+    form.artefact_type.choices = dict(type_choices)
 
     # Curators on the parent item can also toggle artefact privacy.
     can_priv = can_manage_privacy(artefact, current_user) or (
@@ -3408,9 +3408,9 @@ def edit(item_id=None, artefact_id=None, root_id=None, uuid=None):
     )
     can_own = can_change_owner(artefact, current_user)
     if can_own:
-        form.owner_id.choices = [(0, '-- No owner --')] + [
-            (u.id, u.username) for u in User.query.order_by(User.username).all()
-        ]
+        form.owner_id.choices = {0: '-- No owner --'} | {
+            u.id: u.username for u in User.query.order_by(User.username).all()
+        }
     else:
         del form['owner_id']
 
@@ -3827,9 +3827,9 @@ def analyse(item_id=None, artefact_id=None, root_id=None, uuid=None):
 
     # Platform choices for hints
     platforms = Platform.query.order_by(Platform.name).all()
-    form.platform_id.choices = [(0, '-- No hint --')] + [
-        (p.id, p.name) for p in platforms
-    ]
+    form.platform_id.choices = {0: '-- No hint --'} | {
+        p.id: p.name for p in platforms
+    }
 
     # Priority choices.  All tiers are valid for WTForms (so an over-default POST
     # is clamped with a warning rather than hard-rejected); the Urgent option is
@@ -3837,7 +3837,7 @@ def analyse(item_id=None, artefact_id=None, root_id=None, uuid=None):
     # real gate is enforced server-side below.
     web_priority = current_app.config.get('WEB_UI_ANALYSIS_PRIORITY', ANALYSIS_PRIORITY_HIGH)
     can_raise = current_user.can_raise_analysis_priority()
-    form.priority.choices = list(ANALYSIS_PRIORITY_TIERS)
+    form.priority.choices = dict(ANALYSIS_PRIORITY_TIERS)
     if request.method == 'GET' and form.priority.data is None:
         form.priority.data = web_priority
 

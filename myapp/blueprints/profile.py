@@ -63,7 +63,7 @@ def index():
 
     if current_user.can_use_api:
         key_form = CreateKeyForm()
-        key_form.permission.choices = _permission_choices()
+        key_form.permission.choices = dict(_permission_choices())
 
     keys = (
         ApiKey.query
@@ -104,7 +104,7 @@ def create_key():
         abort(403)
 
     form = CreateKeyForm()
-    form.permission.choices = _permission_choices()
+    form.permission.choices = dict(_permission_choices())
 
     if form.validate_on_submit():
         try:

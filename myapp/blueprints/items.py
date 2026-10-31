@@ -130,8 +130,8 @@ def index():
     """List all items with search/filter."""
     form = SearchForm(request.args)
 
-    form.platform_id.choices = indented_taxonomy_choices(Platform, '-- All Platforms --')
-    form.category_id.choices = indented_taxonomy_choices(Category, '-- All Categories --')
+    form.platform_id.choices = dict(indented_taxonomy_choices(Platform, '-- All Platforms --'))
+    form.category_id.choices = dict(indented_taxonomy_choices(Category, '-- All Categories --'))
 
     # Tree view toggle: 'tree' shows indented hierarchy; default shows root items only.
     view_mode = request.args.get('view', 'flat')
@@ -320,9 +320,9 @@ def new():
     # The creator is always the owner; no owner picker on creation.
     del form['owner_id']
 
-    form.platform_id.choices = indented_taxonomy_choices(Platform, '-- Select Platform --')
-    form.category_id.choices = indented_taxonomy_choices(Category, '-- Select Category --')
-    form.parent_id.choices = item_parent_choice_list('-- No parent (root item) --', viewer=current_user)
+    form.platform_id.choices = dict(indented_taxonomy_choices(Platform, '-- Select Platform --'))
+    form.category_id.choices = dict(indented_taxonomy_choices(Category, '-- Select Category --'))
+    form.parent_id.choices = dict(item_parent_choice_list('-- No parent (root item) --', viewer=current_user))
 
     # Pre-select parent if ?parent=<uuid> is provided (e.g. from "New Child Item" button)
     preset_parent = None
@@ -564,17 +564,17 @@ def edit(uuid, item):
         return redirect(url_for(f'{ROUTENAME}.edit', uuid=item.url_id), 301)
     form = ItemForm(obj=item)
 
-    form.platform_id.choices = indented_taxonomy_choices(Platform, '-- Select Platform --')
-    form.category_id.choices = indented_taxonomy_choices(Category, '-- Select Category --')
+    form.platform_id.choices = dict(indented_taxonomy_choices(Platform, '-- Select Platform --'))
+    form.category_id.choices = dict(indented_taxonomy_choices(Category, '-- Select Category --'))
     # Exclude self and descendants from the parent dropdown to prevent cycles
-    form.parent_id.choices = item_parent_choice_list('-- No parent (root item) --', exclude_item=item, viewer=current_user)
+    form.parent_id.choices = dict(item_parent_choice_list('-- No parent (root item) --', exclude_item=item, viewer=current_user))
 
     can_priv = can_curate_item(item, current_user) or can_manage_privacy(item, current_user)
     can_own = can_change_owner(item, current_user)
     if can_own:
-        form.owner_id.choices = [(0, '-- No owner --')] + [
-            (u.id, u.username) for u in User.query.order_by(User.username).all()
-        ]
+        form.owner_id.choices = {0: '-- No owner --'} | {
+            u.id: u.username for u in User.query.order_by(User.username).all()
+        }
     else:
         del form['owner_id']
 
@@ -683,9 +683,9 @@ def add_reference(uuid, item):
     """Add an external reference to an item."""
     form = ExternalReferenceForm()
     
-    form.system_id.choices = [
-        (s.id, s.name) for s in ExternalSystem.query.order_by(ExternalSystem.name).all()
-    ]
+    form.system_id.choices = {
+        s.id: s.name for s in ExternalSystem.query.order_by(ExternalSystem.name).all()
+    }
     
     if not form.system_id.choices:
         flash('No external systems configured. Please add one first.', 'warning')

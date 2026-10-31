@@ -91,8 +91,8 @@ def _view_anchor(db_id: int, anchor: str | None = None):
 
 def _prepare_database_form(form: "HashDatabaseForm"):
     """Populate shared choice lists on the HashDB form."""
-    form.platform_id.choices = _platform_choices()
-    form.restriction_type.choices = _restriction_type_choices()
+    form.platform_id.choices = dict(_platform_choices())
+    form.restriction_type.choices = dict(_restriction_type_choices())
 
 
 def _save_database_from_form(database: HashDatabase, form: "HashDatabaseForm"):

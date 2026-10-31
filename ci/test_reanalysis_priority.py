@@ -12,6 +12,7 @@ Run:
 """
 
 import os
+import re
 import sys
 import unittest
 
@@ -125,6 +126,40 @@ class TestAnalyseRouteClamp(_Base):
             f'/artefacts/{art_uuid}/analyse',
             data={'priority': str(priority), 'platform_id': '0'},
             follow_redirects=False)
+
+    def _assert_priority_dropdown(self, can_prio):
+        from myapp.database import (
+            ANALYSIS_PRIORITY_HIGH,
+            ANALYSIS_PRIORITY_TIERS,
+            ANALYSIS_PRIORITY_URGENT,
+        )
+
+        user = self._user('dropdown', can_prio=can_prio)
+        art = self._artefact(user.id)
+        self.db.session.commit()
+        self._login(user.id)
+        response = self.client.get(f'/artefacts/{art.uuid}/analyse')
+        self.assertEqual(response.status_code, 200)
+        dropdown = re.search(
+            r'<select name="priority"[^>]*>(.*?)</select>',
+            response.get_data(as_text=True), re.DOTALL)
+        self.assertIsNotNone(dropdown)
+        options = re.findall(
+            r'<option value="([^"]+)"( selected)?>(.*?)</option>',
+            dropdown.group(1))
+        self.assertEqual(
+            [(value, label) for value, _, label in options],
+            [(str(value), label) for value, label in ANALYSIS_PRIORITY_TIERS
+             if can_prio or value != ANALYSIS_PRIORITY_URGENT])
+        self.assertEqual(
+            [value for value, selected, _ in options if selected],
+            [str(ANALYSIS_PRIORITY_HIGH)])
+
+    def test_ungated_priority_dropdown(self):
+        self._assert_priority_dropdown(can_prio=False)
+
+    def test_flagged_priority_dropdown(self):
+        self._assert_priority_dropdown(can_prio=True)
 
     def test_ungated_urgent_clamped_to_default(self):
         from myapp.database import ANALYSIS_PRIORITY_HIGH, ANALYSIS_PRIORITY_URGENT

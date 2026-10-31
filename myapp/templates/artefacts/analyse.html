@@ -88,7 +88,7 @@
                     <div class="mb-3">
                         {{ form.priority.label(class="form-label") }}
                         <select name="{{ form.priority.name }}" id="{{ form.priority.id }}" class="form-select" style="max-width: 16rem;">
-                            {% for value, label in form.priority.choices %}
+                            {% for value, label in form.priority.choices.items() %}
                             {% if value != urgent_priority or can_raise_priority %}
                             <option value="{{ value }}"{% if form.priority.data == value %} selected{% endif %}>{{ label }}</option>
                             {% endif %}
