@@ -262,6 +262,8 @@ def resolve_extracted_file_path(ef):
     """
     from arcology_shared.storage import S3Storage
 
+    if not ef.has_file_content:
+        return None
     storage = current_app.storage
 
     # For files nested inside an archive-within-a-disc, the DB path has the

@@ -150,6 +150,7 @@ class FilesystemCapability:
 FILESYSTEMS = {
     **{fs: FilesystemCapability(('fat_bpb',), '7z') for fs in ('fat12', 'fat16', 'fat32')},
     'ntfs': FilesystemCapability(('ntfs_boot',), '7z'),
+    'ufs': FilesystemCapability(('ufs1_superblock',), 'ufsreader'),
     'iso9660': FilesystemCapability(('iso_descriptor',), '7z'),
     'adfs': FilesystemCapability(('filecore', 'acorn_volumes'), 'acornfsextract'),
     'afs': FilesystemCapability(('acorn_volumes',), 'acornfsextract'),
@@ -219,9 +220,28 @@ def signature_candidates(path: Path) -> tuple[list[Candidate], list[dict]]:
             boot = stream.read(512)
             stream.seek(0x8000)
             iso = stream.read(7)
+            stream.seek(8192)
+            ufs = stream.read(1376)
     except OSError as exc:
         return [], [{'probe': 'headers', 'status': 'error', 'error': str(exc)}]
     candidates, outcomes = [], []
+    byteorder = next((order for order in ('little', 'big')
+                      if len(ufs) == 1376 and int.from_bytes(ufs[1372:1376], order) == 0x11954), None)
+    if byteorder:
+        def word(offset):
+            return int.from_bytes(ufs[offset:offset + 4], byteorder)
+        block, fragment = word(48), word(52)
+        valid = (4096 <= block <= 65536 and block & (block - 1) == 0
+                 and 512 <= fragment <= block and fragment & (fragment - 1) == 0
+                 and word(56) == block // fragment <= 8 and word(44) > 0
+                 and word(184) > 0 and word(188) > 0
+                 and word(120) == block // 128 and word(116) == block // 4
+                 and 16384 <= word(36) * fragment <= path.stat().st_size)
+        outcomes.append({'probe': 'ufs1_superblock', 'status': 'match' if valid else 'invalid'})
+        if valid:
+            candidates.append(Candidate(('ufs',), EvidenceLevel.SIGNATURE, 'ufs1_superblock',
+                                        ('UFS1 magic and consistent superblock geometry',),
+                                        container_format='UFS1/FFS'))
     for probe in SIGNATURE_PROBES:
         fs = probe.inspect(boot, iso)
         outcomes.append({'probe': probe.name, 'status': 'match' if fs else 'no_match'})

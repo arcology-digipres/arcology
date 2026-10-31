@@ -2786,7 +2786,7 @@ def add_to_hashdb(uuid):
         ef = db.session.get(ExtractedFile, file_id)
         if ef is None or ef.partition.artefact_id not in valid_artefact_ids:
             continue
-        if ef.is_directory:
+        if not ef.has_file_content:
             continue
 
         md5 = ef.md5

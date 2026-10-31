@@ -537,6 +537,8 @@ class ArcologyAPI:
                     'sha1': f.get('sha1'),
                     'sha256': f.get('sha256'),
                     'is_directory': f.get('is_directory', False),
+                    'entry_type': f.get('entry_type'),
+                    'unix_metadata': f.get('unix_metadata'),
                     'risc_os_filetype': f.get('risc_os_filetype'),
                     'load_address': f.get('load_address'),
                     'exec_address': f.get('exec_address'),

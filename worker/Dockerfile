@@ -147,6 +147,19 @@ RUN git checkout "${ACORNFSEXTRACT_VERSION}" && cargo build --release --locked $
 
 
 #################
+# Build the read-only RISC iX UFS1 extractor.
+#################
+FROM rustbuild AS build-ufsreader
+ARG MINUSJ=-j3
+ARG UFSREADER_REPO=https://github.com/philpem/ufsreader.git
+ARG UFSREADER_VERSION=41c7cf29c98fb2afb12167bd224debf3e887cff3
+RUN git clone "${UFSREADER_REPO}" /src/ufsreader
+WORKDIR /src/ufsreader
+RUN git checkout "${UFSREADER_VERSION}" && cargo build --release --locked ${MINUSJ} && \
+    install -m755 target/release/ufsreader /usr/local/bin/ufsreader
+
+
+#################
 # Build local extraction tools
 #################
 FROM cbuild AS build-arcology-tools
@@ -347,6 +360,7 @@ COPY --from=build-hxcfe /usr/local/lib/lib* /usr/local/lib/
 COPY --from=build-fluxfox /usr/local/bin/imgviz /usr/local/bin/
 COPY --from=build-fluxfox /usr/local/bin/fluxfox_cli /usr/local/bin/
 COPY --from=build-acornfsextract /usr/local/bin/acornfsextract /usr/local/bin/
+COPY --from=build-ufsreader /usr/local/bin/ufsreader /usr/local/bin/
 COPY --from=build-arcology-tools /usr/local/bin/fcfs2raw /usr/local/bin/
 COPY --from=build-riscosarc /usr/local/bin/riscosarc.jar /usr/local/bin/
 COPY --from=build-riscosarc /usr/local/bin/riscosarc /usr/local/bin/

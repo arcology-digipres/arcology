@@ -11,7 +11,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import TypedDict
+from typing import BinaryIO, TypedDict
 from ..config import TOOL_TIMEOUT, log
 from ..exceptions import JobCancelledException
 from ..utils.text import sanitize_filename
@@ -57,7 +57,7 @@ def is_cancelled() -> bool:
 
 
 def run_tool(cmd: list[str], timeout: int | None = None, cwd: str | None = None,
-             *, write_dirs: tuple[Path, ...]) -> subprocess.CompletedProcess:
+             *, write_dirs: tuple[Path, ...], stdout_file: BinaryIO | None = None) -> subprocess.CompletedProcess:
     """
     Run a tool command with logging.
 
@@ -82,7 +82,8 @@ def run_tool(cmd: list[str], timeout: int | None = None, cwd: str | None = None,
     if _cancel_event.is_set():
         raise JobCancelledException(f"Job cancelled before subprocess started: {' '.join(cmd)}")
 
-    with sandboxed_process(cmd, write_dirs=write_dirs, cwd=cwd) as proc:
+    output_options = {'stdout_file': stdout_file} if stdout_file is not None else {}
+    with sandboxed_process(cmd, write_dirs=write_dirs, cwd=cwd, **output_options) as proc:
         deadline = time.monotonic() + timeout
         while True:
             if _cancel_event.is_set():
@@ -99,7 +100,7 @@ def run_tool(cmd: list[str], timeout: int | None = None, cwd: str | None = None,
                     raise subprocess.TimeoutExpired(cmd, timeout) from None
                 # Still within wall-clock limit — loop and re-check cancel.
 
-    result = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    result = subprocess.CompletedProcess(cmd, proc.returncode, stdout or b'', stderr)
     if result.returncode != 0:
         log.warning(f"Tool returned {result.returncode}: {result.stderr.decode(errors='replace')[:500]}")
     return result
