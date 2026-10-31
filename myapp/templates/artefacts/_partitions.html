@@ -41,6 +41,9 @@
                     {% if nxhdr.get('nexus_delay') %}<span class="badge bg-secondary ms-1">Delay {{ nxhdr.get('nexus_delay') }}</span>{% endif %}
                     {% endif %}
                 </small>
+                {% for warning in acorn.get('warnings', []) %}
+                <div class="small text-warning-emphasis">{{ warning }}</div>
+                {% endfor %}
             </div>
             {% endif %}
             {% endif %}
@@ -95,6 +98,12 @@
                             </td>
                             {% if partition_metadata %}
                             <td class="partition-actions">
+                                {% if pmeta.get('partition_type') %}
+                                <span class="badge bg-secondary" title="{{ pmeta.partition_type.scheme }}: {{ pmeta.partition_type.value }} ({{ pmeta.partition_type.source }})">{{ pmeta.partition_type.description }}</span>
+                                {% if pmeta.get('read_only') %}<span class="badge bg-warning text-dark">Read-only</span>{% endif %}
+                                <small class="text-muted" title="Byte offset and length">{{ pmeta.start_byte }} + {{ pmeta.size_bytes | format_filesize }}</small>
+                                {% if pmeta.get('extraction_skip_reason') %}<span class="badge bg-secondary" title="{{ pmeta.extraction_skip_reason }}">Raw only</span>{% endif %}
+                                {% endif %}
                                 {# HCCS: password and access badges #}
                                 {% if pmeta.get('password') %}
                                 <span class="badge bg-warning text-dark" title="HCCS password"><i class="bi bi-key-fill"></i> Password</span>

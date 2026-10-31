@@ -184,6 +184,34 @@ def partition_hints(table_type: str, type_code: str) -> tuple[str, ...]:
     return PARTITION_HINTS.get(table_type, {}).get(code, ())
 
 
+def partition_type_metadata(scheme: str, value: str, *, source: str = 'type_field') -> dict:
+    """Preserve a layout declaration separately from the probed filesystem.
+
+    Values remain scheme-specific (MBR byte, GPT GUID or Acorn declaration).
+    ``kind`` describes intended use, not a filesystem identification. RISC iX
+    has no type field: callers explicitly identify slot/name-derived values.
+    """
+    code = value.lower().removeprefix('0x')
+    if scheme == 'dos':
+        code = code.lstrip('0') or '0'
+    hints = partition_hints(scheme, value)
+    kind = 'filesystem' if hints else 'unknown'
+    description = value
+    if scheme == 'riscix':
+        kind = 'swap' if code == 'swap' else 'filesystem'
+        description = {'adfs': 'ADFS volume', 'unix': 'RISC iX Unix', 'swap': 'Swap'}.get(code, value)
+        hints = ('adfs',) if code == 'adfs' else ()
+    elif (scheme == 'dos' and code == '82') or (
+        scheme == 'gpt' and code == '0657fd6d-a4ab-43c4-84e5-0933c84b4f4f'
+    ):
+        # MBR 0x82 was also used by Solaris; do not suppress probing on this
+        # declaration alone. Keep the ambiguity visible in the description.
+        kind = 'swap' if scheme == 'gpt' else 'unknown'
+        description = 'Linux swap' if scheme == 'gpt' else 'Linux swap / Solaris'
+    return {'scheme': scheme, 'value': value, 'source': source, 'kind': kind,
+            'description': description, 'filesystem_hints': list(hints)}
+
+
 def signature_candidates(path: Path) -> tuple[list[Candidate], list[dict]]:
     """Read a bounded header once; every registered signature probe sees it."""
     try:

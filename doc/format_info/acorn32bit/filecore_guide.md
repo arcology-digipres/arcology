@@ -175,7 +175,7 @@ Its layout is:
 | +0x000 → | — | Defect list, growing **upwards** (terminated by `0x200000xx`) |
 | → +0x1BF | — | Hardware-dependent information, growing **downwards** (includes the 4-byte park position address `ParkDiscAdd` at `+0x1BC`) |
 | +0x1C0 | 0x03C | Disc record (60 bytes, `0x1C0`–`0x1FB`) |
-| +0x1FC | 1 | Non-ADFS partition format identifier and flags: bits 0–3 format id (1 ⇒ RISC iX), bits 4–7 flags (reserved, must be zero) |
+| +0x1FC | 1 | Non-ADFS partition format identifier and flags: bits 0–3 format id (1 ⇒ RISC iX ST506, 2 ⇒ RISC iX SCSI/SCSIDM), bits 4–7 flags (reserved, must be zero) |
 | +0x1FD | 2 | Non-ADFS partition start cylinder (low byte, then high byte) |
 | +0x1FF | 1 | Checksum |
 
@@ -183,21 +183,22 @@ The three bytes `+0x1FC`–`+0x1FE` are a **non-ADFS partition descriptor**, rec
 
 Three authorities agree on this layout. The PRM (vol. 2, ch. 28, "The boot block") gives the table above. `hdr/FileCore` makes the disc record 60 bytes (`SzDiscRecSigSpace`), which lands exactly on `0x1C0`–`0x1FB`. And `s/Defns` defines `DefectListDiscAdd * &400+&800` (= `0xC00`), `SzDefectList * &200`, then `# SzDefectList-4-MaxStruc` of defect list, `ParkDiscAdd # 4`, and `DefectStruc # MaxStruc` with `MaxStruc * 64` — that 64-byte `DefectStruc` is a *space reservation* covering the record, the partition descriptor and the checksum together, not the size of the record itself. Its comment reads: *"The last 64 bytes describe the disc to FileCore. Any other bytes may be used as params for the low level drivers."*
 
-**The boot block checksum is a single byte at `+0x1FF`** — the very last byte of the block — not a 16-bit value at `+0x1FE`. It is an ascending byte sum with carry rollover over the preceding bytes:
+**The boot block checksum is a single byte at `+0x1FF`**, the very last byte of the block. HForm's `FNsum`, SCSIDM's `fn_sum` and `FileCore/Doc/BootBlock` walk backwards over the preceding bytes, passing carry into the next addition:
 
 ```c
 uint8_t boot_block_check(const uint8_t *bb)   /* bb points at disc address 0xC00 */
 {
-    unsigned sum = 0;
-    for (int i = 0; i < 0x1FF; i++) {
-        sum += bb[i];
-        if (sum > 255) sum = (sum + 1) & 255;   /* propagate carry */
+    unsigned sum = 0, carry = 0;
+    for (int i = 0x1FE; i >= 0; i--) {
+        unsigned total = sum + bb[i] + carry;
+        sum = total & 255;
+        carry = total >> 8;
     }
     return (uint8_t)(sum & 0xFF);
 }
 ```
 
-The PRM states it exactly: *"an 8 bit add with carry on each of the other bytes in the block, starting with value 0"* — so the sum runs over `0x000`–`0x1FE` inclusive and the result is stored at `0x1FF`. Verified against all three sample images that have a boot block: `adfs1600F.adf` (`0xBE`), `HDD_2025-10-25_riscos_a5000cfcard.dd` (`0x69`) and `HDD_CP30174E_AM7AX9W.dd` (`0xAD`). Note that FileCore itself contains no boot-block checksum code — the boot block is written by formatting software (ADFS/`HForm`) — so the PRM and the on-disc evidence, not the FileCore source, are the authorities here.
+The carry from the final addition is discarded. The earlier ascending, immediate-carry version in this guide agrees on many blocks, but differs at carry-boundary cases; the previously recorded sample checksums (`0xBE`, `0x69`, `0xAD`) alone do not distinguish the algorithms. The executable writer implementations are the authority: [HForm `bas/!RunImage`, `FNsum`](https://github.com/barryc-ro/RiscOS_2003/blob/b40b11be6b03270497337380ed530de532333d58/RiscOS/Sources/Utilities/HForm/bas/%21RunImage), [SCSIDM `c/dmpart`, `fn_sum`](https://github.com/barryc-ro/RiscOS_2003/blob/b40b11be6b03270497337380ed530de532333d58/RiscOS/Sources/Utilities/Patches/SCSIDM/src/c/dmpart), and the matching assembler in [FileCore `Doc/BootBlock`](https://github.com/barryc-ro/RiscOS_2003/blob/b40b11be6b03270497337380ed530de532333d58/RiscOS/Sources/FileSys/FileCore/Doc/BootBlock). These are pinned copies of the Acorn source; the PRM is a supplementary description.
 
 The defect list contains 32-bit disc addresses of bad sectors. Each entry gives the byte address of a defective sector. The list is terminated by a word of the form `0x200000xx` where `xx` is a checksum byte — the low byte of the sum of all preceding list bytes. (With no defects the list is just `0x20000000`.) For discs larger than 512 MB, a second defect list is appended, using sector addresses and terminated by `0x400000yy`. (PRM vol. 2, ch. 28, "The boot block"; PRM vol. 5a, ch. 110, "Defect lists".)
 
