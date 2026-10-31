@@ -17,11 +17,33 @@
 #
 #################
 
+# Shared OS setup: Ubuntu's docker-clean hook otherwise deletes the .deb files
+# held by BuildKit cache mounts. Keep downloads in the mounts, not image layers.
+FROM ubuntu:24.04 AS ubuntu-base
+ARG DEBIAN_FRONTEND=noninteractive
+RUN rm -f /etc/apt/apt.conf.d/docker-clean && \
+    printf 'Binary::apt::APT::Keep-Downloaded-Packages "true";\nAPT::Keep-Downloaded-Packages "true";\n' \
+        > /etc/apt/apt.conf.d/keep-cache
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get -y upgrade
+
+# Keep tool source/build stages independent while sharing installed toolchains.
+FROM ubuntu-base AS fetch-base
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates git wget
+
+FROM fetch-base AS cbuild
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends build-essential
+
 
 #################
 # Build HxCFE
 #################
-FROM ubuntu:24.04 AS build-hxcfe
+FROM cbuild AS build-hxcfe
 
 # Pinned commit SHA for the tag HxCFloppyEmulator_V2_16_13_1.
 # Update this when upgrading HxCFE.  To find the SHA for a new tag:
@@ -34,12 +56,6 @@ ARG DEBIAN_FRONTEND=noninteractive
 
 # Set number of parallel compiler instances
 ARG MINUSJ=-j3
-
-# Update apt repository and install needed packages
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt -y update && apt -y upgrade && \
-	apt -y install git gcc make
 
 # Build HxCFE
 RUN \
@@ -56,16 +72,15 @@ RUN \
 #################
 # Build common Rust build image
 #################
-FROM ubuntu:24.04 AS rustbuild
+FROM cbuild AS rustbuild
 
 # Disable prompt during package installation
 ARG DEBIAN_FRONTEND=noninteractive
 
 # Update apt repository and install needed packages
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt -y update && apt -y upgrade && \
-	apt -y install git rustup gcc && \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends rustup && \
 	rustup default stable
 
 
@@ -134,16 +149,10 @@ RUN git checkout "${ACORNFSEXTRACT_VERSION}" && cargo build --release --locked $
 #################
 # Build local extraction tools
 #################
-FROM ubuntu:24.04 AS build-arcology-tools
+FROM cbuild AS build-arcology-tools
 
 # Disable prompt during package installation
 ARG DEBIAN_FRONTEND=noninteractive
-
-# This is split into two stages so we don't have to re-download the packages when the source code changes.
-RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
-	apt -y update && apt -y upgrade && \
-	apt -y install build-essential
 
 COPY worker/tools /src
 
@@ -155,7 +164,7 @@ RUN \
 #################
 # Build scotch (Acorn Replay encoder/decoder/transcoder)
 #################
-FROM ubuntu:24.04 AS build-scotch
+FROM cbuild AS build-scotch
 
 # Pinned commit SHA — update this when upgrading scotch.
 # To find the SHA for a new commit:
@@ -172,9 +181,8 @@ ARG DEBIAN_FRONTEND=noninteractive
 ARG MINUSJ=-j3
 
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-    --mount=type=cache,target=/var/lib/apt,sharing=locked \
-    apt -y update && apt -y upgrade && \
-    apt -y install git build-essential cmake
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends cmake
 
 # scotch is pure C11 + libm (vendored ARM emulator); no third-party runtime deps.
 # We only need the transcoder (Replay -> NUT muxed video+audio) and the inspector.
@@ -189,7 +197,7 @@ RUN git clone "${SCOTCH_REPO}" /src/scotch && \
 #################
 # Build riscosarc
 #################
-FROM ubuntu:24.04 AS build-riscosarc
+FROM fetch-base AS build-riscosarc
 
 # Pinned commit SHA — update this when upgrading riscosarc.
 # Current as of 2026-09-25
@@ -199,8 +207,9 @@ ARG RISCOSARC_REPO=https://github.com/mjwoodcock/riscosarc.git
 
 ARG DEBIAN_FRONTEND=noninteractive
 
-RUN apt -y update && apt -y upgrade && \
-    apt -y install git build-essential default-jdk
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends default-jdk-headless
 
 # Clone and build riscosarc
 RUN git clone "${RISCOSARC_REPO}" /src/riscosarc && \
@@ -216,16 +225,13 @@ COPY worker/tools/riscosarc /usr/local/bin/
 #################
 # Build TBAFS extractor
 #################
-FROM ubuntu:24.04 AS build-tbafs
+FROM fetch-base AS build-tbafs
 
 # Pinned commit SHA — update this when upgrading tbafs.
 # Current as of 2026-03-26; branch: main
 ARG TBAFS_VERSION=e91ef8ed7b83a77db52e342b752df282772b8838
 
 ARG DEBIAN_FRONTEND=noninteractive
-
-RUN apt -y update && apt -y upgrade && \
-    apt -y install git build-essential
 
 # Clone and build tbafs extractor
 RUN git clone https://github.com/mattgodbolt/tbafs.git /src/tbafs && \
@@ -236,11 +242,8 @@ RUN git clone https://github.com/mattgodbolt/tbafs.git /src/tbafs && \
 #################
 # Download unpackaged external tools
 #################
-FROM ubuntu:24.04 AS get-external
+FROM fetch-base AS get-external
 ARG DEBIAN_FRONTEND=noninteractive
-
-RUN apt -y update && apt -y upgrade && \
-    apt -y install wget
 
 # Install the vibe2svg converters from Dexvert
 ARG DEXVERT_SHA=64225a11efdc76c3be1c61d6a89504655749fc94
@@ -253,47 +256,11 @@ RUN mkdir -p /opt/dexvert && \
 # Assemble final image with tools + worker
 #################
 
-FROM ubuntu:24.04
+FROM ubuntu-base AS runtime-deps
 
 LABEL maintainer="philpem@philpem.me.uk"
 LABEL version="0.1"
 LABEL description="Arcology analysis worker"
-
-# Copy HxCFE
-COPY --from=build-hxcfe /usr/local/bin/hxcfe /usr/local/bin/
-COPY --from=build-hxcfe /usr/local/lib/lib* /usr/local/lib/
-
-# Copy Fluxfox
-COPY --from=build-fluxfox /usr/local/bin/imgviz /usr/local/bin/
-COPY --from=build-fluxfox /usr/local/bin/fluxfox_cli /usr/local/bin/
-
-# Copy Acorn filesystem extractor
-COPY --from=build-acornfsextract /usr/local/bin/acornfsextract /usr/local/bin/
-
-# Copy local tools
-COPY --from=build-arcology-tools /usr/local/bin/fcfs2raw /usr/local/bin/
-
-# Copy archive extraction tools
-COPY --from=build-riscosarc /usr/local/bin/riscosarc.jar /usr/local/bin/
-COPY --from=build-riscosarc /usr/local/bin/riscosarc /usr/local/bin/
-COPY --from=build-tbafs /usr/local/bin/tbafs-extractor /usr/local/bin/
-
-# Copy scotch Acorn Replay transcoder (used with ffmpeg by REPLAY_PROCESS)
-COPY --from=build-scotch /usr/local/bin/replay-transcode /usr/local/bin/
-COPY --from=build-scotch /usr/local/bin/replay-inspect /usr/local/bin/
-# Bundle the freeware Acorn Replay decompressor modules (Acorn freeware via
-# RISC OS Open; Escape © Eidos 1993; LinePack © H. B. Pedersen 1995).  These are
-# the decoders replay-transcode runs under its ARM simulator for compressed codecs.
-COPY --from=build-scotch /src/scotch/vendor/armovie-codecs/ /usr/local/share/armovie-codecs/
-
-# Copy image conversion tools
-COPY --from=build-wmfrs /usr/local/bin/wmf-cli /usr/local/bin
-
-# Copy Dexvert tools
-COPY --from=get-external /opt/dexvert/emf2svg.py /opt/dexvert/
-
-# Rebuild shared library cache (needed by hxcfe)
-RUN ldconfig
 
 # Disable prompt during package installation
 ARG DEBIAN_FRONTEND=noninteractive
@@ -312,10 +279,9 @@ ARG DEBIAN_FRONTEND=noninteractive
 #           ffprobe (shipped with it) reports the muxed audio track; also the
 #           basis for future AVI/other-container output
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
-	--mount=type=cache,target=/var/lib/apt,sharing=locked \
+	--mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
 	sed -i '/^Components:/ s/$/ multiverse/' /etc/apt/sources.list.d/ubuntu.sources && \
-	apt -y update && apt -y upgrade && \
-	apt -y install \
+	apt-get update && apt-get install -y \
 		python3 python3-pip python3-dev python3-requests python3-numpy python3-boto3 git \
 		p7zip-full zstd gzip bzip2 xz-utils \
 		unzip unrar tar util-linux \
@@ -370,7 +336,28 @@ ENV PYTHONPATH="/opt/drawfile_render"
 ENV LANG=C.UTF-8
 
 # Clean up build dependencies
-RUN apt -y remove python3-dev git && apt -y autoremove
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get -y remove python3-dev git && apt-get -y autoremove
+
+# Changing a compiled tool must not invalidate runtime APT/Python dependencies.
+FROM runtime-deps AS worker
+COPY --from=build-hxcfe /usr/local/bin/hxcfe /usr/local/bin/
+COPY --from=build-hxcfe /usr/local/lib/lib* /usr/local/lib/
+COPY --from=build-fluxfox /usr/local/bin/imgviz /usr/local/bin/
+COPY --from=build-fluxfox /usr/local/bin/fluxfox_cli /usr/local/bin/
+COPY --from=build-acornfsextract /usr/local/bin/acornfsextract /usr/local/bin/
+COPY --from=build-arcology-tools /usr/local/bin/fcfs2raw /usr/local/bin/
+COPY --from=build-riscosarc /usr/local/bin/riscosarc.jar /usr/local/bin/
+COPY --from=build-riscosarc /usr/local/bin/riscosarc /usr/local/bin/
+COPY --from=build-tbafs /usr/local/bin/tbafs-extractor /usr/local/bin/
+COPY --from=build-scotch /usr/local/bin/replay-transcode /usr/local/bin/
+COPY --from=build-scotch /usr/local/bin/replay-inspect /usr/local/bin/
+# Freeware Acorn Replay decompressor modules, run under scotch's ARM simulator.
+COPY --from=build-scotch /src/scotch/vendor/armovie-codecs/ /usr/local/share/armovie-codecs/
+COPY --from=build-wmfrs /usr/local/bin/wmf-cli /usr/local/bin/
+COPY --from=get-external /opt/dexvert/emf2svg.py /opt/dexvert/
+RUN ldconfig
 
 # Copy worker script, package, and shared module
 WORKDIR /app
