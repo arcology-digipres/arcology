@@ -141,7 +141,7 @@ def serve_extracted_file(ef, inline=False):
     inline_mime = _safe_inline_mimetype(ef.filename) if inline else None
     if inline_mime is not None:
         return send_file(file_path, mimetype=inline_mime)
-    return send_file(file_path, as_attachment=True, download_name=ef.filename)
+    return send_file(file_path, as_attachment=True, download_name=ef.display_filename)
 
 
 def resolve_output_artefact(filename):

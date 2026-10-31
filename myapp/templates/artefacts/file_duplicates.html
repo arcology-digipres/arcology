@@ -26,7 +26,7 @@
                 <td><a href="{{ url_for('myapp_blueprints_items.view', uuid=item.url_id) }}">{{ item.name }}</a></td>
                 <td><a href="{{ artefact_url(artefact) }}">{{ artefact.label }}</a></td>
                 <td>{{ partition.partition_index }}{% if partition.label %}: {{ partition.label }}{% endif %}</td>
-                <td><a href="{{ artefact_url(artefact) }}?path={{ file.browse_path | urlencode }}#file-row-{{ file.id }}"><code>{{ file.path }}</code></a></td>
+                <td><a href="{{ artefact_url(artefact) }}?path={{ file.browse_path | urlencode }}#file-row-{{ file.id }}"><code>{{ file.display_path }}</code></a></td>
                 <td>{% if file.is_known %}<i class="bi bi-check-circle-fill text-success" title="Known file"></i>{% else %}<span class="text-muted">No</span>{% endif %}</td>
             </tr>
         {% endfor %}

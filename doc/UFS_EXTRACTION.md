@@ -22,8 +22,34 @@ partial listing. The manifest is not included among extracted user files.
 
 Support is validated for the old-format, little-endian UFS1 used by RISC iX.
 Recognition of the UFS1 magic alone does not establish compatibility with every
-later BSD variant. The adapter currently rejects non-UTF-8 or overlong catalogue
-paths rather than silently changing their names.
+later BSD variant. Overlong catalogue paths are rejected explicitly.
+
+## Unix filename bytes
+
+Unix names need not be UTF-8. Arcology keeps three representations separate:
+
+- `path` and `filename` are UTF-8 storage and browsing keys. Ordinary printable
+  UTF-8 components are unchanged. Invalid UTF-8, control characters and components
+  beginning with the reserved `~ufs-` prefix are mapped to `~ufs-` plus their
+  SHA-256 digest. A short alphanumeric extension is retained for MIME detection
+  and archive/media follow-ups. The worker checks each mapped prefix for collisions
+  before publishing the extraction; a collision fails rather than aliasing files.
+- `unix_metadata.path_hex` retains the exact original absolute path bytes.
+  `path_encoding: unix-bytes-v1` identifies this mapping. The digest alone is not
+  reversible; the retained hexadecimal path is the authoritative original name.
+- API `display_path` and `display_filename`, catalogue labels and attachment
+  names use the original name with escaping. Invalid bytes appear as `\xff`,
+  literal backslashes as `\\`, and control characters as byte or Unicode escapes.
+  Thus a literal name containing `\xff` is distinguishable from a name containing
+  the invalid byte `ff`. Symbolic-link targets use the same escaping and also
+  retain their original hexadecimal bytes.
+
+Mapped directory components are shared by every descendant, so nested browsing,
+storage lookup and follow-up jobs use the same safe keys. The worker creates a
+separate mapped output tree, preserving file content and hard links without
+passing surrogate characters to JSON, PostgreSQL or object-storage keys. Unix
+special entries remain metadata-only regardless of their names. No additional
+database migration or reader rebuild is needed for this mapping.
 
 ## Unix entries and downloadable content
 

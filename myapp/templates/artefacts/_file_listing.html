@@ -7,7 +7,7 @@
 {% macro dir_crumb(parts, base, file, pagination_args, archive_paths) -%}
 {%- for i in range(parts|length) -%}
 {%- set build_path = base + parts[:i+1]|join('/') + '/' -%}
-<a href="?{{ dict(pagination_args, partition_uuid=file.partition.uuid, path=build_path) | urlencode }}" class="text-muted text-decoration-none" title="Browse {{ build_path }}">{% if build_path.rstrip('/') in archive_paths %}<i class="bi bi-file-zip"></i>{% else %}<i class="bi bi-folder"></i>{% endif %} {{ parts[i] }}</a> /
+<a href="?{{ dict(pagination_args, partition_uuid=file.partition.uuid, path=build_path) | urlencode }}" class="text-muted text-decoration-none" title="Browse {{ file.display_path }}">{% if build_path.rstrip('/') in archive_paths %}<i class="bi bi-file-zip"></i>{% else %}<i class="bi bi-folder"></i>{% endif %} {{ file.display_path.split('/')[file.path.split('/')|length - parts|length - 1 + i] }}</a> /
 {%- endfor -%}
 {%- endmacro %}
         <div class="card" id="files">
@@ -115,7 +115,7 @@
                         {% set _cp = current_path.rstrip('/') + '/' if current_path else '' %}
                         {% set _rel = (file.path[_cp|length:] if (_cp and file.path.startswith(_cp)) else file.path).lstrip('/') %}
                         {% set _parts = _rel.split('/') if _rel else [file.path.split('/')[-1]] %}
-                        {% set _name = _parts[-1] %}
+                        {% set _name = file.display_filename %}
                         {% set _parents = _parts[:-1] %}
                         {# Name tooltip: Replay/media title when known, else the full path. #}
                         {% set _replay = replay_info.get(file.path) if replay_info is defined and replay_info else none %}
@@ -131,7 +131,7 @@
                                     {# Directory — emphasised name, click to browse into it #}
                                     <a href="?{{ dict(pagination_args, partition_uuid=file.partition.uuid, path=file.path + '/') | urlencode }}"
                                        class="text-primary text-decoration-none"
-                                       title="Browse directory — {{ file.path }}">
+                                       title="Browse directory — {{ file.display_path }}">
                                         <i class="bi bi-folder-fill"></i> <strong>{{ _name }}</strong>
                                     </a>
                                     {% if rp_match %}
@@ -143,14 +143,14 @@
                                     {# Archive — emphasised name with zip icon, click to browse contents #}
                                     <a href="?{{ dict(pagination_args, partition_uuid=file.partition.uuid, path=file.path + '/') | urlencode }}"
                                        class="text-primary text-decoration-none"
-                                       title="Browse archive contents — {{ file.path }}">
+                                       title="Browse archive contents — {{ file.display_path }}">
                                         <i class="bi bi-file-zip-fill"></i> <strong>{{ _name }}</strong>
                                     </a>
                                     {% if file.archive_comment %}
                                     <button type="button" class="btn btn-link btn-sm p-0 ms-1 text-muted"
                                             data-bs-toggle="modal"
                                             data-bs-target="#archiveInfoModal"
-                                            data-archive-name="{{ file.path }}"
+                                            data-archive-name="{{ file.display_path }}"
                                             data-archive-format="{{ file.archive_format or '' }}"
                                             data-archive-comment="{{ file.archive_comment }}"
                                             title="Show archive details">
@@ -160,7 +160,7 @@
                                 {% else %}
                                     {# Regular file — name in monospace; tooltip gives the Replay/media
                                        title when known, otherwise the full path. #}
-                                    <code title="{% if _replay %}Replay: {{ _replay.title or _name }}{% elif _media %}{{ 'Audio' if _media.media_kind == 'audio' else 'Video' }}: {{ _media.title or _name }}{% else %}{{ file.path }}{% endif %}">{{ _name }}</code>
+                                    <code title="{% if _replay %}Replay: {{ _replay.title or _name }}{% elif _media %}{{ 'Audio' if _media.media_kind == 'audio' else 'Video' }}: {{ _media.title or _name }}{% else %}{{ file.display_path }}{% endif %}">{{ _name }}</code>
                                 {% endif %}
                                 {% if file.entry_type and not file.has_file_content and not file.is_directory %}
                                 <span class="badge bg-secondary ms-1">{{ file.entry_type_label }}</span>
@@ -199,7 +199,7 @@
                                 <button type="button" class="btn btn-link btn-sm p-0 ms-1 {% if file.restrictions %}text-danger{% else %}text-muted{% endif %}"
                                         data-bs-toggle="modal" data-bs-target="#fileRestrictModal"
                                         data-restrictions-url="{{ url_for('myapp_blueprints_artefacts.manage_file_restrictions', uuid=file.uuid) }}"
-                                        data-file-name="{{ file.filename }}"
+                                        data-file-name="{{ file.display_filename }}"
                                         data-restrictions="{{ _rd.items | tojson | forceescape }}"
                                         title="Manage file restrictions"><i class="bi bi-shield{% if file.restrictions %}-fill{% endif %}"></i></button>
                                 {% endif %}

@@ -122,6 +122,8 @@ def file_to_dict(f):
         'uuid': f.uuid,
         'path': f.path,
         'filename': f.filename,
+        'display_path': f.display_path,
+        'display_filename': f.display_filename,
         'extension': f.extension,
         'file_size': f.file_size,
         'modified_time': f.modified_time.isoformat() if f.modified_time else None,
