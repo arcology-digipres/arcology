@@ -9,6 +9,7 @@ ARMlock-protected ADFS discs) on the resulting partitions.
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from arcology_shared.enums import AnalysisType, ArtefactType
 from arcology_shared.hints import HintKey
@@ -28,12 +29,24 @@ from ._protections import queue_extraction_or_protection_remove
 
 
 def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str) -> None:
+    declared_type = partition.get('partition_type', {})
+    riscix_type = declared_type.get('value') if declared_type.get('scheme') == 'riscix' else None
     previous_fs = partition.get('filesystem', 'unknown')
     decision = identify_filesystem(image_path, hints=(
         *partition.get('filesystem_hints', ()), previous_fs, filesystem_hint,
     ))
+    if (partition.get('extraction_skip_reason') and riscix_type in ('unix', 'swap')
+            and (not decision.selected or decision.selected.level < EvidenceLevel.SIGNATURE)):
+        # Keep weak candidates for diagnostics, without publishing a selected
+        # filesystem/backend that contradicts the raw-only routing decision.
+        if decision.selected:
+            decision = replace(decision, status='unknown', selected=None)
     partition['filesystem'] = decision.filesystem
     partition['identification'] = decision.details()
+    if (riscix_type in ('unix', 'swap') and decision.backend
+            and decision.selected and decision.selected.level >= EvidenceLevel.SIGNATURE
+            and decision.status == 'identified'):
+        partition.pop('extraction_skip_reason', None)
     # A declaration's old filesystem caption must not outlive contradictory
     # byte evidence. Prefer the probed format (including its ADFS subformat).
     if decision.filesystem != previous_fs or (decision.selected and decision.selected.container_format):
@@ -230,7 +243,12 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 # FILE_EXTRACTION so they are only registered as downloadable
                 # raw artefacts (see issue #89).
                 is_nexus_printer = partition.get('nexus_flags', {}).get('printer', False)
-                if not is_nexus_printer and partition.get('identification', {}).get('status') != 'ambiguous':
+                if partition.get('extraction_skip_reason'):
+                    self.api.register_file_listing(
+                        derived_uuid, [], filesystem=fs, label=disc_name,
+                        partition_index=idx, container_format=part_cf,
+                    )
+                elif not is_nexus_printer and partition.get('identification', {}).get('status') != 'ambiguous':
                     queue_extraction_or_protection_remove(
                         self, derived_uuid, partition_path, fs, idx,
                         container_format=part_cf,
@@ -254,17 +272,22 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
             else:
                 pre_label = 'Pre-partition space'
             gaps.append({'start': 0, 'size': first_start, 'label': pre_label})
-        # Space between consecutive partitions
-        for i in range(len(sorted_parts) - 1):
-            end_curr = sorted_parts[i].get('start_byte', 0) + sorted_parts[i].get('size_bytes', 0)
-            start_next = sorted_parts[i + 1].get('start_byte', 0)
-            if start_next > end_curr:
+        # Track the union of covered ranges: nested/overlapping Unix slices
+        # must not turn already-covered bytes into spurious gaps.
+        covered_end = first_start
+        previous_index = sorted_parts[0]['index']
+        for part in sorted_parts:
+            start_next = part.get('start_byte', 0)
+            if start_next > covered_end:
                 gaps.append({
-                    'start': end_curr, 'size': start_next - end_curr,
-                    'label': f'Gap between partitions {sorted_parts[i]["index"]} and {sorted_parts[i + 1]["index"]}',
+                    'start': covered_end, 'size': start_next - covered_end,
+                    'label': f'Gap between partitions {previous_index} and {part["index"]}',
                 })
+            end = start_next + part.get('size_bytes', 0)
+            if end > covered_end:
+                covered_end, previous_index = end, part['index']
         # Space after last partition
-        last_end = sorted_parts[-1].get('start_byte', 0) + sorted_parts[-1].get('size_bytes', 0)
+        last_end = covered_end
         if last_end < disc_size:
             gaps.append({
                 'start': last_end, 'size': disc_size - last_end,

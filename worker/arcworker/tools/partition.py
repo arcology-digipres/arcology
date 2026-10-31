@@ -54,21 +54,17 @@ _DR_DISC_NAME = 0x16      # 10 bytes, CR or null terminated
 def _validate_filecore_boot_block_checksum(boot_block: bytes) -> bool:
     """Validate a 512-byte FileCore boot block checksum.
 
-    The checksum byte at offset 0x1FF is computed by walking forwards from
-    byte 0x000 to 0x1FE, accumulating each byte with 8-bit carry propagation,
-    and storing the result at 0x1FF.  Simple modular addition (sum % 256)
-    gives a different result whenever the running total carries, so it must
-    not be used here.
+    Follow HForm FNsum and FileCore/Doc/BootBlock: walk backwards from 0x1FE to zero,
+    passing carry to the next addition, without folding the final carry.
 
     Reference: filecore_guide.md, section 2.2 (PRM vol. 2, ch. 28).
     """
     if len(boot_block) < FILECORE_BOOT_BLOCK_SIZE:
         return False
-    s = 0
-    for byte in boot_block[:511]:
-        s += byte
-        if s > 255:
-            s = (s + 1) & 255
+    s = carry = 0
+    for byte in reversed(boot_block[:511]):
+        total = s + byte + carry
+        s, carry = total & 255, total >> 8
     return s == boot_block[511]
 
 
@@ -824,6 +820,128 @@ def _detect_simtec_signature(input_path: Path) -> dict:
 
 
 # =========================================================================
+# RISC iX (SCSIDM SCSI and compatible ST506 tables)
+# =========================================================================
+
+def _detect_riscix_partitions(input_path: Path) -> dict:
+    """Decode FileCore's foreign-region descriptor and the RISC iX table.
+
+    FileCore geometry locates the table; its entries address absolute device
+    blocks. Only 512-byte table blocks are established by the available reader
+    implementations. Other sector sizes retain the undivided foreign region.
+    """
+    from .filesystems import partition_type_metadata
+
+    absent = {'detected': False, 'scheme': 'riscix'}
+    file_size = input_path.stat().st_size
+    with input_path.open('rb') as image:
+        image.seek(FILECORE_BOOT_BLOCK_OFFSET)
+        boot = image.read(FILECORE_BOOT_BLOCK_SIZE)
+        if len(boot) != FILECORE_BOOT_BLOCK_SIZE:
+            return absent
+        format_id = boot[0x1FC] & 15
+        if format_id not in (1, 2) or not _validate_filecore_boot_block_checksum(boot):
+            return absent
+        log2sec, sectors, heads = boot[0x1C0:0x1C3]
+        if not 8 <= log2sec <= 12 or not sectors:
+            return absent
+        # Sequenced sides store N-1 heads (PRM disc-record lowsector bit 6).
+        heads += (boot[0x1C8] >> 6) & 1
+        cylinder = int.from_bytes(boot[0x1FD:0x1FF], 'little')
+        unix_start = cylinder * heads * sectors * (1 << log2sec)
+        if not heads or unix_start < FILECORE_BOOT_BLOCK_OFFSET + FILECORE_BOOT_BLOCK_SIZE or unix_start >= file_size:
+            return absent
+        record = parse_filecore_disc_record(boot[0x1C0:0x1FC])
+        if record['disc_size'] <= 0:
+            return absent
+        # FileCore can describe the whole device, including its foreign
+        # region (as on the 4corn RISC iX 1.21 image). The descriptor bounds
+        # the ADFS slice; the disc-size field is not necessarily that bound.
+        adfs_size = min(record['disc_size'], unix_start)
+        if adfs_size < FILECORE_BOOT_BLOCK_OFFSET + FILECORE_BOOT_BLOCK_SIZE:
+            return absent
+        warnings = []
+        if boot[0x1FC] & 0xF0:
+            warnings.append('Reserved FileCore partition flags are non-zero.')
+        partitions = [{
+            'index': 8, 'start_byte': 0, 'size_bytes': adfs_size,
+            'filesystem': 'adfs', 'disc_name': record['disc_name'],
+            'partition_type': partition_type_metadata('riscix', 'adfs', source='filecore_disc_record'),
+        }]
+        image.seek(unix_start)
+        table = image.read(232)
+
+    result = {
+        'detected': True, 'scheme': 'riscix', 'partitions': partitions,
+        'description': 'RISC iX ' + ('ST506' if format_id == 1 else 'SCSIDM SCSI'),
+        'format_id': format_id, 'descriptor_flags': boot[0x1FC] >> 4,
+        'start_cylinder': cylinder, 'unix_start_byte': unix_start,
+        'filecore_disc_size': record['disc_size'],
+        'geometry': {'sector_size': 1 << log2sec, 'sectors_per_track': sectors, 'heads': heads},
+        'table_block_size': 512, 'table_status': 'unrecognised',
+        'entries': [], 'warnings': warnings,
+    }
+    if len(table) == 232 and table[:4] == b'\x20\x73\x65\x4a' and log2sec == 9:
+        result['table_status'] = 'decoded'
+        result['timestamp'] = int.from_bytes(table[4:8], 'little')
+        for slot in range(8):
+            start, length, flags, raw_name = struct.unpack_from('<III16s', table, 8 + slot * 28)
+            name = raw_name.split(b'\0', 1)[0].decode('latin-1').rstrip()
+            entry = {'slot': slot, 'start_block': start, 'length_blocks': length,
+                     'flags': flags, 'name': name, 'raw_name_hex': raw_name.hex()}
+            result['entries'].append(entry)
+            if not flags & 1:
+                entry['status'] = 'unused'
+                continue
+            if start == 0 and length * 512 == file_size and (name == 'All' or slot == 7):
+                entry['status'] = 'whole_disc_alias'
+                continue
+            start_byte, size_bytes = start * 512, length * 512
+            if not size_bytes or start_byte + size_bytes > file_size:
+                entry['status'] = 'invalid'
+                warnings.append(f'RISC iX slot {slot} has an empty or out-of-image extent.')
+                continue
+            if start_byte == 0 and size_bytes == adfs_size:
+                entry['status'] = 'adfs_alias'
+                partitions[0].update(index=slot, riscix_flags=flags, read_only=bool(flags & 2))
+                continue
+            # The foreign region must not describe bytes from the ADFS volume.
+            if start_byte < unix_start:
+                entry['status'] = 'invalid'
+                warnings.append(f'RISC iX slot {slot} starts before the Unix region.')
+                continue
+            entry['status'] = 'partition'
+            partition_type = 'swap' if slot == 6 or name.lower() == 'swap' else 'unix'
+            partitions.append({
+                'index': slot, 'start_byte': start_byte, 'size_bytes': size_bytes,
+                'filesystem': 'unknown', 'disc_name': name,
+                'partition_type': partition_type_metadata('riscix', partition_type, source='slot_and_name'),
+                'riscix_flags': flags, 'read_only': bool(flags & 2),
+                'extraction_skip_reason': f'RISC iX {partition_type} extraction is not supported.',
+            })
+        foreign = [p for p in partitions if p['start_byte'] >= unix_start]
+        if foreign:
+            for i, left in enumerate(foreign):
+                for right in foreign[i + 1:]:
+                    if max(left['start_byte'], right['start_byte']) < min(
+                        left['start_byte'] + left['size_bytes'], right['start_byte'] + right['size_bytes'],
+                    ):
+                        warnings.append(f'RISC iX slots {left["index"]} and {right["index"]} overlap.')
+        else:
+            warnings.append('No usable RISC iX table entries; preserving the Unix region.')
+    else:
+        warnings.append('RISC iX table is truncated, unrecognised or uses unsupported sector geometry.')
+    if len(partitions) == 1:
+        partitions.append({
+            'index': 9, 'start_byte': unix_start, 'size_bytes': file_size - unix_start,
+            'filesystem': 'unknown', 'disc_name': 'RISC iX region',
+            'partition_type': partition_type_metadata('riscix', 'unix', source='filecore_descriptor'),
+            'extraction_skip_reason': 'RISC iX region has no usable supported partition table.',
+        })
+    return result
+
+
+# =========================================================================
 # Top-level Acorn partition scheme dispatcher
 # =========================================================================
 
@@ -838,13 +956,14 @@ def _detect_simtec_signature(input_path: Path) -> dict:
 #  2. ics    — strong "Part" checksum at sector 0 gives unambiguous ID
 #              without touching the 0xC00 area, so checked before HCCS
 #  3. hccs   — most common Acorn hard-disc partitioning
-#  4. simtec — signature only; documentation incomplete
+#  4. riscix — checksummed FileCore descriptor and bounded foreign region
+#  5. simtec — signature only; documentation incomplete
 _ACORN_SCHEMES = [
     ('nexus',  _detect_nexus_partitions),   # SJ Research Nexus Disc Sharer
     ('ics',    _detect_ics_partitions),     # ICS / Baildon Electronics IDEFS
     ('hccs',   _detect_hccs_partitions),    # HCCS
+    ('riscix', _detect_riscix_partitions),  # RISC iX SCSI / ST506
     ('simtec', _detect_simtec_signature),   # Simtec IDEFS
-    # (Future: RISC iX, etc.)
 ]
 
 
@@ -915,7 +1034,7 @@ def detect_partitions_sfdisk(input_path: Path) -> dict:
         table_type = table.get('label', 'unknown')
         if not isinstance(sector_size, int) or sector_size <= 0:
             raise ValueError('Invalid partition-table sector size')
-        from .filesystems import partition_hints
+        from .filesystems import partition_type_metadata
 
         partitions = []
 
@@ -930,6 +1049,7 @@ def detect_partitions_sfdisk(input_path: Path) -> dict:
             # filesystems and intentionally overlap those child extents.
             if table_type == 'dos' and ptype.lower().removeprefix('0x').lstrip('0') in ('5', 'f', '85'):
                 continue
+            declared_type = partition_type_metadata(table_type, ptype)
             partitions.append({
                 'index': i,
                 'start_sector': start_sector,
@@ -938,8 +1058,9 @@ def detect_partitions_sfdisk(input_path: Path) -> dict:
                 'start_byte': start_sector * sector_size,
                 'size_bytes': size_sectors * sector_size,
                 'type': ptype,
+                'partition_type': declared_type,
                 'filesystem': 'unknown',
-                'filesystem_hints': list(partition_hints(table_type, ptype)),
+                'filesystem_hints': declared_type['filesystem_hints'],
                 'node': part.get('node', ''),
             })
 

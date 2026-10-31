@@ -16,11 +16,11 @@ from worker.arcworker.tools.partition import (
 
 
 def _boot_checksum(block):
-    total = 0
-    for byte in block[:511]:
-        total += byte
-        if total > 255:
-            total = (total + 1) & 255
+    total = carry = 0
+    for byte in reversed(block[:511]):
+        total += byte + carry
+        carry = total >> 8
+        total &= 255
     return total
 
 
@@ -196,9 +196,11 @@ class TestBootChecksum(unittest.TestCase):
     def test_carry_rollover_known_vector(self):
         block = bytearray(512)
         block[:3] = bytes((1, 255, 255))
-        block[-1] = 1
-        self.assertTrue(_validate_filecore_boot_block_checksum(block))
+        # HForm FNsum: 255 + 255 -> 254, carry 1; + 1 + carry -> 0.
+        # The final carry is discarded, rather than folded back into the sum.
         block[-1] = 0
+        self.assertTrue(_validate_filecore_boot_block_checksum(block))
+        block[-1] = 1
         self.assertFalse(_validate_filecore_boot_block_checksum(block))
 
 

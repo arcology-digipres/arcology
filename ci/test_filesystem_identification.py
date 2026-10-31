@@ -259,6 +259,11 @@ class TestPartitionHints(unittest.TestCase):
                     self.assertEqual((part['start_byte'], part['size_bytes']), (8192, 16384))
                     self.assertEqual(part['filesystem'], 'unknown')
                     self.assertEqual(part['filesystem_hints'], list(expected))
+                    self.assertEqual(part['partition_type']['scheme'], table_type)
+                    self.assertEqual(part['partition_type']['value'], code)
+                    self.assertEqual(part['partition_type']['source'], 'type_field')
+                    self.assertEqual(part['partition_type']['filesystem_hints'], list(expected))
+                    self.assertEqual(part['type'], code)  # Original sfdisk field remains available.
 
     def test_carved_partition_bytes_override_wrong_layout_declaration(self):
         with tempfile.TemporaryDirectory() as tmp:
