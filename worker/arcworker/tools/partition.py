@@ -876,15 +876,8 @@ def detect_acorn_partitions(input_path: Path) -> dict:
 # Standard (PC) partition detection — sfdisk
 # =========================================================================
 
-# Common MBR partition type codes -> filesystem hints.  Used by
-# detect_partitions_sfdisk to populate each partition's 'filesystem'
-# field so callers don't need to translate type codes themselves.
-_MBR_TYPE_TO_FS = {
-    '1': 'fat12', '4': 'fat16', '6': 'fat16',
-    'b': 'fat32', 'c': 'fat32', 'e': 'fat16',
-    '7': 'ntfs',
-    '11': 'fat32', '14': 'fat16',
-}
+# Partition declarations are contextual hints. The filesystem registry owns
+# their interpretation; the handler probes bytes inside each accepted extent.
 
 
 def detect_partitions_sfdisk(input_path: Path) -> dict:
@@ -896,8 +889,8 @@ def detect_partitions_sfdisk(input_path: Path) -> dict:
 
     Returns:
         Result dict with success status, partitions list, and process_output.
-        Each partition record carries a ``filesystem`` field derived from
-        its MBR type code via _MBR_TYPE_TO_FS (falling back to 'unknown').
+        Each record carries candidate ``filesystem_hints`` from its declaration.
+        ``filesystem`` remains unknown until the extent's bytes are inspected.
     """
     try:
         cmd = ['sfdisk', '--json', str(input_path)]
@@ -920,12 +913,23 @@ def detect_partitions_sfdisk(input_path: Path) -> dict:
         table = data.get('partitiontable', {})
         sector_size = table.get('sectorsize', 512)
         table_type = table.get('label', 'unknown')
+        if not isinstance(sector_size, int) or sector_size <= 0:
+            raise ValueError('Invalid partition-table sector size')
+        from .filesystems import partition_hints
+
         partitions = []
 
         for i, part in enumerate(table.get('partitions', [])):
             start_sector = part.get('start', 0)
             size_sectors = part.get('size', 0)
             ptype = part.get('type', 'unknown')
+            if (not isinstance(start_sector, int) or not isinstance(size_sectors, int)
+                    or start_sector < 0 or size_sectors <= 0):
+                continue
+            # Extended MBR entries contain logical partitions; they are not
+            # filesystems and intentionally overlap those child extents.
+            if table_type == 'dos' and ptype.lower().removeprefix('0x').lstrip('0') in ('5', 'f', '85'):
+                continue
             partitions.append({
                 'index': i,
                 'start_sector': start_sector,
@@ -934,7 +938,8 @@ def detect_partitions_sfdisk(input_path: Path) -> dict:
                 'start_byte': start_sector * sector_size,
                 'size_bytes': size_sectors * sector_size,
                 'type': ptype,
-                'filesystem': _MBR_TYPE_TO_FS.get(ptype.lower(), 'unknown'),
+                'filesystem': 'unknown',
+                'filesystem_hints': list(partition_hints(table_type, ptype)),
                 'node': part.get('node', ''),
             })
 
@@ -1029,7 +1034,7 @@ def detect_partitions_sfdisk(input_path: Path) -> dict:
         if dropped_partitions:
             result_dict['dropped_partitions'] = dropped_partitions
         return result_dict
-    except (json.JSONDecodeError, KeyError) as e:
+    except (ValueError, KeyError, TypeError) as e:
         return tool_result(
             False, tool='sfdisk',
             error=f'Failed to parse sfdisk output: {e}',
@@ -1289,26 +1294,12 @@ _FAT_VALID_MEDIA = frozenset({
 
 
 def detect_non_acorn_filesystem(input_path: Path) -> str | None:
-    """Recognise signature-backed whole-volume formats before weak DFS guesses."""
-    try:
-        with input_path.open('rb') as stream:
-            boot = stream.read(512)
-            stream.seek(0x8000)
-            iso = stream.read(7)
-        fat = detect_fat_filesystem(boot)
-        if fat:
-            return fat
-        if (len(boot) == 512 and boot[3:11] == b'NTFS    '
-                and boot[510:512] == b'\x55\xaa'
-                and int.from_bytes(boot[11:13], 'little') in (256, 512, 1024, 2048, 4096)
-                and boot[13] in (1, 2, 4, 8, 16, 32, 64, 128)
-                and int.from_bytes(boot[40:48], 'little') > 0):
-            return 'ntfs'
-        if iso == b'\x01CD001\x01':
-            return 'iso9660'
-    except OSError:
-        pass
-    return None
+    """Compatibility facade for callers needing only signature evidence."""
+    from .filesystems import resolve, signature_candidates
+
+    candidates, _ = signature_candidates(input_path)
+    decision = resolve(candidates)
+    return decision.filesystem if decision.selected else None
 
 
 def detect_fat_filesystem(source: bytes | Path) -> str | None:

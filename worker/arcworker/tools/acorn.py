@@ -38,10 +38,11 @@ def _volumes(stdout: str) -> list[dict]:
     return volumes
 
 
-def _identify_subformat(volumes: list[dict], input_path: Path) -> list[dict]:
+def _identify_subformat(volumes: list[dict], input_path: Path, *,
+                        reject_conflicts: bool = True) -> list[dict]:
     """Keep validated standard formats when the two parsers agree on structure."""
     if all(v['filesystem'] == 'DFS' for v in volumes):
-        if detect_non_acorn_filesystem(input_path):
+        if reject_conflicts and detect_non_acorn_filesystem(input_path):
             raise ValueError('DFS heuristic conflicts with a recognised non-Acorn filesystem')
         for volume in volumes:
             sides = {'single-sided': 1, 'double-sided': 2}.get(volume['dir_type'])
@@ -75,10 +76,19 @@ def probe_acorn_volumes(input_path: Path) -> dict:
             return tool_result(False, tool='acornfsextract',
                                error='Unrecognised Acorn image', process_output=process_output)
         return tool_result(True, tool='acornfsextract', process_output=process_output,
-                           volumes=_identify_subformat(_volumes(result.stdout), input_path))
+                           volumes=_identify_subformat(_volumes(result.stdout), input_path,
+                                                       reject_conflicts=False))
+    except FileNotFoundError:
+        return tool_result(False, tool='acornfsextract', probe_status='unavailable',
+                           error='acornfsextract not installed')
+    except (ValueError, KeyError, TypeError) as exc:
+        return tool_result(False, tool='acornfsextract', probe_status='rejected',
+                           error=str(exc), process_output=process_output)
     except Exception:
-        return exception_result('acornfsextract', 'Cannot inspect Acorn volumes',
-                                process_output=process_output)
+        result = exception_result('acornfsextract', 'Cannot inspect Acorn volumes',
+                                  process_output=process_output)
+        result['probe_status'] = 'error'
+        return result
 
 
 def extract_acorn(input_path: Path, output_dir: Path) -> dict:

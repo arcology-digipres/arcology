@@ -43,6 +43,7 @@ class TestFilesystemDispatch(unittest.TestCase):
                 worker = MagicMock()
                 worker._resolve_partition_image.return_value = image
                 with patch('worker.arcworker.utils.paths.get_output_path', return_value=root / 'out'), \
+                        patch.object(acorn, 'probe_acorn_volumes', return_value={'success': False}), \
                         patch.object(extraction, 'extract_acorn') as acorn_extract, \
                         patch.object(extraction, 'extract_dos_7z', return_value={
                             'success': False, 'error': 'test stops after dispatch',
@@ -144,7 +145,9 @@ class TestAcornAdapter(unittest.TestCase):
                 completed = subprocess.CompletedProcess([], 0,
                     json.dumps([volume('DFS', 'DFS')]).encode(), b'')
                 with patch.object(acorn, 'run_tool_with_output', return_value=(completed, {})):
-                    self.assertEqual(acorn.probe_acorn_volumes(image)['success'], expected)
+                    # Identification retains weak evidence so the resolver can
+                    # explain why NTFS won; extraction still refuses the guess.
+                    self.assertTrue(acorn.probe_acorn_volumes(image)['success'])
                     self.assertEqual(acorn.extract_acorn(image, root / 'out')['success'], expected)
 
     def test_dfs_capacity_bounds_apply_to_both_probe_and_extraction(self):
@@ -205,7 +208,11 @@ class TestLogicalVolumes(unittest.TestCase):
             worker = MagicMock()
             worker.get_input_path.return_value = image
             worker._decompression_info = None
-            with patch.multiple(partition,
+            # The initial whole-image candidate is mocked separately from the
+            # later probe of an accepted table extent. Keep host tools out of
+            # both paths so their installation cannot change this regression.
+            with patch.object(acorn, 'probe_acorn_volumes', return_value={'success': False}), \
+                    patch.multiple(partition,
                                 detect_acorn_partitions=MagicMock(return_value={'detected': False}),
                                 detect_acorn_adfs=MagicMock(return_value=adfs or {'adfs_detected': False}),
                                 detect_format_file_cmd=MagicMock(return_value={}),
@@ -226,12 +233,12 @@ class TestLogicalVolumes(unittest.TestCase):
             with self.subTest(table_type=table_type):
                 table = {'success': True, 'table_type': table_type, 'partitions': [{
                     'index': 0, 'start_byte': 0, 'size_bytes': 4096,
-                    'filesystem': 'ext4', 'description': 'Linux filesystem',
+                    'filesystem': 'unknown', 'description': 'Unidentified filesystem',
                 }]}
                 details, calls, queued = self.detect_with_weak_dfs(table)
                 self.assertEqual(calls, 1)
                 self.assertEqual(details['partitions'], table['partitions'])
-                self.assertEqual(queued[0].args[3], 'ext4')
+                self.assertEqual(queued[0].args[3], 'unknown')
 
     def test_empty_dfs_still_works_without_partition_table(self):
         details, calls, queued = self.detect_with_weak_dfs({'success': False})
@@ -242,7 +249,7 @@ class TestLogicalVolumes(unittest.TestCase):
     def test_ntfs_signature_overrides_weak_dfs(self):
         details, calls, queued = self.detect_with_weak_dfs(
             {'success': False}, contents=ntfs_boot())
-        self.assertEqual(calls, 1)
+        self.assertEqual(calls, 0)
         self.assertEqual(details['partitions'][0]['filesystem'], 'ntfs')
         self.assertEqual(queued[0].args[3], 'ntfs')
 
