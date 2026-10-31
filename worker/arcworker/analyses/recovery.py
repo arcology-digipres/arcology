@@ -53,7 +53,7 @@ def process_filesystem_recovery(self, analysis: dict, artefact: dict, work_dir: 
                     validation=validation, status='unreadable')
         views.append(view)
         if not validation or validation['status'] != 'validated':
-            if validation:
+            if validation and validation['status'] != 'unreadable':
                 view['status'] = 'unresolved'
             continue
         # A byte-zero signature has no table-declared bounds. Retain the whole

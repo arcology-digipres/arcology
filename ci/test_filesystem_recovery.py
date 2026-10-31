@@ -115,6 +115,12 @@ class TestFilesystemRecovery(unittest.TestCase):
             result = validate_ufs(self.path, 0, self.path.stat().st_size)
         self.assertEqual(result['status'], 'unresolved')
         self.assertIn('timed out', result['errors'][0])
+        with patch('worker.arcworker.tools.recovery.run_tool', return_value=
+                   subprocess.CompletedProcess('reader', 1, stderr=b'Invalid root inode')):
+            result = validate_ufs(self.path, 0, self.path.stat().st_size)
+        self.assertEqual(result['status'], 'unreadable')
+        self.assertEqual(len(result['rejected_interpretations']), 2)
+        self.assertEqual(result['rejected_interpretations'][0]['error'], 'Invalid root inode')
 
     def test_different_reader_is_not_hidden_by_normal_ufs_claim(self):
         worker = MagicMock()

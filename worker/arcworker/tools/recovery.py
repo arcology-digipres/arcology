@@ -123,6 +123,7 @@ def validate_ufs(image: Path, offset: int, length: int, *, budget: float = 180) 
     successes = []
     deadline = time.monotonic() + budget
     errors = []
+    rejected = []
     for variant in ('riscix', 'bsd44'):
         cmd = ['ufsreader', '--format', variant, '--offset', str(offset), '--length', str(length),
                'list', str(image.resolve())]
@@ -137,6 +138,9 @@ def validate_ufs(image: Path, offset: int, length: int, *, budget: float = 180) 
                 errors.append(f'{variant} reader timed out')
                 continue
             if result.returncode:
+                diagnostic = (result.stderr or b'')[:1024].decode('utf-8', errors='replace').strip()
+                rejected.append(dict(reader_format=variant, returncode=result.returncode,
+                                     error=diagnostic or 'Reader rejected filesystem structures'))
                 continue
             manifest.seek(0)
             fingerprint = hashlib.sha256()
@@ -162,12 +166,14 @@ def validate_ufs(image: Path, offset: int, length: int, *, budget: float = 180) 
                 successes.append(dict(reader_format=variant, entries=count,
                                       fingerprint=fingerprint.hexdigest()))
     if errors:
-        return dict(status='unresolved', interpretations=successes, errors=errors, observed_size=observed)
+        return dict(status='unresolved', interpretations=successes, errors=errors, observed_size=observed,
+                    rejected_interpretations=rejected)
     if not successes:
-        return None
+        return dict(status='unreadable', observed_size=observed, rejected_interpretations=rejected)
     if len({s['fingerprint'] for s in successes}) > 1:
         return dict(status='ambiguous', interpretations=successes, observed_size=observed)
-    return dict(status='validated', observed_size=observed, **successes[0])
+    return dict(status='validated', observed_size=observed, rejected_interpretations=rejected,
+                **successes[0])
 
 
 # vim: ts=4 sw=4 et
