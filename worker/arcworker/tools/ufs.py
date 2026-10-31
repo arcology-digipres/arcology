@@ -23,9 +23,11 @@ def extract_ufs(image: Path, output_dir: Path) -> dict:
     result = {'success': False, 'tool': 'ufsreader'}
     # ufsreader requires a new destination. The caller supplies an empty root;
     # keep manifests outside it so they cannot become extracted user files.
+    owns_output = False
     try:
         if any(output_dir.iterdir()):
             raise ValueError('UFS extraction destination must be empty')
+        owns_output = True
         with tempfile.TemporaryDirectory(prefix='.arcology-ufs-', dir=output_dir.parent) as scratch:
             destination = Path(scratch) / 'files'
             cmd = ['ufsreader', '--format', 'riscix', '--content-only',
@@ -87,7 +89,8 @@ def extract_ufs(image: Path, output_dir: Path) -> dict:
                 shutil.move(str(child), output_dir / child.name)
             result.update(success=True, files=files)
     except (OSError, ValueError, KeyError, TypeError, OverflowError, subprocess.TimeoutExpired) as exc:
-        shutil.rmtree(output_dir, ignore_errors=True)
+        if owns_output:
+            shutil.rmtree(output_dir, ignore_errors=True)
         result['error'] = str(exc)
     return result
 

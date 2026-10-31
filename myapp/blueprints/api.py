@@ -1968,8 +1968,11 @@ def add_files(uuid):
 
     candidates = []
     for f in incoming:
-        entry_type = f.get('entry_type') or ('directory' if f.get('is_directory') else 'regular')
-        if entry_type not in {'regular', 'directory', 'symlink', 'block', 'character', 'fifo', 'socket'}:
+        entry_type = f.get('entry_type')
+        if entry_type is None:
+            entry_type = 'directory' if f.get('is_directory') else 'regular'
+        if not isinstance(entry_type, str) or entry_type not in {
+                'regular', 'directory', 'symlink', 'block', 'character', 'fifo', 'socket'}:
             return error_response('Invalid entry_type')
         metadata = f.get('unix_metadata')
         if metadata is not None and (not isinstance(metadata, dict) or len(json.dumps(metadata)) > 16384):

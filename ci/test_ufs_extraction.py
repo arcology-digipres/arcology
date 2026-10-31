@@ -47,7 +47,8 @@ class TestUfsAdapter(unittest.TestCase):
     def test_extraction_handler_routes_ufs_and_uses_manifest_records(self):
         from worker.arcworker.analyses import extraction
         from worker.arcworker.tools import acorn
-        records = [{'path': 'socket.zip', 'entry_type': 'socket', 'size': None}]
+        records = [{'path': 'socket.zip', 'entry_type': 'socket', 'size': None},
+                   {'path': 'device.mp4', 'entry_type': 'block', 'size': None}]
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             image = root / 'disc.img'
@@ -68,6 +69,7 @@ class TestUfsAdapter(unittest.TestCase):
             enumerate_files.assert_not_called()
             self.assertEqual(worker.api.register_file_listing.call_args.args[1:3], (records, 'ufs'))
             worker.api.mark_archive.assert_not_called()
+            self.assertFalse(worker.queue_partition_follow_ups.call_args.kwargs['categories'])
             worker.complete_analysis.assert_called_once()
 
     def test_signature_requires_geometry_and_extent(self):
@@ -123,6 +125,19 @@ class TestUfsAdapter(unittest.TestCase):
             self.assertFalse(result['success'])
             self.assertNotIn('files', result)
             self.assertFalse(output.exists())
+
+    def test_nonempty_destination_is_preserved(self):
+        from worker.arcworker.tools.ufs import extract_ufs
+        with tempfile.TemporaryDirectory() as scratch, patch(
+                'worker.arcworker.tools.ufs.run_tool') as tool:
+            output = Path(scratch) / 'out'
+            output.mkdir()
+            existing = output / 'existing'
+            existing.write_bytes(b'previous extraction')
+            result = extract_ufs(Path(scratch) / 'image', output)
+            self.assertFalse(result['success'])
+            self.assertEqual(existing.read_bytes(), b'previous extraction')
+            tool.assert_not_called()
 
     @unittest.skipUnless(shutil.which('ufsreader'), 'ufsreader binary not installed')
     def test_real_cli_synthetic_image(self):
@@ -218,6 +233,14 @@ class TestUnixCatalogue(unittest.TestCase):
         from myapp.database import ExtractedFile
         self.assertTrue(ExtractedFile(is_directory=False).has_file_content)
         self.assertFalse(ExtractedFile(is_directory=True).has_file_content)
+
+    def test_invalid_entry_type_returns_validation_error(self):
+        for kind in (['block'], {'kind': 'block'}, [], {}, 0, False, '', 42, 'unknown'):
+            with self.subTest(kind=kind):
+                response = self.client.post(f'/api/partitions/{self.partition.uuid}/files',
+                    json={'files': [{'path': 'bad', 'filename': 'bad', 'entry_type': kind}]},
+                    headers={'X-API-Key': self.app.config['WORKER_API_KEY']})
+                self.assertEqual(response.status_code, 400, response.get_json())
 
 
 if __name__ == '__main__':
