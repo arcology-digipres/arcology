@@ -177,7 +177,8 @@ print(child.pid, os.environ['TMPDIR'])
         while status.exists():
             try:
                 state = status.read_text().split(')')[1].split()[0]
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
+                # procfs can report ESRCH if reaping races the stat read.
                 break
             if state == 'Z':
                 break
