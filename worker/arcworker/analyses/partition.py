@@ -27,6 +27,19 @@ from ._common import analysis_handler
 from ._protections import queue_extraction_or_protection_remove
 
 
+def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str) -> None:
+    previous_fs = partition.get('filesystem', 'unknown')
+    decision = identify_filesystem(image_path, hints=(
+        *partition.get('filesystem_hints', ()), previous_fs, filesystem_hint,
+    ))
+    partition['filesystem'] = decision.filesystem
+    partition['identification'] = decision.details()
+    # A declaration's old filesystem caption must not outlive contradictory
+    # byte evidence. Prefer the probed format (including its ADFS subformat).
+    if decision.filesystem != previous_fs or (decision.selected and decision.selected.container_format):
+        partition['container_format'] = decision.selected.container_format if decision.selected else None
+
+
 @analysis_handler("partition detection", AnalysisType.PARTITION_DETECT)
 def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Path):
     """
@@ -193,11 +206,8 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
             extract_partition_range(input_path, partition_path, start_byte, size_bytes)
 
             if not partition.get('nexus_flags', {}).get('printer', False):
-                decision = identify_filesystem(partition_path, hints=(
-                    *partition.get('filesystem_hints', ()), fs, filesystem_hint,
-                ))
-                fs = partition['filesystem'] = decision.filesystem
-                partition['identification'] = decision.details()
+                _identify_partition(partition, partition_path, filesystem_hint)
+                fs = partition['filesystem']
 
             # Use the resolved filesystem in the derived artefact's label.
             disc_name = partition.get('disc_name')
@@ -308,11 +318,8 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 continue
             fs = partition.get('filesystem', 'unknown')
             if 'identification' not in partition:
-                decision = identify_filesystem(input_path, hints=(
-                    *partition.get('filesystem_hints', ()), fs, filesystem_hint,
-                ))
-                fs = partition['filesystem'] = decision.filesystem
-                partition['identification'] = decision.details()
+                _identify_partition(partition, input_path, filesystem_hint)
+                fs = partition['filesystem']
             if partition['identification']['status'] == 'ambiguous':
                 continue
             part_cf = partition.get('container_format')

@@ -867,7 +867,8 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     if disc_name is None and fs_type == 'iso9660':
         disc_name = parse_iso9660_pvd(input_path).get('volume_identifier')
 
-    if hint_container_format and not container_format:
+    if (hint_container_format and filesystem in ('', 'unknown', fs_type)
+            and not identification.details()['hint_mismatch']):
         container_format = hint_container_format
 
     # For DOS/FAT filesystems processed by 7z, construct a human-readable

@@ -1322,10 +1322,9 @@ def detect_fat_filesystem(source: bytes | Path) -> str | None:
       Microsoft "FAT: General Overview of On-Disk Format" v1.03 (Dec 2000)
       https://download.microsoft.com/download/1/6/1/161ba512-40e2-4cc9-843a-923143f3456c/fatgen103.doc
 
-    FAT type is determined in order:
-      1. Explicit type string at offset 54–61 (FAT12/16) or 82–89 (FAT32).
-      2. Cluster-count method (spec §3.5) for images where the formatter did
-         not write a type string.
+    FAT12/16 type is determined by cluster count (spec §3.5). The formatter's
+    type string is descriptive, not authoritative. FAT32 has a distinct BPB
+    layout, which must describe a non-empty data area and a valid root cluster.
     """
     if isinstance(source, bytes):
         sector = source
@@ -1383,43 +1382,33 @@ def detect_fat_filesystem(source: bytes | Path) -> str | None:
 
     # BPB_FATSz16 (LE 16-bit, offset 22): zero only on FAT32
     fat_sz16 = int.from_bytes(sector[22:24], 'little')
-
-    if fat_sz16 == 0:
-        # FAT32: BS_FilSysType at offset 82–89
-        fs_type = sector[82:90].rstrip(b' \x00')
-        if fs_type == b'FAT32':
-            return 'fat32'
-        # No type string — trust the BPB structure (fat_sz16 == 0 implies FAT32)
-        fat_sz32 = int.from_bytes(sector[36:40], 'little')
-        if fat_sz32 == 0:
-            return None  # Neither FAT size field set; reject
-        return 'fat32'
-
-    # FAT12 or FAT16: BS_FilSysType at offset 54–61
-    fs_type = sector[54:62].rstrip(b' \x00')
-    if fs_type == b'FAT12':
-        return 'fat12'
-    if fs_type == b'FAT16':
-        return 'fat16'
-
-    # No type string (common for pre-DOS 4.0 formatters) — use the cluster
-    # count method from spec §3.5 to distinguish FAT12/16.
+    fat_size = fat_sz16 or int.from_bytes(sector[36:40], 'little')
     root_ent_cnt  = int.from_bytes(sector[17:19], 'little')
     tot_sec16     = int.from_bytes(sector[19:21], 'little')
     tot_sec32     = int.from_bytes(sector[32:36], 'little')
     total_sectors = tot_sec16 if tot_sec16 != 0 else tot_sec32
-    if total_sectors == 0:
+    if total_sectors == 0 or fat_size == 0:
         return None
 
     root_dir_sectors   = (root_ent_cnt * 32 + bps - 1) // bps
-    data_sectors       = total_sectors - rsvd - (num_fats * fat_sz16) - root_dir_sectors
+    data_sectors       = total_sectors - rsvd - (num_fats * fat_size) - root_dir_sectors
     count_of_clusters  = data_sectors // spc
+    if count_of_clusters <= 0:
+        return None  # Never promote impossible/negative geometry to evidence.
+
+    if fat_sz16 == 0:
+        root_cluster = int.from_bytes(sector[44:48], 'little')
+        if root_ent_cnt != 0 or not 2 <= root_cluster < count_of_clusters + 2:
+            return None
+        return 'fat32'
+    if root_ent_cnt == 0:
+        return None
 
     if count_of_clusters < 4085:
         return 'fat12'
     if count_of_clusters < 65525:
         return 'fat16'
-    return 'fat32'  # fat_sz16 non-zero but cluster count says FAT32: unusual
+    return None  # FAT32 cluster count with a FAT12/16 BPB is inconsistent.
 
 
 # FAT directory entry constants (spec §6)

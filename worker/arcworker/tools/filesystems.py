@@ -226,7 +226,8 @@ def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
     volumes = probe_acorn_volumes(path) if volume_result is None else volume_result
     outcomes.append({'probe': 'acorn_volumes', 'status': (
         'match' if volumes.get('success') else volumes.get('probe_status', 'no_match')
-    ), **({'error': volumes['error']} if volumes.get('error') else {})})
+    ), **({'error': volumes['error']} if volumes.get('error') else {}),
+        **({'process_output': volumes['process_output']} if volumes.get('process_output') else {})})
     if volumes.get('success'):
         rows = tuple(volumes['volumes'])
         identities = tuple(dict.fromkeys(acorn_volume_format(v)[0] for v in rows))

@@ -25,6 +25,10 @@ The final row preserves existing hint-based routing; it does not imply that 7z
 can extract every variant. Unknown images retain the generic 7z fallback.
 The `acorn` hint is a compatibility alias for the Acorn backend.
 
+FAT probes require a non-empty data area and non-zero FAT size. FAT12/16 variants
+come from the cluster count, not the formatter's descriptive type string. A FAT32
+BPB must also locate its root cluster within the declared data area.
+
 ## Evidence and conflicts
 
 Candidates carry an identity, evidence level, probe name and supporting facts.
@@ -51,6 +55,10 @@ declaration context only, with no dedicated identification probe or route.
 Analysis details record candidates, evidence levels, selection/rejection reasons,
 probe outcomes and hint mismatches. Probe outcomes distinguish `no_match`,
 `rejected`, `error` and `unavailable` from a positive `match`.
+Acorn CLI exit code 2 means `no_match`; operational failures and signals mean
+`error`, with process output retained for diagnosis. Cancellation propagates to
+the worker without starting another extractor. Captions from rejected filesystem
+hints are discarded along with those hints.
 
 ## Layouts and address ranges
 

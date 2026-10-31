@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+from ..exceptions import JobCancelledException
 from .base import exception_result, run_tool_with_output, tool_result
 from .extraction import process_inf_sidecars
 from .partition import detect_acorn_adfs, detect_non_acorn_filesystem
@@ -73,11 +74,18 @@ def probe_acorn_volumes(input_path: Path) -> dict:
             'acornfsextract', 'info', str(input_path), '--format', 'json',
         ], write_dirs=())
         if result.returncode:
+            # The CLI reserves 2 for an unrecognised image. Operational
+            # failures (including signals) must not masquerade as no evidence.
             return tool_result(False, tool='acornfsextract',
-                               error='Unrecognised Acorn image', process_output=process_output)
+                               probe_status='no_match' if result.returncode == 2 else 'error',
+                               error=('Unrecognised Acorn image' if result.returncode == 2
+                                      else f'Acorn probe failed (exit {result.returncode})'),
+                               process_output=process_output)
         return tool_result(True, tool='acornfsextract', process_output=process_output,
                            volumes=_identify_subformat(_volumes(result.stdout), input_path,
                                                        reject_conflicts=False))
+    except JobCancelledException:
+        raise
     except FileNotFoundError:
         return tool_result(False, tool='acornfsextract', probe_status='unavailable',
                            error='acornfsextract not installed')
@@ -128,6 +136,8 @@ def extract_acorn(input_path: Path, output_dir: Path) -> dict:
                            output_dir=str(output_dir), volumes=volumes,
                            inf_metadata=all_metadata,
                            file_count=sum(v['files_extracted'] for v in volumes))
+    except JobCancelledException:
+        raise
     except Exception:
         return exception_result('acornfsextract', 'Cannot extract Acorn volumes',
                                 process_output=process_output)

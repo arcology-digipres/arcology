@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 from ci.test_acorn_extraction import ntfs_boot, volume
 from worker.arcworker.analyses import extraction, partition
+from worker.arcworker.exceptions import JobCancelledException
 from worker.arcworker.tools import acorn
 from worker.arcworker.tools import partition as layout
 from worker.arcworker.tools.filesystems import (
@@ -62,6 +63,109 @@ class TestEvidenceResolution(unittest.TestCase):
 
 
 class TestImageEvidence(unittest.TestCase):
+    def test_rejected_acorn_hint_does_not_label_ntfs_as_acorn(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / 'disc.img'
+            image.write_bytes(ntfs_boot())
+            worker = MagicMock()
+            worker._resolve_partition_image.return_value = image
+            worker.api.register_file_listing.return_value = (None, {})
+            worker._relative_output_path.return_value = 'extracted'
+            with patch.object(acorn, 'probe_acorn_volumes', return_value={'success': False}), \
+                    patch('worker.arcworker.utils.paths.get_output_path', return_value=root / 'out'), \
+                    patch.object(extraction, 'enumerate_extracted_files', return_value=[]), \
+                    patch.object(extraction, 'extract_dos_7z', return_value={'success': True, 'tool': '7z'}):
+                extraction.process_file_extraction(worker, {
+                    'id': 1, 'hints': json.dumps({'filesystem': 'dfs', 'container_format': 'Acorn DFS'}),
+                }, {'uuid': 'art', 'artefact_type': 'raw_sector'}, root)
+            listing = worker.api.register_file_listing.call_args
+            self.assertEqual(listing.args[2], 'ntfs')
+            self.assertIsNone(listing.kwargs['container_format'])
+            worker.complete_analysis.assert_called_once()
+
+    def test_cancelled_probe_does_not_continue_to_another_extractor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / 'disc.img'
+            image.write_bytes(ntfs_boot())
+            worker = MagicMock()
+            worker._resolve_partition_image.return_value = image
+            with patch.object(acorn, 'run_tool_with_output', side_effect=JobCancelledException), \
+                    patch('worker.arcworker.utils.paths.get_output_path', return_value=root / 'out'), \
+                    patch.object(extraction, 'extract_dos_7z') as seven:
+                with self.assertRaises(JobCancelledException):
+                    extraction.process_file_extraction(worker, {'id': 1}, {
+                        'uuid': 'art', 'artefact_type': 'raw_sector',
+                    }, root)
+            seven.assert_not_called()
+            with patch.object(acorn, 'run_tool_with_output', side_effect=JobCancelledException):
+                with self.assertRaises(JobCancelledException):
+                    acorn.extract_acorn(image, root / 'acorn-out')
+
+    def test_probe_tool_failure_is_not_reported_as_unrecognised(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'disc.img'
+            image.write_bytes(ntfs_boot())
+            for code, expected in ((2, 'no_match'), (1, 'error'), (-9, 'error')):
+                with self.subTest(code=code):
+                    completed = subprocess.CompletedProcess([], code, b'', b'probe diagnostic')
+                    output = {'returncode': code, 'stderr': 'probe diagnostic'}
+                    with patch.object(acorn, 'run_tool_with_output', return_value=(completed, output)):
+                        decision = identify_filesystem(image)
+                    self.assertEqual(decision.probes[-1]['status'], expected)
+                    self.assertEqual(decision.probes[-1]['process_output'], output)
+                    self.assertEqual(decision.filesystem, 'ntfs')
+
+    def test_invalid_fat_geometry_does_not_become_signature_evidence(self):
+        from ci.test_imd_geometry import _make_fat_bpb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'disc.img'
+            # The old type-string shortcut accepted a volume with no sectors;
+            # without a string, negative data-sector counts became FAT12.
+            for label, total in ((b'FAT12   ', 0), (b'        ', 1)):
+                with self.subTest(label=label):
+                    boot = bytearray(_make_fat_bpb())
+                    boot[54:62] = label
+                    boot[19:21] = total.to_bytes(2, 'little')
+                    image.write_bytes(boot)
+                    with patch.object(acorn, 'probe_acorn_volumes', return_value={'success': False}):
+                        decision = identify_filesystem(image)
+                    self.assertEqual(decision.status, 'unknown')
+
+    def test_fat_type_string_cannot_override_geometry_or_supply_missing_fat(self):
+        from ci.test_imd_geometry import _make_fat_bpb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'disc.img'
+            boot = bytearray(_make_fat_bpb())
+            boot[54:62] = b'FAT16   '  # This geometry actually describes FAT12.
+            image.write_bytes(boot)
+            with patch.object(acorn, 'probe_acorn_volumes', return_value={'success': False}):
+                self.assertEqual(identify_filesystem(image).filesystem, 'fat12')
+                boot[22:24] = bytes(2)
+                boot[82:90] = b'FAT32   '
+                image.write_bytes(boot)
+                self.assertEqual(identify_filesystem(image).status, 'unknown')
+
+    def test_fat32_root_cluster_must_be_in_the_data_area(self):
+        from ci.test_imd_geometry import _make_fat_bpb
+
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'disc.img'
+            boot = bytearray(_make_fat_bpb())
+            boot[17:21] = bytes(4)  # FAT32 has no fixed root or 16-bit total.
+            boot[22:24] = bytes(2)
+            boot[32:36] = (70000).to_bytes(4, 'little')
+            boot[36:40] = (600).to_bytes(4, 'little')
+            for cluster, expected in ((2, 'fat32'), (0, 'unknown'), (70000, 'unknown')):
+                with self.subTest(cluster=cluster):
+                    boot[44:48] = cluster.to_bytes(4, 'little')
+                    image.write_bytes(boot)
+                    with patch.object(acorn, 'probe_acorn_volumes', return_value={'success': False}):
+                        self.assertEqual(identify_filesystem(image).filesystem, expected)
+
     def test_ntfs_with_plausible_dfs_is_identified_and_routed_consistently(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -167,7 +271,8 @@ class TestPartitionHints(unittest.TestCase):
             worker.api.register_derived_artefact.return_value = {'artefact': {'uuid': 'derived'}}
             table = {'success': True, 'partitions': [{
                 'index': 0, 'start_byte': 4096, 'size_bytes': 4096,
-                'filesystem': 'unknown', 'filesystem_hints': ['fat12'],
+                'filesystem': 'fat12', 'filesystem_hints': ['fat12'],
+                'container_format': 'DOS FAT12',
             }]}
             with patch.object(acorn, 'probe_acorn_volumes', return_value={'success': False}), \
                     patch.object(partition, 'probe_acorn_volumes', return_value={'success': False}), \
@@ -177,8 +282,10 @@ class TestPartitionHints(unittest.TestCase):
                     patch.object(partition, 'queue_extraction_or_protection_remove') as queue:
                 partition.process_partition_detect(worker, {'id': 1}, {'uuid': 'art'}, root)
             self.assertEqual(queue.call_args.args[3], 'ntfs')
+            self.assertIsNone(queue.call_args.kwargs['container_format'])
             details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
             self.assertTrue(details['partitions'][0]['identification']['hint_mismatch'])
+            self.assertIsNone(details['partitions'][0]['container_format'])
             self.assertEqual(details['partitions'][0]['start_byte'], 4096)
 
 
