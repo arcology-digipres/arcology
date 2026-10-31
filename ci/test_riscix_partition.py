@@ -181,7 +181,37 @@ class TestRiscixPartitions(unittest.TestCase):
                 result = _detect_riscix_partitions(self.path)
                 self.assertEqual(result['unix_start_byte'], start)
                 self.assertEqual(result['geometry']['heads'], 2)
-                self.assertEqual(result['table_status'], 'decoded' if log2 == 9 else 'unrecognised')
+                self.assertEqual(result['table_status'], 'decoded' if log2 in (9, 10) else 'unrecognised')
+
+    def test_tnmoc_cp30200_native_1024_byte_blocks(self):
+        # Structural fields only from the TNMOC CP30200. Absolute table
+        # extents and All are device blocks, while the boot block is 512 bytes.
+        size, unix_start = 213047296, 8396800
+        boot = bytearray(512)
+        boot[0x1C0:0x1C6] = bytes((10, 50, 4, 0, 13, 10))
+        struct.pack_into('<I', boot, 0x1D0, size)
+        boot[0x1FC] = 2
+        struct.pack_into('<H', boot, 0x1FD, 41)
+        boot[511] = checksum(boot)
+        table = bytearray(232)
+        struct.pack_into('<II', table, 0, 0x4A657320, 733747968)
+        for slot, entry in {0: (8201, 183466, 1, b'Root'),
+                            1: (191668, 16384, 1, b'<unnamed>'),
+                            7: (0, 208054, 1, b'All')}.items():
+            struct.pack_into('<III16s', table, 8 + slot * 28, *entry)
+        with self.path.open('wb') as image:
+            image.truncate(size)
+            image.seek(0xC00)
+            image.write(boot)
+            image.seek(unix_start)
+            image.write(table)
+        result = detect_acorn_partitions(self.path)
+        self.assertEqual(result['table_block_size'], 1024)
+        self.assertEqual(result['table_status'], 'decoded')
+        self.assertEqual([(p['index'], p['start_byte'], p['size_bytes']) for p in result['partitions']], [
+            (8, 0, unix_start), (0, 8397824, 187869184), (1, 196268032, 16777216)])
+        self.assertEqual(result['entries'][7]['status'], 'whole_disc_alias')
+        self.assertEqual(result['warnings'], [])
 
     def test_bad_checksum_geometry_and_descriptor_rejected(self):
         for offset, value in ((511, 0), (0x1C0, 255), (0x1C1, 0), (0x1C2, 0),
