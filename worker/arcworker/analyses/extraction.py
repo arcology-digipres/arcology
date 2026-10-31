@@ -45,6 +45,7 @@ from ..tools import (
 )
 from ..tools.acorn import acorn_volume_format
 from ..tools.extraction import convert_fcfs_to_raw
+from ..tools.filesystems import identify_filesystem
 from ..tools.iso9660 import parse_iso9660_pvd
 from ._common import analysis_handler, find_extraction_path, resolve_extraction_file
 
@@ -740,58 +741,37 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     # are dropped to "unknown" by enumerate_extracted_files().
     extraction_started_at = datetime.now(timezone.utc)
 
-    # Treat 'unknown' as an absent hint and let the extractor identify it.
-    if filesystem and filesystem != 'unknown':
-        fs_type = filesystem
-    elif artefact_type == ArtefactType.ISO.value:
-        fs_type = 'iso9660'
-    elif hint_container_format:
+    route_hints = [filesystem]
+    if artefact_type == ArtefactType.ISO.value:
+        route_hints.append('iso9660')
+    if (not filesystem or filesystem == 'unknown') and hint_container_format:
         container_lower = hint_container_format.lower()
         if 'adfs' in container_lower:
-            fs_type = 'adfs'
+            route_hints.append('adfs')
         elif 'dfs' in container_lower:
-            fs_type = 'dfs'
+            route_hints.append('dfs')
         elif 'acorn' in container_lower:
-            fs_type = 'adfs'
-        else:
-            fs_type = 'unknown'
-    else:
-        fs_type = 'unknown'
+            route_hints.append('acorn')
 
-    # Choose extraction method based on filesystem hint
+    identification = identify_filesystem(input_path, hints=route_hints)
+    fs_type = identification.filesystem
+
+    # Use the same evidence resolver as partition detection. Never fall back
+    # from a recognised Acorn filesystem to an embedded ZIP recognised by 7z.
     is_acorn = False
     log.info(f"file_extraction: FS is '{fs_type}' on a {artefact_type} artefact")
-    if fs_type in ('dfs', 'adfs', 'afs', 'acorn'):
+    if identification.status == 'ambiguous':
+        result = {'success': False, 'error': 'Ambiguous filesystem evidence; extraction withheld'}
+    elif identification.backend == 'acornfsextract':
         result = extract_acorn(input_path, extract_dir)
         all_results['acornfsextract'] = result
         is_acorn = True
-    elif fs_type != 'unknown':
+    else:
         result = extract_dos_7z(input_path, extract_dir)
         all_results['7z'] = result
-    else:
-        log.info(f"file_extraction: no usable filesystem hint ('{fs_type}'), probing")
-        # Prefer recognised filesystem signatures to heuristic DFS detection.
-        # We must NOT try 7z first without this check because 7z will
-        # "succeed" on ADFS images containing ZIP files by extracting the
-        # embedded ZIP rather than the actual disc filesystem.
-        from ..tools.partition import detect_non_acorn_filesystem
-
-        detected_fs = detect_non_acorn_filesystem(input_path)
-        if detected_fs:
-            fs_type = detected_fs
-            result = extract_dos_7z(input_path, extract_dir)
-            all_results['7z'] = result
-        else:
-            result = extract_acorn(input_path, extract_dir)
-            all_results['acornfsextract'] = result
-            if result['success']:
-                is_acorn = True
-            else:
-                result = extract_dos_7z(input_path, extract_dir)
-                all_results['7z'] = result
 
     def _build_details(extra: dict | None = None) -> str:
-        d: dict = {}
+        d: dict = {'identification': identification.details()}
         if extra:
             d.update(extra)
         for tool_key, tool_result in all_results.items():
@@ -887,7 +867,8 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     if disc_name is None and fs_type == 'iso9660':
         disc_name = parse_iso9660_pvd(input_path).get('volume_identifier')
 
-    if hint_container_format and not container_format:
+    if (hint_container_format and filesystem in ('', 'unknown', fs_type)
+            and not identification.details()['hint_mismatch']):
         container_format = hint_container_format
 
     # For DOS/FAT filesystems processed by 7z, construct a human-readable

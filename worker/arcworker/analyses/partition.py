@@ -22,9 +22,22 @@ from ..tools import (
     detect_partitions_sfdisk,
 )
 from ..tools.acorn import acorn_volume_format, probe_acorn_volumes
-from ..tools.partition import detect_non_acorn_filesystem
+from ..tools.filesystems import EvidenceLevel, identify_filesystem
 from ._common import analysis_handler
 from ._protections import queue_extraction_or_protection_remove
+
+
+def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str) -> None:
+    previous_fs = partition.get('filesystem', 'unknown')
+    decision = identify_filesystem(image_path, hints=(
+        *partition.get('filesystem_hints', ()), previous_fs, filesystem_hint,
+    ))
+    partition['filesystem'] = decision.filesystem
+    partition['identification'] = decision.details()
+    # A declaration's old filesystem caption must not outlive contradictory
+    # byte evidence. Prefer the probed format (including its ADFS subformat).
+    if decision.filesystem != previous_fs or (decision.selected and decision.selected.container_format):
+        partition['container_format'] = decision.selected.container_format if decision.selected else None
 
 
 @analysis_handler("partition detection", AnalysisType.PARTITION_DETECT)
@@ -33,16 +46,10 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     Process PARTITION_DETECT analysis.
     Detects partitions and filesystem types in raw disc images.
 
-    Detection order:
-    1. Acorn partition schemes (Nexus, HCCS, Simtec, etc.) — checked
-       first because they have specific magic bytes and don't depend on
-       ADFS boot block checksums.  Nexus is tried before HCCS because
-       on Nexus discs the area at 0xC00 holds sharer firmware (not an
-       HCCS boot block).  A PC disc reformatted as Acorn may retain a
-       stale MBR, so sfdisk must come after.
-    2. ADFS filesystem signatures — for unpartitioned Acorn discs.
-    3. sfdisk — standard MBR/GPT partition tables.
-    4. Heuristic DFS detection, if no stronger format was identified.
+    Specific Acorn layouts take precedence over stale PC partition tables.
+    Filesystem probes contribute evidence to a shared resolver. Validated
+    whole-volume structures take precedence over stale layout bytes; otherwise
+    a usable PC table takes precedence over heuristic DFS catalogues.
 
     Fully-decoded schemes (Nexus, HCCS) provide per-partition metadata
     including disc names and access information.  Signature-only
@@ -88,16 +95,6 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     if acorn_result['detected'] and acorn_result.get('partitions'):
         # Fully decoded scheme (e.g. HCCS) with partition list
         detected_partitions = acorn_result['partitions']
-    elif acorn_result['detected']:
-        # Signature-only scheme (e.g. Simtec) — no decoded partitions.
-        # Treat as single ADFS partition spanning the whole disc.
-        detected_partitions = [{
-            'index': 0,
-            'start_byte': 0,
-            'filesystem': 'adfs',
-            'description': acorn_result.get('description', ''),
-            'size_bytes': input_path.stat().st_size,
-        }]
 
     # 2. Check for ADFS filesystem signatures.
     # Always run for metadata (signatures are useful in the summary),
@@ -105,77 +102,59 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     adfs_result = detect_acorn_adfs(input_path)
     results['adfs'] = adfs_result
 
-    if not detected_partitions and adfs_result.get('adfs_detected'):
-        _adfs_label = adfs_result.get('container_format') or 'Acorn ADFS'
-        detected_partitions = [{
-            'index': 0,
-            'start_byte': 0,
-            'filesystem': 'adfs',
-            'description': _adfs_label,
-            'container_format': _adfs_label,
-            'size_bytes': input_path.stat().st_size,
-            'signatures': adfs_result.get('signatures', []),
-        }]
-
     # Logical ADFS/AFS volumes share absolute disc addresses. Keep the original
     # image intact and let a single extraction enumerate all of its volumes.
     logical_volumes = False
-    weak_dfs_partitions = []
-    non_acorn_fs = detect_non_acorn_filesystem(input_path)
-    if not acorn_result['detected'] and not non_acorn_fs:
+    identification = None
+    if not detected_partitions:
         volume_result = probe_acorn_volumes(input_path)
         results['acorn_volumes'] = volume_result
-        if volume_result['success']:
-            logical_partitions = []
-            for index, volume in enumerate(volume_result['volumes']):
+        identification = identify_filesystem(
+            input_path, hints=(filesystem_hint,), adfs_result=adfs_result,
+            volume_result=volume_result,
+        )
+        results['identification'] = identification.details()
+
+    # A table describes address ranges, never a filesystem. Whole-volume
+    # signature/structural evidence can disprove an apparent stale PC table.
+    if not detected_partitions and not (
+        identification.selected and identification.selected.level >= EvidenceLevel.SIGNATURE
+    ):
+        sfdisk_result = detect_partitions_sfdisk(input_path)
+        results['sfdisk'] = sfdisk_result
+        if sfdisk_result['success']:
+            detected_partitions = sfdisk_result['partitions']
+            results['layout_decision'] = {
+                'source': 'sfdisk',
+                'reason': 'Accepted partition boundaries take priority over weak whole-image evidence',
+            }
+
+    if not detected_partitions:
+        selected = identification.selected
+        if selected and selected.volumes:
+            logical_volumes = True
+            for index, volume in enumerate(selected.volumes):
                 fs, description = acorn_volume_format(volume)
-                logical_partitions.append({
+                detected_partitions.append({
                     'index': index, 'start_byte': 0,
                     'size_bytes': input_path.stat().st_size,
                     'filesystem': fs, 'description': description,
                     'container_format': description, 'disc_name': volume.get('disc_name'),
                     'volume': volume['partition'],
+                    'identification': identification.details(),
                 })
-            if all(volume['filesystem'] == 'DFS' for volume in volume_result['volumes']):
-                # DFS has no signature: even a zero-filled MBR boot-code area
-                # can look like an empty catalogue. Prefer validated partition
-                # tables and any FileCore evidence already found above.
-                weak_dfs_partitions = logical_partitions
-            else:
-                logical_volumes = True
-                detected_partitions = logical_partitions
-
-    # 3. If no Acorn formats, try sfdisk for standard partition tables (MBR/GPT)
-    if not detected_partitions:
-        sfdisk_result = detect_partitions_sfdisk(input_path)
-        results['sfdisk'] = sfdisk_result
-
-        if sfdisk_result['success']:
-            detected_partitions = sfdisk_result['partitions']
-
-    if not detected_partitions and weak_dfs_partitions:
-        logical_volumes = True
-        detected_partitions = weak_dfs_partitions
+        else:
+            detected_partitions = [{
+                'index': 0, 'start_byte': 0, 'size_bytes': input_path.stat().st_size,
+                'filesystem': identification.filesystem,
+                'description': 'No partition table detected (whole disc)',
+                'container_format': selected.container_format if selected else None,
+                'identification': identification.details(),
+            }]
 
     # 4. Use file command for additional format info
     file_result = detect_format_file_cmd(input_path)
     results['file'] = file_result
-
-    # 5. If nothing detected, report whole disc as single unknown partition.
-    # Use filesystem signatures and BPB parsing to identify non-Acorn volumes before falling
-    # back to 'unknown'.  The 'file' command output is intentionally not
-    # used for this decision because its output format is not stable enough
-    # for machine parsing.
-    if not detected_partitions:
-        file_size = input_path.stat().st_size
-        inferred_fs = non_acorn_fs or 'unknown'
-        detected_partitions = [{
-            'index': 0,
-            'start_byte': 0,
-            'filesystem': filesystem_hint or inferred_fs,
-            'description': 'No partition table detected (whole disc)',
-            'size_bytes': file_size,
-        }]
 
     # Offset partition indices by partition_index_base when set.  This is used
     # by the independent-sides split (FLUX_DECODE): each physical side becomes
@@ -223,15 +202,19 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
             start_byte = partition.get('start_byte', 0)
             size_bytes = partition.get('size_bytes', 0)
 
-            # Build a descriptive label including disc name when available
+            partition_path = work_dir / f"partition_{idx}.img"
+            extract_partition_range(input_path, partition_path, start_byte, size_bytes)
+
+            if not partition.get('nexus_flags', {}).get('printer', False):
+                _identify_partition(partition, partition_path, filesystem_hint)
+                fs = partition['filesystem']
+
+            # Use the resolved filesystem in the derived artefact's label.
             disc_name = partition.get('disc_name')
             if disc_name:
                 part_label = f"{artefact_label} (partition {idx}: {disc_name}, {fs})"
             else:
                 part_label = f"{artefact_label} (partition {idx}, {fs})"
-
-            partition_path = work_dir / f"partition_{idx}.img"
-            extract_partition_range(input_path, partition_path, start_byte, size_bytes)
 
             derived = self.api.register_derived_artefact(
                 analysis_id,
@@ -247,7 +230,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 # FILE_EXTRACTION so they are only registered as downloadable
                 # raw artefacts (see issue #89).
                 is_nexus_printer = partition.get('nexus_flags', {}).get('printer', False)
-                if not is_nexus_printer:
+                if not is_nexus_printer and partition.get('identification', {}).get('status') != 'ambiguous':
                     queue_extraction_or_protection_remove(
                         self, derived_uuid, partition_path, fs, idx,
                         container_format=part_cf,
@@ -331,7 +314,14 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
         # the original artefact.
         for partition in detected_partitions[:1] if logical_volumes else detected_partitions:
             idx = partition['index']
+            if partition.get('nexus_flags', {}).get('printer', False):
+                continue
             fs = partition.get('filesystem', 'unknown')
+            if 'identification' not in partition:
+                _identify_partition(partition, input_path, filesystem_hint)
+                fs = partition['filesystem']
+            if partition['identification']['status'] == 'ambiguous':
+                continue
             part_cf = partition.get('container_format')
             cached = partition_image_paths.get(idx)
             image_path = Path(cached) if cached else input_path
