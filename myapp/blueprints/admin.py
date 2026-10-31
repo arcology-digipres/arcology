@@ -55,11 +55,11 @@ def _route_redirect(endpoint: str, **values):
 # Forms
 # =============================================================================
 
-PERMISSION_CHOICES = [
-    ('read_only',  'Read Only — can view but not modify data'),
-    ('read_write', 'Read/Write — full item and artefact access'),
-    ('staff',      'Staff — read/write plus stale-job reset and priority-raising'),
-]
+PERMISSION_CHOICES = {
+    'read_only': 'Read Only — can view but not modify data',
+    'read_write': 'Read/Write — full item and artefact access',
+    'staff': 'Staff — read/write plus stale-job reset and priority-raising',
+}
 
 
 class UserPermissionForm(FlaskForm):
@@ -96,7 +96,7 @@ class AdminApiKeyForm(FlaskForm):
     """Create an API key on behalf of another user."""
     name       = StringField('Key Name', validators=[DataRequired(), Length(max=100)])
     permission = SelectField('Permission', coerce=str,
-                             choices=api_key_permission_choices())
+                             choices=dict(api_key_permission_choices()))
 
 
 class GroupForm(FlaskForm):
@@ -545,8 +545,8 @@ def reassign_ownership():
     user_choices = [(0, '— Unowned —')] + [(u.id, u.username) for u in users]
 
     form = ReassignOwnershipForm()
-    form.from_user_id.choices = user_choices
-    form.to_user_id.choices   = user_choices
+    form.from_user_id.choices = dict(user_choices)
+    form.to_user_id.choices   = dict(user_choices)
 
     # Pre-select the source user when linked from the delete-user warning.
     if request.method == 'GET':

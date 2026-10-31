@@ -9,9 +9,7 @@ SQLAlchemy
 
 # Flask extensions
 Flask-WTF
-# Forms still use tuple choices; WTForms 3.3 deprecates these and our CI treats
-# deprecations as errors. Lift this bound when choices migrate to SelectChoice.
-WTForms<3.3
+WTForms>=3.3.1
 Flask-Login
 Flask-SQLAlchemy
 Flask-Migrate

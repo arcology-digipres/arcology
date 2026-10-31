@@ -190,7 +190,7 @@ def platforms():
 @require_permission('read_write')
 def new_platform():
     form = PlatformForm()
-    form.parent_id.choices = model_choice_list(Platform, label='-- No Parent --')
+    form.parent_id.choices = dict(model_choice_list(Platform, label='-- No Parent --'))
     
     if form.validate_on_submit():
         platform = Platform()
@@ -211,7 +211,7 @@ def edit_platform(id):
     form = PlatformForm(obj=platform)
 
     exclude_ids = {platform.id} | _collect_descendant_ids(platform)
-    form.parent_id.choices = model_choice_list(Platform, label='-- No Parent --', exclude_ids=exclude_ids)
+    form.parent_id.choices = dict(model_choice_list(Platform, label='-- No Parent --', exclude_ids=exclude_ids))
 
     if form.validate_on_submit():
         _save_named_description_model(platform, form, parent_field=True)
@@ -259,7 +259,7 @@ def categories():
 @require_permission('read_write')
 def new_category():
     form = CategoryForm()
-    form.parent_id.choices = model_choice_list(Category, label='-- No Parent --')
+    form.parent_id.choices = dict(model_choice_list(Category, label='-- No Parent --'))
     
     if form.validate_on_submit():
         category = Category()
@@ -280,7 +280,7 @@ def edit_category(id):
     form = CategoryForm(obj=category)
     
     exclude_ids = {category.id} | _collect_descendant_ids(category)
-    form.parent_id.choices = model_choice_list(Category, label='-- No Parent --', exclude_ids=exclude_ids)
+    form.parent_id.choices = dict(model_choice_list(Category, label='-- No Parent --', exclude_ids=exclude_ids))
     
     if form.validate_on_submit():
         _save_named_description_model(category, form, parent_field=True)
