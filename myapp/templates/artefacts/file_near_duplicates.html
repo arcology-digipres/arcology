@@ -32,7 +32,7 @@
                 <td><span class="badge {% if distance <= 30 %}bg-success{% elif distance <= 80 %}bg-warning text-dark{% else %}bg-secondary{% endif %}">{{ distance }}</span></td>
                 <td><a href="{{ url_for('myapp_blueprints_items.view', uuid=artefact.item.url_id) }}">{{ artefact.item.name }}</a></td>
                 <td><a href="{{ artefact_url(artefact) }}">{{ artefact.label }}</a></td>
-                <td><a href="{{ artefact_url(artefact) }}?path={{ file.browse_path | urlencode }}#file-row-{{ file.id }}"><code>{{ file.path }}</code></a></td>
+                <td><a href="{{ artefact_url(artefact) }}?path={{ file.browse_path | urlencode }}#file-row-{{ file.id }}"><code>{{ file.display_path }}</code></a></td>
                 <td>{% if file.file_size is not none %}{{ file.file_size | format_filesize }}{% endif %}</td>
             </tr>
         {% endfor %}

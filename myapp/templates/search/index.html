@@ -267,7 +267,7 @@
 			<tr>
 				<td>
 					<a href="{{ artefact_url(art) }}?path={{ ef.browse_path | urlencode }}#files"
-					   class="font-monospace text-decoration-none">{{ ef.path }}</a>
+					   class="font-monospace text-decoration-none">{{ ef.display_path }}</a>
 					{% if ef.has_file_content %}{{ file_download_icon(ef.uuid, art.restrictions, ef.restrictions) }}{% else %}<small class="text-muted">{{ ef.entry_type_label }}</small>{% endif %}
 					{{ file_viewer_metadata_icons(art, ef.path,
 						module_info[ef.id] if module_info is defined and ef.id in module_info else None,

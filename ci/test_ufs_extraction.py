@@ -43,7 +43,133 @@ def make_image():
     return data
 
 
+def make_byte_name_image():
+    """Nested Unix names plus literal names that resemble escaped/storage names."""
+    from arcology_shared.unix_paths import storage_component
+    data = make_image()
+    for number, mode, size, pointer in [(8, 0o40755, 512, 32), (9, 0o100600, 5, 36)]:
+        offset = 16384 + number * 128
+        struct.pack_into('<HHHHQ', data, offset, mode, 1, 3, 4, size)
+        struct.pack_into('<I', data, offset + 24, 900000000)
+        struct.pack_into('<I', data, offset + 40, pointer)
+    data[36 * 1024:36 * 1024 + 5] = b'world'
+    target = b'/bad\xff.txt'
+    struct.pack_into('<Q', data, 16384 + 5 * 128 + 8, len(target))
+    data[29 * 1024:29 * 1024 + len(target)] = target
+    for block, entries in [(24, [(2, b'.'), (2, b'..'), (3, b'bad\xff.txt'),
+                                 (3, b'bad\\xff.txt'),
+                                 (3, storage_component(b'bad\xff.txt').encode()),
+                                 (8, b'dir\xfe'), (4, b'device\xff'), (5, b'link\xff')]),
+                            (32, [(8, b'.'), (2, b'..'), (9, b'child\xff.txt')])]:
+        data[block * 1024:(block + 1) * 1024] = bytes(1024)
+        offset = block * 1024
+        for index, (number, name) in enumerate(entries):
+            length = block * 1024 + 512 - offset if index == len(entries) - 1 else (9 + len(name) + 3) & ~3
+            struct.pack_into('<IHH', data, offset, number, length, len(name))
+            data[offset + 8:offset + 8 + len(name)] = name
+            offset += length
+    return data
+
+
 class TestUfsAdapter(unittest.TestCase):
+    def test_storage_and_display_names_are_distinct_and_bounded(self):
+        from arcology_shared.unix_paths import display_bytes, storage_component, unix_path_parts
+        names = [b'bad\xff.txt', b'bad\\xff.txt', b'normal.txt', 'café.txt'.encode(),
+                 b'\xff' * 255, b'line\nname', b'~ufs-literal']
+        names.append(storage_component(names[0]).encode())
+        self.assertEqual(len({storage_component(name) for name in names}), len(names))
+        self.assertTrue(all(len(storage_component(name).encode()) <= 255 for name in names))
+        self.assertEqual(storage_component(b'normal.txt'), 'normal.txt')
+        self.assertTrue(storage_component(b'disk\xff.dd.zst').endswith('.dd.zst'))
+        self.assertNotEqual(display_bytes(names[0]), display_bytes(names[1]))
+        self.assertNotEqual(display_bytes(b'\x85'), display_bytes('\u0085'.encode()))
+        for bad in (b'/../x', b'/a//b', b'/a/./b', b'/a\0b', b'relative'):
+            with self.assertRaises(ValueError):
+                unix_path_parts(bad)
+
+    def test_mapped_archive_and_compressed_disc_followups(self):
+        from arcology_shared.unix_paths import storage_component
+        from worker.arcworker.analyses.extraction import detect_and_queue_archives
+        archive = storage_component(b'archive\xff.tar.gz')
+        disc = storage_component(b'disc\xff.dd.zst')
+        worker = MagicMock()
+        detect_and_queue_archives(worker, 'artefact', [
+            {'path': archive, 'entry_type': 'regular'},
+            {'path': disc, 'entry_type': 'regular'}], {archive: 1, disc: 2}, 'partition')
+        worker.api.queue_analysis.assert_called_once()
+        worker.api.post.assert_called_once()
+        self.assertEqual(worker.api.post.call_args.args[0], '/files/1/mark_archive')
+
+    @unittest.skipUnless(shutil.which('ufsreader'), 'ufsreader binary not installed')
+    def test_real_cli_byte_names_nested_paths_and_reserved_prefix(self):
+        from arcology_shared.unix_paths import storage_component
+        from worker.arcworker.tools.ufs import extract_ufs
+        with tempfile.TemporaryDirectory() as scratch:
+            image, output = Path(scratch) / 'image', Path(scratch) / 'out'
+            image.write_bytes(make_byte_name_image())
+            output.mkdir()
+            result = extract_ufs(image, output)
+            self.assertTrue(result['success'], result)
+            records = {bytes.fromhex(row['unix_metadata']['path_hex']): row for row in result['files']}
+            first = records[b'/bad\xff.txt']['path']
+            literal = records[b'/' + first.encode()]['path']
+            self.assertNotEqual(first, literal)
+            self.assertEqual((output / first).read_bytes(), b'hello')
+            self.assertEqual((output / literal).read_bytes(), b'hello')
+            nested = records[b'/dir\xfe/child\xff.txt']['path']
+            self.assertEqual(nested, storage_component(b'dir\xfe') + '/' + storage_component(b'child\xff.txt'))
+            self.assertEqual((output / nested).read_bytes(), b'world')
+            self.assertFalse((output / records[b'/device\xff']['path']).exists())
+            link = records[b'/link\xff']
+            self.assertEqual(link['unix_metadata']['symlink_target'], '/bad\\xff.txt')
+            self.assertEqual(link['unix_metadata']['symlink_target_hex'], b'/bad\xff.txt'.hex())
+            self.assertFalse((output / link['path']).exists())
+
+    def test_byte_names_preserve_explicit_bsd44_reader_selection(self):
+        from arcology_shared.unix_paths import storage_component
+        from worker.arcworker.tools.ufs import extract_ufs
+
+        def tool(cmd, *, write_dirs, stdout_file):
+            self.assertEqual(cmd[cmd.index('--format') + 1], 'bsd44')
+            destination = Path(cmd[-1])
+            destination.mkdir()
+            (destination / os.fsdecode(b'file\xff')).write_bytes(b'hello')
+            stdout_file.write(json.dumps({
+                'schema_version': 1, 'path_hex': b'/file\xff'.hex(),
+                'inode': {'mode': stat.S_IFREG, 'mtime': 0, 'size': 5},
+                'sha256': hashlib.sha256(b'hello').hexdigest(),
+            }).encode() + b'\n')
+            return subprocess.CompletedProcess(cmd, 0, b'', b'')
+
+        with tempfile.TemporaryDirectory() as scratch, patch(
+                'worker.arcworker.tools.ufs.run_tool', side_effect=tool):
+            output = Path(scratch) / 'out'
+            output.mkdir()
+            result = extract_ufs(Path(scratch) / 'image', output, reader_format='bsd44')
+            self.assertTrue(result['success'], result)
+            self.assertEqual((output / storage_component(b'file\xff')).read_bytes(), b'hello')
+            self.assertEqual(result['files'][0]['unix_metadata']['path_hex'], b'/file\xff'.hex())
+
+    def test_storage_collision_is_rejected_before_publication(self):
+        from worker.arcworker.tools.ufs import extract_ufs
+
+        def tool(cmd, *, write_dirs, stdout_file):
+            Path(cmd[-1]).mkdir()
+            for name in (b'/a', b'/b'):
+                stdout_file.write(json.dumps({'schema_version': 1, 'path_hex': name.hex(),
+                    'inode': {'mode': stat.S_IFSOCK, 'mtime': 0}}).encode() + b'\n')
+            return subprocess.CompletedProcess(cmd, 0, b'', b'')
+
+        with tempfile.TemporaryDirectory() as scratch, patch(
+                'worker.arcworker.tools.ufs.run_tool', side_effect=tool), patch(
+                'worker.arcworker.tools.ufs.storage_component', return_value='collision'):
+            output = Path(scratch) / 'out'
+            output.mkdir()
+            result = extract_ufs(Path(scratch) / 'image', output)
+            self.assertFalse(result['success'])
+            self.assertIn('collision', result['error'])
+            self.assertFalse(output.exists())
+
     def test_extraction_handler_routes_ufs_and_uses_manifest_records(self):
         from worker.arcworker.analyses import extraction
         from worker.arcworker.tools import acorn
@@ -126,6 +252,26 @@ class TestUfsAdapter(unittest.TestCase):
             self.assertNotIn('files', result)
             self.assertFalse(output.exists())
 
+    def test_non_object_manifest_discards_partial_results(self):
+        from worker.arcworker.tools.ufs import extract_ufs
+
+        def tool(cmd, *, write_dirs, stdout_file):
+            destination = Path(cmd[-1])
+            destination.mkdir()
+            (destination / 'partial').write_bytes(b'unregistered content')
+            stdout_file.write(b'[]\n')
+            return subprocess.CompletedProcess(cmd, 0, b'', b'')
+
+        with tempfile.TemporaryDirectory() as scratch, patch(
+                'worker.arcworker.tools.ufs.run_tool', side_effect=tool):
+            output = Path(scratch) / 'out'
+            output.mkdir()
+            result = extract_ufs(Path(scratch) / 'image', output)
+            self.assertFalse(result['success'])
+            self.assertNotIn('files', result)
+            self.assertFalse(output.exists())
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+
     def test_nonempty_destination_is_preserved(self):
         from worker.arcworker.tools.ufs import extract_ufs
         with tempfile.TemporaryDirectory() as scratch, patch(
@@ -187,6 +333,132 @@ class TestUnixCatalogue(unittest.TestCase):
         db.session.remove()
         db.drop_all()
         cls.context.pop()
+
+    def test_byte_names_display_and_regular_file_downloads(self):
+        from flask import url_for
+        from arcology_shared.unix_paths import storage_component
+        from myapp.database import Analysis, AnalysisStatus, AnalysisType, ExtractedFile
+        from myapp.extensions import db
+        from myapp.utils.api_serializers import file_to_dict
+        raw = b'/dir\xfe/child\xff.txt'
+        path = '/'.join(storage_component(part) for part in raw[1:].split(b'/'))
+        response = self.client.post(f'/api/partitions/{self.partition.uuid}/files', json={'files': [{
+            'path': path, 'filename': path.rsplit('/', 1)[-1], 'entry_type': 'regular',
+            'file_size': 5, 'unix_metadata': {'path_hex': raw.hex(), 'path_encoding': 'unix-bytes-v1'}}]},
+            headers={'X-API-Key': self.app.config['WORKER_API_KEY']})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        entry = ExtractedFile.query.filter_by(partition_id=self.partition.id, path=path).one()
+        analysis = Analysis(artefact_id=self.partition.artefact_id,
+                            analysis_type=AnalysisType.FILE_EXTRACTION,
+                            status=AnalysisStatus.COMPLETED, output_path='byte-names')
+        db.session.add(analysis)
+        db.session.commit()
+        try:
+            self.assertEqual(entry.display_path, 'dir\\xfe/child\\xff.txt')
+            self.assertEqual(file_to_dict(entry)['display_filename'], 'child\\xff.txt')
+            response = self.client.get(self.view_url, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('child\\xff.txt', response.get_data(as_text=True))
+            self.assertIn('dir\\xfe', response.get_data(as_text=True))
+            with tempfile.TemporaryDirectory() as scratch:
+                content = Path(scratch) / 'byte-names' / path
+                content.parent.mkdir(parents=True)
+                content.write_bytes(b'hello')
+                with self.app.test_request_context():
+                    web_route = url_for('myapp_blueprints_artefacts.download_file', uuid=entry.uuid)
+                with patch.dict(self.app.config, OUTPUT_FOLDER=scratch):
+                    for route in (f'/api/files/{entry.uuid}/download', web_route):
+                        response = self.client.get(route, headers={
+                            'X-API-Key': self.app.config['WORKER_API_KEY']})
+                        self.assertEqual(response.status_code, 200)
+                        self.assertEqual(response.data, b'hello')
+                        self.assertIn('child', response.headers['Content-Disposition'])
+                        self.assertNotIn('~ufs-', response.headers['Content-Disposition'])
+                        response.close()
+        finally:
+            db.session.delete(entry)
+            db.session.delete(analysis)
+            db.session.commit()
+
+    def test_directory_navigation_displays_original_names_but_links_storage_paths(self):
+        from arcology_shared.unix_paths import storage_component
+        from myapp.database import ExtractedFile
+        from myapp.extensions import db
+
+        directory = storage_component(b'nav\xfe')
+        entries = [ExtractedFile(
+            partition_id=self.partition.id, path=directory, filename=directory,
+            is_directory=True, entry_type='directory',
+            unix_metadata={'path_encoding': 'unix-bytes-v1', 'path_hex': b'/nav\xfe'.hex()}),
+            ExtractedFile(
+                partition_id=self.partition.id, path=directory + '/child', filename='child',
+                entry_type='regular', unix_metadata={
+                    'path_encoding': 'unix-bytes-v1', 'path_hex': b'/nav\xfe/child'.hex()})]
+        db.session.add_all(entries)
+        db.session.commit()
+        try:
+            response = self.client.get(self.view_url, query_string={
+                'partition_uuid': self.partition.uuid}, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            html = response.get_data(as_text=True)
+            navigation = html.split('<div class="d-flex flex-wrap gap-2">', 1)[1].split('</div>', 1)[0]
+            self.assertIn('nav\\xfe', navigation)
+            self.assertIn('path=' + directory, navigation)
+            self.assertNotIn('>\n                ' + directory, navigation)
+
+            response = self.client.get(self.view_url, query_string={
+                'partition_uuid': self.partition.uuid, 'path': directory + '/'},
+                follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('<code class="text-muted">nav\\xfe</code>', response.get_data(as_text=True))
+        finally:
+            for entry in entries:
+                db.session.delete(entry)
+            db.session.commit()
+
+    def test_viewer_displays_original_names_without_changing_media_paths(self):
+        from flask import url_for
+        from arcology_shared.unix_paths import storage_component
+        from myapp.database import ExtractedFile, MediaFile
+        from myapp.extensions import db
+
+        directory = storage_component(b'media\xfe')
+        filename = storage_component(b'clip\xff.mp3')
+        path = directory + '/' + filename
+        entry = ExtractedFile(
+            partition_id=self.partition.id, path=path, filename=filename, extension='mp3',
+            entry_type='regular', unix_metadata={
+                'path_encoding': 'unix-bytes-v1', 'path_hex': b'/media\xfe/clip\xff.mp3'.hex()})
+        media = MediaFile(artefact_id=self.partition.artefact_id, file_path=path,
+                          media_kind='audio', audio_codec='mp3', has_audio=True)
+        db.session.add_all([entry, media])
+        db.session.commit()
+        try:
+            with self.app.test_request_context():
+                viewer_url = url_for('myapp_blueprints_artefacts.viewer',
+                                     item_id=self.partition.artefact.item.url_id,
+                                     artefact_id=self.partition.artefact.url_slug)
+                stream_url = url_for('myapp_blueprints_artefacts.stream_file', uuid=entry.uuid)
+            response = self.client.get(viewer_url, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            html = response.get_data(as_text=True)
+            self.assertIn('media\\xfe', html)
+            self.assertIn('clip\\xff.mp3', html)
+            # Media selection remains keyed by the portable storage name.
+            self.assertIn(filename, html)
+            response = self.client.get(viewer_url, query_string={'thumb': '1'}, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('mt-3">media\\xfe</h6>', response.get_data(as_text=True))
+            response = self.client.get(viewer_url, query_string={'file': path}, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            html = response.get_data(as_text=True)
+            self.assertIn('clip\\xff.mp3', html)
+            self.assertIn('media\\xfe</code>', html)
+            self.assertIn(stream_url, html)
+        finally:
+            db.session.delete(media)
+            db.session.delete(entry)
+            db.session.commit()
 
     def test_worker_registration_and_all_download_routes(self):
         from flask import url_for

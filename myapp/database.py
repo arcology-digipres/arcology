@@ -34,6 +34,7 @@ from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, column_property, mapped_column, relationship
 from sqlalchemy.types import TypeDecorator
 from arcology_shared.enums import AnalysisType, ArtefactType
+from arcology_shared.unix_paths import display_bytes, unix_path_parts
 from .enums import (  # noqa: F401 — re-exported for backward-compat call sites
     _API_KEY_PERMISSION_ORDER,
     AnalysisStatus,
@@ -987,6 +988,23 @@ class ExtractedFile(db.Model):
     @property
     def has_file_content(self) -> bool:
         return not self.is_directory and self.entry_type in (None, 'regular')
+
+    @property
+    def display_path(self) -> str:
+        """Original escaped name; path remains the storage and browse key."""
+        metadata = self.unix_metadata or {}
+        if metadata.get('path_encoding') == 'unix-bytes-v1':
+            try:
+                raw = bytes.fromhex(metadata['path_hex'])
+                unix_path_parts(raw)
+                return display_bytes(raw[1:])
+            except (KeyError, ValueError, TypeError):
+                pass
+        return self.path
+
+    @property
+    def display_filename(self) -> str:
+        return self.display_path.rsplit('/', 1)[-1] if self.display_path else self.filename
 
     @property
     def entry_type_label(self) -> str:

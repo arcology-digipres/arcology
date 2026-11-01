@@ -10,18 +10,20 @@
 
 {% macro render_path_breadcrumb(current_path, pagination_args,
                                 root_label='Extracted Files',
-                                root_icon='bi-folder2-open') -%}
+                                root_icon='bi-folder2-open', path_display_names=None) -%}
+{%- set _labels = path_display_names if path_display_names is not none else {} %}
 <i class="bi {{ root_icon }}"></i>
 {%- if current_path %}
     <a href="?{{ dict(pagination_args, path='')|urlencode }}" class="text-primary text-decoration-none">{{ root_label }}</a>
     {%- set _parts = current_path.rstrip('/').split('/') %}
     {%- for i in range(_parts|length) %}
         <i class="bi bi-chevron-right text-muted small mx-1"></i>
+        {%- set _key = _parts[:i+1]|join('/') %}
         {%- if i < _parts|length - 1 %}
             {%- set _seg = _parts[:i+1]|join('/') + '/' %}
-            <a href="?{{ dict(pagination_args, path=_seg)|urlencode }}" class="text-primary text-decoration-none"><code>{{ _parts[i] }}</code></a>
+            <a href="?{{ dict(pagination_args, path=_seg)|urlencode }}" class="text-primary text-decoration-none"><code>{{ _labels.get(_key, _parts[i]) }}</code></a>
         {%- else %}
-            <code class="text-muted">{{ _parts[i] }}</code>
+            <code class="text-muted">{{ _labels.get(_key, _parts[i]) }}</code>
         {%- endif %}
     {%- endfor %}
     <a href="?{{ dict(pagination_args, path='')|urlencode }}" class="btn btn-sm btn-outline-secondary ms-2" title="Clear path filter">
@@ -36,11 +38,12 @@
 {% macro render_subdirectory_bar(subdirectories, current_path, pagination_args,
                                  archive_paths=None,
                                  recognised_folder_paths=None,
-                                 similar_folder_counts=None) -%}
+                                 similar_folder_counts=None, path_display_names=None) -%}
 {%- if subdirectories %}
 {%- set _archives = archive_paths if archive_paths is not none else [] %}
 {%- set _recognised = recognised_folder_paths if recognised_folder_paths is not none else {} %}
 {%- set _similar = similar_folder_counts if similar_folder_counts is not none else {} %}
+{%- set _labels = path_display_names if path_display_names is not none else {} %}
 <div class="card-body border-bottom bg-light">
     <div class="small text-muted mb-2"><i class="bi bi-folder"></i> Subdirectories at this level:</div>
     <div class="d-flex flex-wrap gap-2">
@@ -57,7 +60,7 @@
                 {%- else %}
                 <i class="bi bi-folder-fill"></i>
                 {%- endif %}
-                {{ subdir }}{% if subdir_rp %} <i class="bi bi-check2-square"></i>{% endif %}
+                {{ _labels.get(subdir_full_path, subdir) }}{% if subdir_rp %} <i class="bi bi-check2-square"></i>{% endif %}
             </a>
             {%- if subdir_sim %}
             <a href="{{ url_for('myapp_blueprints_artefacts.component_similar', uuid=subdir_sim[1]) }}"

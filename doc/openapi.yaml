@@ -543,9 +543,15 @@ components:
           type: string
         path:
           type: string
-          description: Full path of the file within the partition or archive.
+          description: UTF-8 storage/browsing path within the partition or archive. Unix byte names may use mapped components; use display_path for presentation.
         filename:
           type: string
+        display_path:
+          type: string
+          description: Original path for presentation, with non-UTF-8 Unix bytes and control characters escaped. Not a storage or browsing key.
+        display_filename:
+          type: string
+          description: Final component of display_path; also used as the attachment name.
         extension:
           type: string
           nullable: true

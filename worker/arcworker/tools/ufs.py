@@ -5,12 +5,14 @@ targets come from the JSONL manifest, never from host device nodes or links.
 """
 
 import json
+import os
 import shutil
 import stat
 import subprocess
 import tempfile
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+from arcology_shared.unix_paths import display_bytes, storage_component, unix_path_parts
 from .base import compute_file_hash_full, get_process_output, run_tool
 
 _TYPES = {stat.S_IFREG: 'regular', stat.S_IFDIR: 'directory', stat.S_IFLNK: 'symlink',
@@ -30,6 +32,8 @@ def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix')
         owns_output = True
         with tempfile.TemporaryDirectory(prefix='.arcology-ufs-', dir=output_dir.parent) as scratch:
             destination = Path(scratch) / 'files'
+            published = Path(scratch) / 'published'
+            published.mkdir()
             if reader_format not in ('riscix', 'bsd44'):
                 raise ValueError('Unsupported UFS reader format')
             cmd = ['ufsreader', '--format', reader_format, '--content-only',
@@ -40,7 +44,7 @@ def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix')
                 if process.returncode:
                     raise ValueError(process.stderr.decode(errors='replace')[:2000])
                 manifest.seek(0)
-                files, seen = [], set()
+                files, seen, storage_names = [], set(), {}
                 for count in range(100001):
                     line = manifest.readline(65537)
                     if not line:
@@ -48,16 +52,23 @@ def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix')
                     if count == 100000 or len(line) > 65536:
                         raise ValueError('UFS manifest exceeds entry or record limit')
                     row = json.loads(line)
-                    if row.get('schema_version') != 1:
+                    if not isinstance(row, dict) or row.get('schema_version') != 1:
                         raise ValueError('Unsupported ufsreader manifest schema')
-                    raw_path = bytes.fromhex(row['path_hex']).decode('utf-8')
-                    if raw_path == '/':
+                    raw_path = bytes.fromhex(row['path_hex'])
+                    raw_parts = unix_path_parts(raw_path)
+                    if not raw_parts:
                         continue
-                    path = PurePosixPath(raw_path.removeprefix('/'))
-                    if not path.parts or '..' in path.parts or path.is_absolute():
-                        raise ValueError('Invalid UFS manifest path')
-                    name = path.as_posix()
-                    if name in seen or len(name) > 1000 or len(path.name) > 255:
+                    parts = [storage_component(part) for part in raw_parts]
+                    # Check each prefix, including directories omitted from a
+                    # malformed manifest. Never silently alias distinct byte names.
+                    for depth in range(1, len(parts) + 1):
+                        prefix = '/'.join(parts[:depth])
+                        original = b'/'.join(raw_parts[:depth])
+                        if prefix in storage_names and storage_names[prefix] != original:
+                            raise ValueError('UFS storage path collision')
+                        storage_names[prefix] = original
+                    name = '/'.join(parts)
+                    if name in seen or len(name) > 1000:
                         raise ValueError('Duplicate or overlong UFS catalogue path')
                     seen.add(name)
                     inode = row['inode']
@@ -66,28 +77,34 @@ def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix')
                         raise ValueError('Unsupported Unix entry type')
                     metadata = dict(inode)
                     metadata['path_hex'] = row['path_hex']
+                    metadata['path_encoding'] = 'unix-bytes-v1'
                     if entry_type in ('block', 'character'):
                         # RISC iX /usr/include/sys/types.h: major=(dev>>8)&255,
                         # minor=dev&255. Do not use the host's dev_t encoding.
                         device = inode['device_word']
                         metadata.update(device_major=(device >> 8) & 255, device_minor=device & 255)
                     if entry_type == 'symlink':
-                        metadata.update(symlink_target=row['symlink_target'],
+                        metadata.update(symlink_target=display_bytes(bytes.fromhex(row['symlink_target_hex'])),
                                         symlink_target_hex=row['symlink_target_hex'])
                     record = {'path': name, 'entry_type': entry_type,
                               'is_directory': entry_type == 'directory', 'unix_metadata': metadata,
                               'modified_time': datetime.fromtimestamp(inode['mtime'], timezone.utc).isoformat(),
                               'size': None}
                     if entry_type == 'regular':
-                        content = destination.joinpath(*path.parts)
+                        content = destination.joinpath(*(os.fsdecode(part) for part in raw_parts))
                         if not content.is_file() or content.is_symlink():
                             raise ValueError('UFS regular file content is missing')
                         md5, sha1, sha256, size = compute_file_hash_full(content)
                         if size != inode['size'] or sha256 != row['sha256']:
                             raise ValueError('UFS extracted content does not match its manifest')
                         record.update(md5=md5, sha1=sha1, sha256=sha256, size=size)
+                        target = published.joinpath(*parts)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.move(str(content), target)
+                    elif entry_type == 'directory':
+                        published.joinpath(*parts).mkdir(parents=True, exist_ok=True)
                     files.append(record)
-            for child in destination.iterdir():
+            for child in published.iterdir():
                 shutil.move(str(child), output_dir / child.name)
             result.update(success=True, files=files)
     except (OSError, ValueError, KeyError, TypeError, OverflowError, subprocess.TimeoutExpired) as exc:
