@@ -18,7 +18,7 @@ from flask_wtf import FlaskForm
 from flask_wtf.file import FileField, FileRequired
 from natsort import natsorted, ns
 from sqlalchemy import and_, desc, false, func, or_
-from sqlalchemy.orm import defer, joinedload, selectinload
+from sqlalchemy.orm import defer, joinedload, load_only, selectinload
 from werkzeug.exceptions import NotFound
 from wtforms import BooleanField, IntegerField, SelectField, StringField, TextAreaField
 from wtforms.validators import DataRequired, Optional, ValidationError
@@ -2012,6 +2012,7 @@ def _view_subdirectories(file_form, files_query, all_partitions, all_artefact_id
     # Extract subdirectories at the current path level for directory browsing
     current_path = file_form.path.data.strip() if file_form.path.data else ''
     subdirectories: list = []
+    path_display_names = {}
 
     # Set of archive file paths so the template can show archive icons for
     # "directories" that are actually archives.
@@ -2030,9 +2031,7 @@ def _view_subdirectories(file_form, files_query, all_partitions, all_artefact_id
         _sel_partition = file_form.partition_uuid.data
         flag_rows = (
             db.session.query(
-                ExtractedFile.path,
-                ExtractedFile.is_directory,
-                ExtractedFile.is_archive,
+                ExtractedFile,
                 Partition.uuid,
             )
             .join(Partition)
@@ -2043,14 +2042,22 @@ def _view_subdirectories(file_form, files_query, all_partitions, all_artefact_id
                     ExtractedFile.is_archive == True,
                 ),
             )
+            .options(load_only(ExtractedFile.path, ExtractedFile.is_directory,
+                               ExtractedFile.is_archive, ExtractedFile.unix_metadata))
             .all()
         )
-        for dir_path, is_dir, is_arc, p_uuid in flag_rows:
+        for entry, p_uuid in flag_rows:
+            dir_path, is_dir, is_arc = entry.path, entry.is_directory, entry.is_archive
             if is_arc:
                 archive_paths.add(dir_path)
-            if not is_dir:
-                continue
             if _sel_partition and p_uuid != _sel_partition:
+                continue
+            storage_parts = dir_path.split('/')
+            display_parts = entry.display_path.split('/')
+            if len(storage_parts) == len(display_parts):
+                for depth, label in enumerate(display_parts, 1):
+                    path_display_names['/'.join(storage_parts[:depth])] = label
+            if not is_dir:
                 continue
             if current_path:
                 if not dir_path.startswith(current_path):
@@ -2063,7 +2070,7 @@ def _view_subdirectories(file_form, files_query, all_partitions, all_artefact_id
                 subdir_set.add(relative_path)
 
         subdirectories = natsorted(subdir_set, alg=ns.IGNORECASE)
-    return current_path, subdirectories, archive_paths
+    return current_path, subdirectories, archive_paths, path_display_names
 
 
 def _view_archive_banner(artefact, current_path, all_partitions, all_artefact_ids):
@@ -2640,7 +2647,7 @@ def _render_artefact_view(artefact):
     ).order_by(Partition.artefact_id, Partition.partition_index).all()
 
     files_query, files_pagination, files_ctx = _view_file_listing(file_form, all_artefact_ids)
-    current_path, subdirectories, archive_paths = _view_subdirectories(
+    current_path, subdirectories, archive_paths, path_display_names = _view_subdirectories(
         file_form, files_query, all_partitions, all_artefact_ids)
     banner_ctx = _view_archive_banner(artefact, current_path, all_partitions, all_artefact_ids)
     detail_ctx = _view_analysis_detail_cards(all_artefact_ids)
@@ -2666,6 +2673,7 @@ def _render_artefact_view(artefact):
         all_partitions=all_partitions,
         subdirectories=subdirectories,
         current_path=current_path,
+        path_display_names=path_display_names,
         archive_paths=archive_paths,
         partition_metadata=partition_metadata,
         iso9660_metadata=iso9660_metadata,

@@ -252,6 +252,26 @@ class TestUfsAdapter(unittest.TestCase):
             self.assertNotIn('files', result)
             self.assertFalse(output.exists())
 
+    def test_non_object_manifest_discards_partial_results(self):
+        from worker.arcworker.tools.ufs import extract_ufs
+
+        def tool(cmd, *, write_dirs, stdout_file):
+            destination = Path(cmd[-1])
+            destination.mkdir()
+            (destination / 'partial').write_bytes(b'unregistered content')
+            stdout_file.write(b'[]\n')
+            return subprocess.CompletedProcess(cmd, 0, b'', b'')
+
+        with tempfile.TemporaryDirectory() as scratch, patch(
+                'worker.arcworker.tools.ufs.run_tool', side_effect=tool):
+            output = Path(scratch) / 'out'
+            output.mkdir()
+            result = extract_ufs(Path(scratch) / 'image', output)
+            self.assertFalse(result['success'])
+            self.assertNotIn('files', result)
+            self.assertFalse(output.exists())
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+
     def test_nonempty_destination_is_preserved(self):
         from worker.arcworker.tools.ufs import extract_ufs
         with tempfile.TemporaryDirectory() as scratch, patch(
@@ -358,6 +378,42 @@ class TestUnixCatalogue(unittest.TestCase):
         finally:
             db.session.delete(entry)
             db.session.delete(analysis)
+            db.session.commit()
+
+    def test_directory_navigation_displays_original_names_but_links_storage_paths(self):
+        from arcology_shared.unix_paths import storage_component
+        from myapp.database import ExtractedFile
+        from myapp.extensions import db
+
+        directory = storage_component(b'nav\xfe')
+        entries = [ExtractedFile(
+            partition_id=self.partition.id, path=directory, filename=directory,
+            is_directory=True, entry_type='directory',
+            unix_metadata={'path_encoding': 'unix-bytes-v1', 'path_hex': b'/nav\xfe'.hex()}),
+            ExtractedFile(
+                partition_id=self.partition.id, path=directory + '/child', filename='child',
+                entry_type='regular', unix_metadata={
+                    'path_encoding': 'unix-bytes-v1', 'path_hex': b'/nav\xfe/child'.hex()})]
+        db.session.add_all(entries)
+        db.session.commit()
+        try:
+            response = self.client.get(self.view_url, query_string={
+                'partition_uuid': self.partition.uuid}, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            html = response.get_data(as_text=True)
+            navigation = html.split('<div class="d-flex flex-wrap gap-2">', 1)[1].split('</div>', 1)[0]
+            self.assertIn('nav\\xfe', navigation)
+            self.assertIn('path=' + directory, navigation)
+            self.assertNotIn('>\n                ' + directory, navigation)
+
+            response = self.client.get(self.view_url, query_string={
+                'partition_uuid': self.partition.uuid, 'path': directory + '/'},
+                follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('<code class="text-muted">nav\\xfe</code>', response.get_data(as_text=True))
+        finally:
+            for entry in entries:
+                db.session.delete(entry)
             db.session.commit()
 
     def test_worker_registration_and_all_download_routes(self):

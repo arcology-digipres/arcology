@@ -13,7 +13,7 @@
         <div class="card" id="files">
             <div class="card-header d-flex justify-content-between align-items-center">
                 <span>
-                    {{ render_path_breadcrumb(file_form.path.data or '', pagination_args) }}
+                    {{ render_path_breadcrumb(file_form.path.data or '', pagination_args, path_display_names=path_display_names|default(none)) }}
                     {% if hashdb_mode %}<span class="badge bg-warning text-dark ms-2"><i class="bi bi-database-add"></i> Hash DB Mode</span>{% endif %}
                 </span>
                 {% if all_partitions %}
@@ -73,7 +73,7 @@
                 </div>
             </div>
             {% endif %}
-            {{ render_subdirectory_bar(subdirectories, current_path, pagination_args, archive_paths=archive_paths, recognised_folder_paths=recognised_folder_paths, similar_folder_counts=similar_folder_counts|default(none)) }}
+            {{ render_subdirectory_bar(subdirectories, current_path, pagination_args, archive_paths=archive_paths, recognised_folder_paths=recognised_folder_paths, similar_folder_counts=similar_folder_counts|default(none), path_display_names=path_display_names|default(none)) }}
             {{ render_letter_bar_compact(letter_pages, current_letter, pagination_args) }}
             {% if hashdb_mode %}
             <form id="hashdb-form" action="{{ url_for('myapp_blueprints_artefacts.add_to_hashdb', uuid=artefact.uuid) }}" method="post">

@@ -52,7 +52,7 @@ def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix')
                     if count == 100000 or len(line) > 65536:
                         raise ValueError('UFS manifest exceeds entry or record limit')
                     row = json.loads(line)
-                    if row.get('schema_version') != 1:
+                    if not isinstance(row, dict) or row.get('schema_version') != 1:
                         raise ValueError('Unsupported ufsreader manifest schema')
                     raw_path = bytes.fromhex(row['path_hex'])
                     raw_parts = unix_path_parts(raw_path)
