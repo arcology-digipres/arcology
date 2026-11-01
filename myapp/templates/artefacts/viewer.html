@@ -302,16 +302,16 @@
 {% if current_path or subdirectories %}
 <div class="card mb-3">
     <div class="card-header">
-        {{ render_path_breadcrumb(current_path, pagination_args) }}
+        {{ render_path_breadcrumb(current_path, pagination_args, path_display_names=path_display_names) }}
     </div>
-    {{ render_subdirectory_bar(subdirectories, current_path, pagination_args, archive_paths=archive_paths) }}
+    {{ render_subdirectory_bar(subdirectories, current_path, pagination_args, archive_paths=archive_paths, path_display_names=path_display_names) }}
 </div>
 {% elif file_filter and '/' in file_filter %}
 {# Specific file opened from search: show path breadcrumb so the user can navigate up #}
 {% set _file_dir = file_filter.rsplit('/', 1)[0] + '/' %}
 <div class="card mb-3">
     <div class="card-header">
-        {{ render_path_breadcrumb(_file_dir, file_dir_args) }}
+        {{ render_path_breadcrumb(_file_dir, file_dir_args, path_display_names=path_display_names) }}
     </div>
 </div>
 {% endif %}
@@ -348,7 +348,7 @@
     <ul class="mb-0 mt-2">
         {% for fc in failed_conversion_list %}
         <li>
-            {% if fc.source_file %}<code>{{ fc.source_file }}</code>{% else %}<em>(unknown file)</em>{% endif %}
+            {% if fc.source_file %}<code>{{ file_display_paths.get(fc.source_file, fc.source_file) }}</code>{% else %}<em>(unknown file)</em>{% endif %}
             {% if fc.error %} — {{ fc.error }}{% endif %}
             <a href="{{ url_for('myapp_blueprints_analysis.view', uuid=fc.analysis_uuid) }}"
                class="ms-1 small">[analysis #{{ fc.analysis_uuid[:8] }}]</a>

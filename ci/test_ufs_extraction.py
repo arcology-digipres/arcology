@@ -416,6 +416,50 @@ class TestUnixCatalogue(unittest.TestCase):
                 db.session.delete(entry)
             db.session.commit()
 
+    def test_viewer_displays_original_names_without_changing_media_paths(self):
+        from flask import url_for
+        from arcology_shared.unix_paths import storage_component
+        from myapp.database import ExtractedFile, MediaFile
+        from myapp.extensions import db
+
+        directory = storage_component(b'media\xfe')
+        filename = storage_component(b'clip\xff.mp3')
+        path = directory + '/' + filename
+        entry = ExtractedFile(
+            partition_id=self.partition.id, path=path, filename=filename, extension='mp3',
+            entry_type='regular', unix_metadata={
+                'path_encoding': 'unix-bytes-v1', 'path_hex': b'/media\xfe/clip\xff.mp3'.hex()})
+        media = MediaFile(artefact_id=self.partition.artefact_id, file_path=path,
+                          media_kind='audio', audio_codec='mp3', has_audio=True)
+        db.session.add_all([entry, media])
+        db.session.commit()
+        try:
+            with self.app.test_request_context():
+                viewer_url = url_for('myapp_blueprints_artefacts.viewer',
+                                     item_id=self.partition.artefact.item.url_id,
+                                     artefact_id=self.partition.artefact.url_slug)
+                stream_url = url_for('myapp_blueprints_artefacts.stream_file', uuid=entry.uuid)
+            response = self.client.get(viewer_url, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            html = response.get_data(as_text=True)
+            self.assertIn('media\\xfe', html)
+            self.assertIn('clip\\xff.mp3', html)
+            # Media selection remains keyed by the portable storage name.
+            self.assertIn(filename, html)
+            response = self.client.get(viewer_url, query_string={'thumb': '1'}, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('mt-3">media\\xfe</h6>', response.get_data(as_text=True))
+            response = self.client.get(viewer_url, query_string={'file': path}, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            html = response.get_data(as_text=True)
+            self.assertIn('clip\\xff.mp3', html)
+            self.assertIn('media\\xfe</code>', html)
+            self.assertIn(stream_url, html)
+        finally:
+            db.session.delete(media)
+            db.session.delete(entry)
+            db.session.commit()
+
     def test_worker_registration_and_all_download_routes(self):
         from flask import url_for
         from myapp.database import ExtractedFile

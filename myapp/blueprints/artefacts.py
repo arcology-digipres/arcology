@@ -861,6 +861,39 @@ def _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path
     return output_groups, viewer_status, failed_conversion_list, use_pagination
 
 
+def _viewer_display_names(output_groups, all_partition_ids, file_filter, current_path,
+                          failed_conversion_list):
+    """Resolve presentation names without changing conversion or navigation keys."""
+    paths = {g['source_file'] for g in output_groups if g.get('source_file')}
+    paths.update(fc['source_file'] for fc in failed_conversion_list if fc.get('source_file'))
+    paths.update(p for p in (file_filter, current_path.rstrip('/')) if p)
+    display_paths, path_labels = {}, {}
+    if paths and all_partition_ids:
+        entries = (ExtractedFile.query
+                   .filter(ExtractedFile.partition_id.in_(all_partition_ids),
+                           ExtractedFile.path.in_(paths))
+                   .options(load_only(ExtractedFile.path, ExtractedFile.unix_metadata))
+                   .all())
+        for entry in entries:
+            display_paths[entry.path] = entry.display_path
+            storage_parts = entry.path.split('/')
+            display_parts = entry.display_path.split('/')
+            if len(storage_parts) == len(display_parts):
+                for depth, label in enumerate(display_parts, 1):
+                    prefix = '/'.join(storage_parts[:depth])
+                    path_labels[prefix] = label
+                    display_paths[prefix] = '/'.join(display_parts[:depth])
+    for group in output_groups:
+        group['label'] = display_paths.get(group.get('label'), group.get('label'))
+        for kind in ('media', 'replay'):
+            detail = group.get(kind)
+            if detail and detail.get('file_path') in display_paths:
+                path = detail['file_path']
+                if detail.get('title') == path.rsplit('/', 1)[-1]:
+                    detail['title'] = display_paths[path].rsplit('/', 1)[-1]
+    return display_paths, path_labels
+
+
 def _viewer_subdirectories(artefact, output_groups, file_filter, current_path, all_partition_ids):
     """Subdirectory navigation chips above the viewer grid (Mode 2)."""
     _viewable_types = VIEWER_ARTEFACT_TYPES
@@ -1618,6 +1651,9 @@ def _render_viewer(artefact):
             # movies/media and converted outputs interleave alphabetically by path.
             output_groups.sort(key=lambda g: g['label'].lower())
 
+    file_display_paths, path_display_names = _viewer_display_names(
+        output_groups, all_partition_ids, file_filter, current_path, failed_conversion_list)
+
     subdirectories, archive_paths = _viewer_subdirectories(
         artefact, output_groups, file_filter, current_path, all_partition_ids)
 
@@ -1636,6 +1672,9 @@ def _render_viewer(artefact):
 
     output_groups, viewer_thumbnail_mode, is_aggregate_mode, thumb_dirty = \
         _viewer_thumbnail_bundle(artefact, output_groups, file_filter)
+    for group in output_groups:
+        if group.get('is_thumbnail_bundle'):
+            group['label'] = file_display_paths.get(group['label'], group['label'])
     prefs_dirty = prefs_dirty or thumb_dirty
 
     module_detail = _viewer_module_detail(file_filter, all_artefact_ids)
@@ -1652,6 +1691,11 @@ def _render_viewer(artefact):
     # replay_detail — the player is a rendering of the same gated bytes.
     media_detail = None if _outputs_restricted else _viewer_media_detail(
         file_filter, all_artefact_ids, artefact)
+    for detail in (replay_detail, media_detail):
+        if detail and detail.get('file_path') in file_display_paths:
+            path = detail['file_path']
+            if detail.get('title') == path.rsplit('/', 1)[-1]:
+                detail['title'] = file_display_paths[path].rsplit('/', 1)[-1]
 
     _viewer_stamp_stable_ids(artefact, output_groups)
 
@@ -1680,6 +1724,8 @@ def _render_viewer(artefact):
         subdirectories=subdirectories,
         archive_paths=archive_paths,
         file_filter=file_filter,
+        file_display_paths=file_display_paths,
+        path_display_names=path_display_names,
         filename_filter=filename_filter,
         file_list_args={k: v for k, v in [
             ('path', current_path or None),
