@@ -2230,6 +2230,7 @@ def _view_analysis_detail_cards(all_artefact_ids):
     # first, rather than carrying details for every analysis (#447). Picking the
     # first match per type preserves the previous "most recent completed" behaviour.
     _detail_types = (
+        AnalysisType.FILESYSTEM_RECOVERY,
         AnalysisType.DISC_MASTERING_DETECT,
         AnalysisType.PARTITION_DETECT, AnalysisType.ARMLOCK_REMOVE,
         AnalysisType.FLUX_VISUALISATION,
@@ -2240,7 +2241,13 @@ def _view_analysis_detail_cards(all_artefact_ids):
         Analysis.analysis_type.in_(_detail_types),
         Analysis.details.isnot(None),
     ).order_by(Analysis.id.desc()).all()
+    recovery_report = None
     for a in _detail_analyses:
+        if recovery_report is None and a.analysis_type == AnalysisType.FILESYSTEM_RECOVERY:
+            try:
+                recovery_report = json.loads(a.details)
+            except (json.JSONDecodeError, TypeError):
+                pass
         if a.status == AnalysisStatus.COMPLETED and a.details:
             if mastering_analysis is None and a.analysis_type == AnalysisType.DISC_MASTERING_DETECT:
                 try:
@@ -2269,11 +2276,13 @@ def _view_analysis_detail_cards(all_artefact_ids):
         if (mastering_analysis is not None
                 and partition_detect_details is not None
                 and flux_visualisation_analysis is not None
-                and armlock_analysis is not None):
+                and armlock_analysis is not None
+                and recovery_report is not None):
             break
 
     return dict(
         mastering_analysis=mastering_analysis,
+        recovery_report=recovery_report,
         protection_analysis=protection_analysis,
         partition_detect_details=partition_detect_details,
         armlock_analysis=armlock_analysis,

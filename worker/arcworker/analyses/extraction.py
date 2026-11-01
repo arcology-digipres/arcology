@@ -768,7 +768,11 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         all_results['acornfsextract'] = result
         is_acorn = True
     elif identification.backend == 'ufsreader':
-        result = extract_ufs(input_path, extract_dir)
+        reader_format = hints.get(HintKey.UFS_READER_FORMAT, 'riscix')
+        if reader_format != 'riscix':
+            result = extract_ufs(input_path, extract_dir, reader_format=reader_format)
+        else:
+            result = extract_ufs(input_path, extract_dir)
         all_results['ufsreader'] = result
     else:
         result = extract_dos_7z(input_path, extract_dir)
