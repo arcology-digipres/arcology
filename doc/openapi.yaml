@@ -163,6 +163,7 @@ components:
         - `archive_extract` — Extract a specific archive file
         - `metadata_extract` — Extract format metadata (track count, geometry, etc.)
         - `partition_detect` — Detect partitions on HDD/CD images
+        - `filesystem_recovery` — Discover historical partition copies and validate independent UFS views
         - `checksum_compute` — Compute MD5 and SHA-256 hashes
         - `format_identify` — Identify exact format variant
         - `disc_mastering_detect` — Detect mastering tool / duplicator fingerprints
@@ -179,6 +180,7 @@ components:
         - archive_extract
         - metadata_extract
         - partition_detect
+        - filesystem_recovery
         - checksum_compute
         - format_identify
         - disc_mastering_detect

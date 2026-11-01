@@ -125,6 +125,31 @@ class TestUfsAdapter(unittest.TestCase):
             self.assertEqual(link['unix_metadata']['symlink_target_hex'], b'/bad\xff.txt'.hex())
             self.assertFalse((output / link['path']).exists())
 
+    def test_byte_names_preserve_explicit_bsd44_reader_selection(self):
+        from arcology_shared.unix_paths import storage_component
+        from worker.arcworker.tools.ufs import extract_ufs
+
+        def tool(cmd, *, write_dirs, stdout_file):
+            self.assertEqual(cmd[cmd.index('--format') + 1], 'bsd44')
+            destination = Path(cmd[-1])
+            destination.mkdir()
+            (destination / os.fsdecode(b'file\xff')).write_bytes(b'hello')
+            stdout_file.write(json.dumps({
+                'schema_version': 1, 'path_hex': b'/file\xff'.hex(),
+                'inode': {'mode': stat.S_IFREG, 'mtime': 0, 'size': 5},
+                'sha256': hashlib.sha256(b'hello').hexdigest(),
+            }).encode() + b'\n')
+            return subprocess.CompletedProcess(cmd, 0, b'', b'')
+
+        with tempfile.TemporaryDirectory() as scratch, patch(
+                'worker.arcworker.tools.ufs.run_tool', side_effect=tool):
+            output = Path(scratch) / 'out'
+            output.mkdir()
+            result = extract_ufs(Path(scratch) / 'image', output, reader_format='bsd44')
+            self.assertTrue(result['success'], result)
+            self.assertEqual((output / storage_component(b'file\xff')).read_bytes(), b'hello')
+            self.assertEqual(result['files'][0]['unix_metadata']['path_hex'], b'/file\xff'.hex())
+
     def test_storage_collision_is_rejected_before_publication(self):
         from worker.arcworker.tools.ufs import extract_ufs
 

@@ -878,10 +878,15 @@ def _detect_riscix_partitions(input_path: Path) -> dict:
         'start_cylinder': cylinder, 'unix_start_byte': unix_start,
         'filecore_disc_size': record['disc_size'],
         'geometry': {'sector_size': 1 << log2sec, 'sectors_per_track': sectors, 'heads': heads},
-        'table_block_size': 512, 'table_status': 'unrecognised',
+        'table_block_size': 1 << log2sec, 'table_status': 'unrecognised',
         'entries': [], 'warnings': warnings,
     }
-    if len(table) == 232 and table[:4] == b'\x20\x73\x65\x4a' and log2sec == 9:
+    # SCSIDM uses device blocks, not fixed 512-byte sectors. The TNMOC
+    # CP30200 image has 1024-byte blocks: its Root starts one such block
+    # after this table and All spans the device in the same units.
+    # Keep the unvalidated ST506/256-byte table case conservative.
+    block_size = 1 << log2sec
+    if len(table) == 232 and table[:4] == b'\x20\x73\x65\x4a' and log2sec in (9, 10):
         result['table_status'] = 'decoded'
         result['timestamp'] = int.from_bytes(table[4:8], 'little')
         for slot in range(8):
@@ -893,10 +898,10 @@ def _detect_riscix_partitions(input_path: Path) -> dict:
             if not flags & 1:
                 entry['status'] = 'unused'
                 continue
-            if start == 0 and length * 512 == file_size and (name == 'All' or slot == 7):
+            if start == 0 and length * block_size == file_size and (name == 'All' or slot == 7):
                 entry['status'] = 'whole_disc_alias'
                 continue
-            start_byte, size_bytes = start * 512, length * 512
+            start_byte, size_bytes = start * block_size, length * block_size
             if not size_bytes or start_byte + size_bytes > file_size:
                 entry['status'] = 'invalid'
                 warnings.append(f'RISC iX slot {slot} has an empty or out-of-image extent.')

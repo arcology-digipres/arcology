@@ -1,9 +1,9 @@
 # RISC iX partitioning (SCSIDM and ST506)
 
 Arcology recognises the FileCore RISC iX descriptor, carves the ADFS volume
-and usable Unix slices, and preserves table metadata. Unix filesystem
-extraction is not implemented; a partition's name does not identify its
-filesystem. Swap is retained as raw data.
+and usable Unix slices, and preserves table metadata. Supported UFS1/FFS
+filesystems use the [UFS extraction pipeline](../../UFS_EXTRACTION.md);
+a partition's name does not identify its filesystem. Swap is retained as raw data.
 
 ## Sources and authority
 
@@ -74,10 +74,12 @@ Each entry contains:
 | `12` | 16 | Name, normally NUL-terminated |
 
 **Do not add the Unix-region offset to an entry's start address.**
-SCSIDM uses device-block units; Linux's compatible reader uses 512-byte
-blocks. Arcology decodes this table only for 512-byte-sector devices.
-Other sector sizes retain the undivided Unix region until their addressing
-convention can be verified against real media or an original formatter.
+SCSIDM uses device-block units; Linux's compatible reader assumes 512-byte
+blocks. Arcology uses the FileCore sector size for table extents on validated
+512- and 1,024-byte-sector layouts. The TNMOC CP30200 sample confirms 1,024-byte
+units: Root starts one device block after the table, its UFS extent agrees with
+the table length, and `All` spans the image. Other sector sizes retain the
+undivided Unix region until their addressing convention can be verified.
 
 Slots conventionally identify Root (0), Boot (1), Swap (6) and All (7).
 SCSIDM's revision history says Boot was removed for SCSI devices in June
@@ -157,6 +159,31 @@ The detector retains the three in-bounds regions and warns about the invalid
 `All` extent. `Swap` is inactive. This is an additional SCSI layout check,
 not validation of ST506 support or Unix filesystem extraction.
 
+### TNMOC Conner images
+
+The images in [TNMOC 2026-10-30](https://arco-staging.philpem.me.uk/items/a62048bc-tnmoc-2026-10-30)
+were inspected in October 2026. Structural regression fixtures contain no media payload.
+
+- **CP30200 Easyfix AP99XQ3:** 213,047,296 bytes; 1,024-byte sectors,
+  50 sectors per track and four heads. The table starts at cylinder 41,
+  byte 8,396,800. Root is at byte 8,397,824, length 187,869,184; slot 1
+  is at byte 196,268,032, length 16,777,216. Table addresses are absolute
+  1,024-byte device blocks. Root is little-endian UFS1/FFS; extraction
+  produced 7,243 entries excluding its root directory, with 6,716 regular files.
+- **CFP1060S A540:** valid SCSIDM table, with `/` and `/usr` extents at
+  bytes 210,108,928 and 419,824,640. Both expected superblocks contain
+  `0x23` fill. More than 99.98% of each extent is that fill byte; the table
+  alone is insufficient evidence that an extractable filesystem survives.
+- **CFP1060S R260 BW96V42:** its boot descriptor no longer declares a
+  foreign region. A big-endian filesystem at byte zero identifies itself
+  as NetBSD 1.5. A surviving SCSIDM table at byte 134,414,336 describes an
+  older Root at byte 134,414,848, length 877,590,528. That little-endian
+  filesystem identifies itself as RISC iX 1.21; recursive traversal read and
+  hashed 6,014 regular-file paths. The image also retains valid ADFS structures.
+  These overlapping historical layouts require explicit recovery handling;
+  the normal descriptor-based detector does not search for stale tables or
+  establish which historical files have been overwritten.
+
 ## ST506 recovery-media leads
 
 The [Granada Microcare recovery instructions, dated 1 August 1990](https://chrisacorns.computinghistory.org.uk/docs/Acorn/Misc/GrenadaReadMe.txt)
@@ -176,7 +203,7 @@ or formatter download was verified during this investigation.
 
 Parser and worker tests use synthetic images with source-derived structures,
 including format IDs 1 and 2. The real-image check above validates SCSIDM
-partition detection, not Unix filesystem extraction. Real ST506 media have
-not yet been validated. Non-512-byte Unix table addressing and other ST506
-layouts remain unsupported. Track further filesystem work in
-[#386](https://github.com/philpem/arcology/issues/386).
+partition detection; the TNMOC CP30200 check also exercises UFS extraction.
+Real ST506 media have not yet been validated. Sector sizes other than 512
+and 1,024 bytes and other ST506 layouts remain unsupported. Track original
+ST506-media validation in [#782](https://github.com/philpem/arcology/issues/782).

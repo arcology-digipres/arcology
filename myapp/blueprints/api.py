@@ -16,6 +16,7 @@ from sqlalchemy.orm import contains_eager, joinedload, selectinload, undefer
 from sqlalchemy.orm.exc import StaleDataError
 from werkzeug.utils import secure_filename
 from arcology_shared.enums import COMPRESSED_RAW_SECTOR_TYPES
+from arcology_shared.hints import HintKey
 from arcology_shared.transcode_paths import (
     transcode_movie_name,
     transcode_output_subdir,
@@ -1070,15 +1071,24 @@ def request_analysis(uuid):
     )
 
     # Idempotency: return existing PENDING/RUNNING analysis instead of creating a
-    # duplicate.  COMPLETED/FAILED analyses may be intentionally re-run, so only
-    # active ones are considered.  This mirrors the logic in queue_analyses_for_artefact().
+    # duplicate. Normal COMPLETED/FAILED analyses may be intentionally re-run.
+    # Recovery extraction also reuses completed results: rerunning discovery must
+    # not replace an already catalogued view. Failed extraction remains retryable.
     # Include hints in the check so that multiple ARCHIVE_EXTRACT jobs for
     # different files within the same artefact are not collapsed into one.
+    reusable_statuses = [AnalysisStatus.PENDING, AnalysisStatus.RUNNING]
+    if analysis_type == AnalysisType.FILE_EXTRACTION and hints_json:
+        try:
+            recovery_hints = json.loads(hints_json)
+        except (ValueError, TypeError):
+            recovery_hints = None
+        if isinstance(recovery_hints, dict) and recovery_hints.get(HintKey.RECOVERY_VIEW):
+            reusable_statuses.append(AnalysisStatus.COMPLETED)
     existing = Analysis.query.filter_by(
         artefact_id=artefact.id,
         analysis_type=analysis_type,
         hints=hints_json,
-    ).filter(Analysis.status.in_([AnalysisStatus.PENDING, AnalysisStatus.RUNNING])).first()
+    ).filter(Analysis.status.in_(reusable_statuses)).first()
     if existing:
         return jsonify(analysis_to_dict(existing)), 200
 
@@ -1087,6 +1097,7 @@ def request_analysis(uuid):
         analysis_type=analysis_type,
         status=AnalysisStatus.PENDING,
         tool_name=data.get('tool_name'),
+        priority=-10 if analysis_type == AnalysisType.FILESYSTEM_RECOVERY else 0,
         hints=hints_json
     )
     db.session.add(analysis)

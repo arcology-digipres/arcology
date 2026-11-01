@@ -60,6 +60,7 @@ from .metadata import (
     process_riscos_module_parse,
 )
 from .partition import process_partition_detect
+from .recovery import process_filesystem_recovery
 
 __all__ = [
     'HANDLERS',
@@ -99,5 +100,6 @@ __all__ = [
     'process_armlock_remove',
     # Partition
     'process_partition_detect',
+    'process_filesystem_recovery',
 ]
 # vim: ts=4 sw=4 et
