@@ -70,6 +70,7 @@ class TestRiscixPartitions(unittest.TestCase):
                 result = detect_acorn_partitions(self.path)
                 self.assertEqual(result['scheme'], 'riscix')
                 self.assertEqual(result['format_id'], format_id)
+                self.assertEqual(result['description'], 'RISC iX ST506' if format_id == 1 else 'RISC iX SCSI')
                 self.assertEqual(result['timestamp'], 123456)
                 adfs, root, swap = result['partitions']
                 self.assertEqual((adfs['index'], adfs['start_byte'], adfs['size_bytes']), (8, 0, start))

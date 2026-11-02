@@ -31,7 +31,7 @@
             <div class="card-body py-2 border-bottom bg-light">
                 <small class="text-muted">
                     <strong>{{ acorn.get('scheme', '') | upper }}</strong>
-                    {% if acorn.get('description') %}&mdash; {{ acorn.get('description') }}{% endif %}
+                    {% if acorn.get('description') %}&mdash; {{ acorn.get('description') | replace('RISC iX SCSIDM SCSI', 'RISC iX SCSI') }}{% endif %}
                     {% if acorn.get('total_capacity_bytes') %}
                     (<span title="{{ acorn.get('total_capacity_bytes') }} bytes">{{ acorn.get('total_capacity_bytes') | format_filesize }}</span>)
                     {% endif %}
@@ -75,9 +75,9 @@
                                    individually and is authoritative once it has run. #}
                                 <a href="?partition_uuid={{ p.uuid }}#files" class="partition-filter-link">
                                 {% if p.label %}
-                                <strong>{{ p.label }}</strong>
+                                {{ p.label }}
                                 {% elif pmeta.get('disc_name') %}
-                                <strong>{{ pmeta.get('disc_name') }}</strong>
+                                {{ pmeta.get('disc_name') }}
                                 {% else %}Partition {{ p.partition_index }}{% endif %}
                                 </a>
                             </td>
