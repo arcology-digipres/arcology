@@ -72,6 +72,71 @@ def make_byte_name_image():
 
 
 class TestUfsAdapter(unittest.TestCase):
+    def test_extensionless_text_is_detected_queued_and_converted(self):
+        from arcology_shared.content_categories import ContentCategory, present_content_categories
+        from worker.arcworker.analyses import images
+        from worker.arcworker.tools.ufs import extract_ufs
+
+        payload = 'RISC iX — welcome\n'.encode()
+
+        def tool(cmd, *, write_dirs, stdout_file):
+            destination = Path(cmd[-1])
+            (destination / 'etc').mkdir(parents=True)
+            (destination / 'etc' / 'motd').write_bytes(payload)
+            stdout_file.write(json.dumps({
+                'schema_version': 1, 'path_hex': b'/etc/motd'.hex(),
+                'inode': {'mode': stat.S_IFREG, 'mtime': 0, 'size': len(payload)},
+                'sha256': hashlib.sha256(payload).hexdigest(),
+            }).encode() + b'\n')
+            return subprocess.CompletedProcess(cmd, 0, b'', b'')
+
+        with tempfile.TemporaryDirectory() as scratch, patch(
+                'worker.arcworker.tools.ufs.run_tool', side_effect=tool):
+            root = Path(scratch)
+            output = root / 'out'
+            result = extract_ufs(root / 'image', output)
+            self.assertTrue(result['success'], result)
+            record = result['files'][0]
+            self.assertEqual(record['unix_metadata']['text_encoding'], 'utf-8')
+            self.assertNotIn('risc_os_filetype', record)
+            self.assertIn(ContentCategory.CONVERTIBLE, present_content_categories(result['files']))
+
+            # Exercise the real batch selector and text converter, including
+            # the catalogue path used by the web viewer's ?file= filter.
+            record['filename'] = 'motd'
+            worker = MagicMock()
+            worker._resolve_single_extraction_file.side_effect = (
+                lambda base, path, work, **kw: Path(base) / path)
+            worker.api.get_partition_files.return_value = [record, {
+                'path': 'link.txt', 'filename': 'link.txt', 'entry_type': 'symlink'}]
+            worker._convert_file_to_outputs.side_effect = lambda *args, **kw: images._convert_file_to_outputs(
+                worker, *args, **kw)
+            worker.save_output_file.return_value = 'converted/motd.txt'
+            images.process_format_convert(worker, {
+                'id': 1, 'uuid': 'conversion', 'hints': json.dumps({
+                    'partition_uuid': 'partition', 'extraction_path': str(output)})}, {
+                'artefact_type': 'raw_sector'}, root)
+            worker.fail_analysis.assert_not_called()
+            details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
+            self.assertEqual(len(details['outputs']), 1)
+            self.assertEqual(details['outputs'][0]['source_file'], 'etc/motd')
+            self.assertEqual(details['outputs'][0]['text'], payload.decode())
+            self.assertEqual(details['failed_conversions'], [])
+
+    def test_text_probe_rejects_binary_and_oversized_files(self):
+        from worker.arcworker.tools.ufs import _TEXT_PROBE_LIMIT, _text_encoding
+
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / 'file'
+            for payload in (b'header\n\0binary', b'ELF\x01\x02', b'\xff\xfe', b''):
+                with self.subTest(payload=payload):
+                    path.write_bytes(payload)
+                    self.assertIsNone(_text_encoding(path))
+            with path.open('wb') as stream:
+                stream.truncate(_TEXT_PROBE_LIMIT + 1)
+            with patch.object(Path, 'open', side_effect=AssertionError('oversized file read')):
+                self.assertIsNone(_text_encoding(path))
+
     def test_storage_and_display_names_are_distinct_and_bounded(self):
         from arcology_shared.unix_paths import display_bytes, storage_component, unix_path_parts
         names = [b'bad\xff.txt', b'bad\\xff.txt', b'normal.txt', 'café.txt'.encode(),
@@ -376,6 +441,52 @@ class TestUnixCatalogue(unittest.TestCase):
         finally:
             db.session.delete(entry)
             db.session.delete(analysis)
+            db.session.commit()
+
+    def test_extensionless_text_listing_and_viewer(self):
+        from flask import url_for
+        from arcology_shared.storage import LocalStorage
+        from myapp.database import Analysis, AnalysisStatus, AnalysisType, ExtractedFile
+        from myapp.extensions import db
+
+        entry = ExtractedFile(
+            partition_id=self.partition.id, path='etc/motd', filename='motd',
+            entry_type='regular', unix_metadata={'text_encoding': 'utf-8'})
+        output_name = f'item/{self.partition.artefact.uuid}_unix/motd.txt'
+        conversion = Analysis(
+            artefact_id=self.partition.artefact_id, analysis_type=AnalysisType.FORMAT_CONVERT,
+            status=AnalysisStatus.COMPLETED, success=True,
+            details=json.dumps({'outputs': [{
+                'type': 'text', 'filename': output_name, 'source_file': 'etc/motd',
+                'name': 'motd', 'tool': 'builtin'}]}))
+        db.session.add_all([entry, conversion])
+        db.session.commit()
+        try:
+            with tempfile.TemporaryDirectory() as scratch:
+                root = Path(scratch)
+                content = root / 'outputs' / output_name
+                content.parent.mkdir(parents=True)
+                content.write_text('Welcome to RISC iX <hello>\n', encoding='utf-8')
+                storage = LocalStorage(uploads_dir=root / 'uploads', outputs_dir=root / 'outputs')
+                with patch.object(self.app, 'storage', storage):
+                    response = self.client.get(self.view_url, follow_redirects=True)
+                    self.assertEqual(response.status_code, 200)
+                    html = response.get_data(as_text=True)
+                    self.assertIn('Plain text detected from file contents', html)
+                    self.assertIn('file=etc/motd', html)
+                    with self.app.test_request_context():
+                        viewer_url = url_for('myapp_blueprints_artefacts.viewer',
+                                             item_id=self.partition.artefact.item.url_id,
+                                             artefact_id=self.partition.artefact.url_slug)
+                    response = self.client.get(viewer_url, query_string={'file': 'etc/motd'},
+                                               follow_redirects=True)
+                    self.assertEqual(response.status_code, 200)
+                    html = response.get_data(as_text=True)
+                    self.assertIn('Welcome to RISC iX &lt;hello&gt;', html)
+                    self.assertNotIn('Conversion failed or has not been run yet.', html)
+        finally:
+            db.session.delete(conversion)
+            db.session.delete(entry)
             db.session.commit()
 
     def test_directory_navigation_displays_original_names_but_links_storage_paths(self):

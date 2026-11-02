@@ -298,12 +298,13 @@ RISCOS_VIEWABLE_FILETYPES: dict[str, ArtefactType] = {
 
 
 def viewable_artefact_type(filename: str,
-                           risc_os_filetype: str | None) -> ArtefactType | None:
+                           risc_os_filetype: str | None,
+                           *, text_encoding: str | None = None) -> ArtefactType | None:
     """Return the convertible ArtefactType for a file, or None if not viewable.
 
     Metadata-only: prefers the RISC OS filetype hex code, then falls back to the
-    filename extension — the same precedence the FORMAT_CONVERT extraction scan
-    uses to pick files out of a partition's file list.
+    filename extension and detected text encoding — the same precedence the
+    FORMAT_CONVERT extraction scan uses to pick files from a partition's list.
     """
     ft = (risc_os_filetype or '').lower()
     if ft:
@@ -311,7 +312,8 @@ def viewable_artefact_type(filename: str,
         if vt:
             return vt
     _, ext = os.path.splitext((filename or '').lower())
-    return VIEWABLE_EXTENSIONS.get(ext)
+    return VIEWABLE_EXTENSIONS.get(ext) or (
+        ArtefactType.ACORN_TEXT if text_encoding == 'utf-8' else None)
 
 # Container extensions whose bytes a modern browser *may* be able to play
 # directly (subject to a codec check below).  Anything outside these sets is
