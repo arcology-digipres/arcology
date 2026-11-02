@@ -235,17 +235,19 @@
                             <td class="text-nowrap">{% set _fdate = file.modified_time or file.created_time %}{% if _fdate %}<span class="text-muted small" title="{{ 'modified' if file.modified_time else 'created' }}: {{ _fdate.isoformat() }}">{{ _fdate.strftime('%Y-%m-%d %H:%M') }}</span>{% else %}-{% endif %}</td>
                             <td>
                                 {% if file.entry_type and not file.has_file_content %}
-                                    <small>{{ file.entry_type_label }}</small>
+                                    <small class="text-muted">{{ file.entry_type_label }}</small>
                                 {% elif file.risc_os_filetype %}
                                     <a href="?{{ dict(pagination_args, filetype=file.risc_os_filetype, page=1) | urlencode }}"
                                        class="text-muted text-decoration-none"
                                        title="{{ file.risc_os_filetype | format_filetype }} — click to filter">
                                         <small>{{ (file.risc_os_filetype | filetype_name) or ('&' ~ file.risc_os_filetype | upper) }}</small>
                                     </a>
+                                {% elif file.unix_metadata and file.unix_metadata.get('text_encoding') == 'utf-8' and not file.extension %}
+                                    <small class="text-muted" title="Plain text detected from file contents">Text</small>
                                 {% elif file.extension %}
                                     <a href="?{{ dict(pagination_args, filetype=file.extension, page=1) | urlencode }}"
                                        class="text-muted text-decoration-none"
-                                       title="{{ file.extension | extension_label }} (.{{ file.extension }}) — click to filter">
+                                       title="Inferred from extension .{{ file.extension }} — click to filter">
                                         <small>{{ file.extension | extension_label }}</small>
                                     </a>
                                 {% else %}-{% endif %}

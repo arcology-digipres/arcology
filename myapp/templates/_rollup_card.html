@@ -37,7 +37,7 @@
    The Raw Analysis link sits OUTSIDE the data-bs-toggle element so
    Bootstrap's capture-phase delegated handler never sees clicks on it.
 #}
-{% macro card(collapse_id, title, icon, analysis_uuid=none, border_class="border-secondary", header_classes="bg-secondary bg-opacity-25", initially_open=false) %}
+{% macro card(collapse_id, title, icon, analysis_uuid=none, border_class="border-secondary", header_classes="bg-secondary bg-opacity-25", initially_open=false, details_url=none, details_label="Details") %}
 <div class="card mb-4 {{ border_class }}">
     <div class="card-header d-flex align-items-center {{ header_classes }}" style="padding: 0;">
         <a class="flex-grow-1 d-flex align-items-center text-decoration-none text-reset px-3 py-2 rollup-header"
@@ -48,10 +48,10 @@
                 {{ caller(false) }}
             </span>
         </a>
-        {% if analysis_uuid %}
-        <a href="{{ url_for('myapp_blueprints_analysis.view', uuid=analysis_uuid) }}"
-           class="btn btn-sm btn-outline-secondary me-2">
-            <i class="bi bi-search"></i> Raw Analysis
+        {% if details_url or analysis_uuid %}
+        <a href="{{ details_url or url_for('myapp_blueprints_analysis.view', uuid=analysis_uuid) }}"
+            class="btn btn-sm btn-outline-secondary me-2">
+            <i class="bi bi-search"></i> {{ details_label if details_url else 'Raw Analysis' }}
         </a>
         {% endif %}
         <a class="text-reset px-3 py-2 rollup-chevron-toggle"

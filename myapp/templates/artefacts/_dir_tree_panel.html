@@ -5,7 +5,6 @@
   Variables:
     tree             — list of {"partition": Partition, "children": [node, ...]}
     all_partitions   — full unfiltered partition list (for context)
-    single_partition — True when the tree was filtered to a single partition
     is_truncated     — True when file count exceeded _TREE_PATH_LIMIT
 #}
 <style>
@@ -85,7 +84,6 @@
       Partition header — clicking it filters the file listing to this partition.
       The data-partition attribute tells the JS click handler to set partition_uuid.
     #}
-    {% if not single_partition or tree|length > 1 %}
     <a href="?partition_uuid={{ p.uuid }}&amp;path="
        data-partition="{{ p.uuid }}"
        class="dir-tree-link dir-tree-partition-root fw-semibold"
@@ -94,7 +92,6 @@
         Partition {{ p.partition_index }}{% if p.label %}: {{ p.label }}{% endif %}
         <small class="text-muted">({{ p.filesystem.value }})</small>
     </a>
-    {% endif %}
     {%- if entry.children %}
     <ul class="dir-tree-children list-unstyled mb-0 mt-0">
         {% for node in entry.children recursive %}

@@ -296,7 +296,8 @@ class TestRecoveryAPI(unittest.TestCase):
         self.assertIn('Unresolved', html)
         self.assertIn('Validation or extraction reached a work limit', html)
         self.assertIn('Overlapping claims', html)
-        self.assertIn('id="historicalRecovery" class="collapse"', html)
+        self.assertIn('class="collapse" id="historicalRecovery"', html)
+        self.assertIn('aria-label="Toggle Historical filesystem recovery"', html)
         job = db.session.scalar(db.select(Analysis))
         details_url = f'/analysis/{job.uuid}/discovery'
         self.assertIn(details_url, html)
@@ -348,6 +349,38 @@ class TestRecoveryAPI(unittest.TestCase):
         self.assertNotIn('boot-only', html)
         self.assertIn(f'?partition_uuid={second.uuid}#files', html)
         self.assertNotIn("document.querySelector('form[method=", html)
+
+        # A selected partition must retain its own root link, distinct from
+        # "All files", both on a multi-partition parent and a single-partition child.
+        for art, query in ((self.art, f'?partition_uuid={second.uuid}'), (recovered, '')):
+            with self.subTest(artefact=art.uuid):
+                response = self.client.get(f'/artefacts/{art.uuid}/dirtree.html{query}')
+                self.assertEqual(response.status_code, 200)
+                tree_html = response.get_data(as_text=True)
+                self.assertIn(f'href="?partition_uuid={second.uuid}&amp;path="', tree_html)
+                self.assertIn(f'data-partition="{second.uuid}"', tree_html)
+                self.assertIn('dir-tree-partition-root', tree_html)
+                self.assertIn('href="?" data-path=""', tree_html)
+
+    def test_partition_banner_shortens_existing_scsi_description(self):
+        from myapp.database import Analysis, AnalysisStatus, AnalysisType, FilesystemType, Partition
+        from myapp.extensions import db
+
+        db.session.add(Partition(artefact_id=self.art.id, partition_index=0,
+                                 filesystem=FilesystemType.UFS, label='Root'))
+        db.session.add(Analysis(
+            artefact_id=self.art.id, analysis_type=AnalysisType.PARTITION_DETECT,
+            status=AnalysisStatus.COMPLETED, details=json.dumps({
+                'acorn_partitions': {'detected': True, 'scheme': 'riscix',
+                                     'description': 'RISC iX SCSIDM SCSI'},
+            })))
+        db.session.commit()
+        response = self.client.get(f'/items/{self.art.item.uuid}/artefacts/{self.art.uuid}',
+                                   follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('RISC iX SCSI', html)
+        self.assertNotIn('RISC iX SCSIDM SCSI', html)
 
     def test_discovery_shows_live_failures_and_checks_detail_access(self):
         from myapp.database import Analysis, AnalysisStatus, AnalysisType, Artefact, ArtefactType

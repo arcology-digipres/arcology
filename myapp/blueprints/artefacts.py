@@ -596,7 +596,6 @@ def dirtree_html(uuid):
         'artefacts/_dir_tree_panel.html',
         tree=tree_data,
         all_partitions=all_partitions,
-        single_partition=len(visible_partitions) == 1,
         is_truncated=is_truncated,
     )
 

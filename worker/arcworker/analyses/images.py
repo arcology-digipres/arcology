@@ -125,6 +125,7 @@ def _convert_file_to_outputs(
     output_subdir: str | None,
     analysis_uuid: str,
     file_index: int = 0,
+    *, text_encoding: str | None = None,
 ) -> tuple[list[dict] | None, str | None, list[str]]:
     """
     Convert a single viewable file and return ``(outputs, error, warnings)``.
@@ -140,7 +141,7 @@ def _convert_file_to_outputs(
     try:
         return _convert_file_to_outputs_inner(
             self, input_path, artefact_type, work_dir, output_subdir,
-            analysis_uuid, file_index,
+            analysis_uuid, file_index, text_encoding=text_encoding,
         )
     except TimeoutError as exc:
         log.warning("Conversion timed out for %s (%s): %s", input_path, artefact_type.value, exc)
@@ -155,6 +156,7 @@ def _convert_file_to_outputs_inner(
     output_subdir: str | None,
     analysis_uuid: str,
     file_index: int = 0,
+    *, text_encoding: str | None = None,
 ) -> tuple[list[dict] | None, str | None, list[str]]:
     outputs = []
     warnings: list[str] = []
@@ -215,9 +217,10 @@ def _convert_file_to_outputs_inner(
         true_name, _ = parse_acorn_filename(input_path.name)
         try:
             raw = read_file_capped(input_path)
-            # Decode as Latin-1 (covers all Acorn/DOS byte values);
-            # normalise RISC OS line endings (0x0A) to LF.
-            text = raw.decode('latin-1').replace('\r\n', '\n').replace('\r', '\n')
+            # Honour detected UTF-8; otherwise Latin-1 covers Acorn/DOS bytes.
+            # Normalise line endings to LF.
+            encoding = 'utf-8' if text_encoding == 'utf-8' else 'latin-1'
+            text = raw.decode(encoding).replace('\r\n', '\n').replace('\r', '\n')
             outputs.append(_text_output(
                 self, text, name=true_name, work_dir=work_dir,
                 output_subdir=output_subdir, analysis_uuid=analysis_uuid,
@@ -365,12 +368,15 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
     # classify_content's CONVERTIBLE category.  Returns None for non-viewable files.
     def _viewable_type_from_db(file_data: dict) -> 'ArtefactType | None':
         return viewable_artefact_type(
-            file_data.get('filename', ''), file_data.get('risc_os_filetype'))
+            file_data.get('filename', ''), file_data.get('risc_os_filetype'),
+            text_encoding=(file_data.get('unix_metadata') or {}).get('text_encoding'))
 
     # Discover viewable files via the shared batch scaffold.  The select
     # predicate annotates each selected DB record with its viewable type, which
     # the conversion loop reads back off file_data rather than re-deriving.
     def _select(file_data: dict) -> bool:
+        if file_data.get('entry_type') not in (None, 'regular'):
+            return False
         vt = _viewable_type_from_db(file_data)
         if vt is not None:
             file_data['_viewable_type'] = vt
@@ -406,6 +412,7 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
 
         file_outputs, file_error, file_warnings = self._convert_file_to_outputs(
             file_path, viewable_type, work_dir, output_subdir, analysis_uuid, file_index,
+            text_encoding=(file_data.get('unix_metadata') or {}).get('text_encoding'),
         )
         file_index += 1
         if file_outputs is None:

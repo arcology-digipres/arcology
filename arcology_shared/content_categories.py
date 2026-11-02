@@ -45,7 +45,8 @@ class ContentCategory(enum.Enum):
 
 
 def classify_content(filename: str,
-                     risc_os_filetype: str | None) -> set[ContentCategory]:
+                     risc_os_filetype: str | None,
+                     *, text_encoding: str | None = None) -> set[ContentCategory]:
     """Return the set of follow-on content categories a file belongs to.
 
     A file can match more than one category (the categories are not mutually
@@ -62,7 +63,7 @@ def classify_content(filename: str,
         categories.add(ContentCategory.ARCHIVE)
 
     # CONVERTIBLE — Sprite/DrawFile/Text/image the converter can render.
-    if viewable_artefact_type(name, ft) is not None:
+    if viewable_artefact_type(name, ft, text_encoding=text_encoding) is not None:
         categories.add(ContentCategory.CONVERTIBLE)
 
     # RISCOS_MODULE — relocatable module (filetype &FFA).
@@ -95,7 +96,8 @@ def present_content_categories(files) -> set[ContentCategory]:
         if f.get('is_directory') or f.get('entry_type', 'regular') not in (None, 'regular'):
             continue
         present |= classify_content(
-            f.get('filename') or f.get('path') or '', f.get('risc_os_filetype'))
+            f.get('filename') or f.get('path') or '', f.get('risc_os_filetype'),
+            text_encoding=(f.get('unix_metadata') or {}).get('text_encoding'))
         if len(present) == len(ContentCategory):
             break
     return present

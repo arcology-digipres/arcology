@@ -873,7 +873,7 @@ def _detect_riscix_partitions(input_path: Path) -> dict:
 
     result = {
         'detected': True, 'scheme': 'riscix', 'partitions': partitions,
-        'description': 'RISC iX ' + ('ST506' if format_id == 1 else 'SCSIDM SCSI'),
+        'description': 'RISC iX ' + ('ST506' if format_id == 1 else 'SCSI'),
         'format_id': format_id, 'descriptor_flags': boot[0x1FC] >> 4,
         'start_cylinder': cylinder, 'unix_start_byte': unix_start,
         'filecore_disc_size': record['disc_size'],
