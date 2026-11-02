@@ -37,12 +37,12 @@
    The Raw Analysis link sits OUTSIDE the data-bs-toggle element so
    Bootstrap's capture-phase delegated handler never sees clicks on it.
 #}
-{% macro card(collapse_id, title, icon, analysis_uuid=none, border_class="border-secondary", header_classes="bg-secondary bg-opacity-25", details_url=none, details_label="Details") %}
+{% macro card(collapse_id, title, icon, analysis_uuid=none, border_class="border-secondary", header_classes="bg-secondary bg-opacity-25", initially_open=false, details_url=none, details_label="Details") %}
 <div class="card mb-4 {{ border_class }}">
     <div class="card-header d-flex align-items-center {{ header_classes }}" style="padding: 0;">
         <a class="flex-grow-1 d-flex align-items-center text-decoration-none text-reset px-3 py-2 rollup-header"
            style="cursor: pointer;" data-bs-toggle="collapse" href="#{{ collapse_id }}"
-           role="button" aria-expanded="false" aria-controls="{{ collapse_id }}">
+           role="button" aria-expanded="{{ 'true' if initially_open else 'false' }}" aria-controls="{{ collapse_id }}">
             <span>
                 <i class="bi bi-{{ icon }}"></i> {{ title }}
                 {{ caller(false) }}
@@ -56,12 +56,12 @@
         {% endif %}
         <a class="text-reset px-3 py-2 rollup-chevron-toggle"
            data-bs-toggle="collapse" href="#{{ collapse_id }}"
-           role="button" aria-expanded="false" aria-controls="{{ collapse_id }}"
+           role="button" aria-expanded="{{ 'true' if initially_open else 'false' }}" aria-controls="{{ collapse_id }}"
            aria-label="Toggle {{ title }}">
             <i class="bi bi-chevron-right rollup-chevron"></i>
         </a>
     </div>
-    <div class="collapse" id="{{ collapse_id }}">
+    <div class="collapse{% if initially_open %} show{% endif %}" id="{{ collapse_id }}">
         {{ caller(true) }}
     </div>
 </div>

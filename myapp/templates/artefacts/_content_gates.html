@@ -9,7 +9,7 @@
       it renders blurred behind a "click to reveal" consent overlay.
 
   The blur/reveal is driven by revealExplicit()/reapplyAllBlurs() and the
-  .explicit-* CSS in viewer.html, keyed off the per-item stable_id.
+  .explicit-* CSS in _content_gate_assets.html, keyed off the per-item stable_id.
 #}
 
 {#
@@ -32,6 +32,17 @@
     </div>
     <div id="explicit-content-{{ stable_id }}" class="explicit-content-blur">{{ caller() }}</div>
 </div>
+{% endmacro %}
+
+{% macro image_gate(output, stable_id) %}
+{% if output.restricted %}
+    {{ restricted_notice('This image', 'its preview is') }}
+{% elif output.explicit %}
+    {% set media = caller %}
+    {% call explicit_gate(stable_id, compact=true) %}{{ media() }}{% endcall %}
+{% else %}
+    {{ caller() }}
+{% endif %}
 {% endmacro %}
 
 {#

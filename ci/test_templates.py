@@ -86,6 +86,24 @@ class TestTemplateSyntax(unittest.TestCase):
             'Jinja2 template syntax error(s):\n  ' + '\n  '.join(failures),
         )
 
+    def test_rollup_initial_state_matches_both_controls(self):
+        template = self.env.from_string("""
+            {% import '_rollup_card.html' as rollup %}
+            {% call(body) rollup.card('panel', 'Details', 'info-circle', initially_open=opened) %}
+                {% if body %}<p>Panel content</p>{% endif %}
+            {% endcall %}
+        """)
+        for opened in (False, True):
+            with self.subTest(opened=opened):
+                html = template.render(opened=opened)
+                state = 'true' if opened else 'false'
+                self.assertEqual(html.count(f'aria-expanded="{state}"'), 2)
+                self.assertEqual(html.count('aria-controls="panel"'), 2)
+                self.assertIn('aria-label="Toggle Details"', html)
+                collapse_class = 'collapse show' if opened else 'collapse'
+                self.assertIn(f'class="{collapse_class}" id="panel"', html)
+                self.assertEqual(html.count('<p>Panel content</p>'), 1)
+
 
 if __name__ == '__main__':
     unittest.main()
