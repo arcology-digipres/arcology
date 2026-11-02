@@ -163,8 +163,7 @@ class TestUfsAdapter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch, patch(
                 'worker.arcworker.tools.ufs.run_tool', side_effect=tool), patch(
                 'worker.arcworker.tools.ufs.storage_component', return_value='collision'):
-            output = Path(scratch) / 'out'
-            output.mkdir()
+            output = Path(scratch) / 'new-parent' / 'out'
             result = extract_ufs(Path(scratch) / 'image', output)
             self.assertFalse(result['success'])
             self.assertIn('collision', result['error'])
@@ -291,7 +290,6 @@ class TestUfsAdapter(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             image, output = Path(scratch) / 'image', Path(scratch) / 'out'
             image.write_bytes(make_image())
-            output.mkdir()
             result = extract_ufs(image, output)
             self.assertTrue(result['success'], result)
             records = {row['path']: row for row in result['files']}

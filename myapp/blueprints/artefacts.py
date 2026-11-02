@@ -92,7 +92,9 @@ from ..services.hash_rescan import (
     queue_product_recognition_for_partitions,
     rescan_hashes_for_artefact,
 )
+from ..services.recovery_reports import recovery_sources
 from ..services.restrictions import (
+    analysis_details_blocked_for,
     artefact_contained_file_restrictions,
     collect_all_file_restrictions,
     collect_ancestor_file_restrictions,
@@ -2295,10 +2297,16 @@ def _view_analysis_detail_cards(all_artefact_ids):
         Analysis.details.isnot(None),
     ).order_by(Analysis.id.desc()).all()
     recovery_report = None
+    recovered_sources = {}
     for a in _detail_analyses:
-        if recovery_report is None and a.analysis_type == AnalysisType.FILESYSTEM_RECOVERY:
+        if (recovery_report is None and a.analysis_type == AnalysisType.FILESYSTEM_RECOVERY
+                and not analysis_details_blocked_for(current_user, a)):
             try:
-                recovery_report = json.loads(a.details)
+                parsed_report = json.loads(a.details)
+                if isinstance(parsed_report, dict):
+                    parsed_report['_analysis_uuid'] = a.uuid
+                    recovered_sources = recovery_sources(parsed_report, current_user)
+                    recovery_report = parsed_report
             except (json.JSONDecodeError, TypeError):
                 pass
         if a.status == AnalysisStatus.COMPLETED and a.details:
@@ -2336,6 +2344,7 @@ def _view_analysis_detail_cards(all_artefact_ids):
     return dict(
         mastering_analysis=mastering_analysis,
         recovery_report=recovery_report,
+        recovered_sources=recovered_sources,
         protection_analysis=protection_analysis,
         partition_detect_details=partition_detect_details,
         armlock_analysis=armlock_analysis,

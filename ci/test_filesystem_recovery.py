@@ -161,6 +161,64 @@ class TestFilesystemRecovery(unittest.TestCase):
                 {'uuid': 'art', 'artefact_type': 'raw_sector'}, Path(self.temporary.name))
         self.assertEqual(extractor.call_args.kwargs['reader_format'], 'bsd44')
 
+    def test_recovered_ufs_view_is_not_hidden_by_a_coexisting_adfs_record(self):
+        from worker.arcworker.analyses import extraction
+        from worker.arcworker.tools.filesystems import Candidate, EvidenceLevel, resolve
+        candidates = [Candidate(('adfs',), EvidenceLevel.VALIDATED, 'filecore', ('Valid map',)),
+                      Candidate(('ufs',), EvidenceLevel.SIGNATURE, 'ufs1_superblock', ('Magic',))]
+        worker = MagicMock()
+        worker._resolve_partition_image.return_value = self.path
+        worker.api.register_file_listing.return_value = ({'uuid': 'partition'}, {})
+        hints = {'filesystem': 'ufs', 'recovery_view': '0:65536:bsd44', 'ufs_reader_format': 'bsd44'}
+        with patch.object(extraction, 'identify_filesystem', return_value=resolve(candidates)), \
+                patch('worker.arcworker.utils.paths.get_output_path',
+                      return_value=Path(self.temporary.name) / 'out'), \
+                patch.object(extraction, 'extract_ufs', return_value={
+                    'success': True, 'tool': 'ufsreader', 'files': []}) as ufs, \
+                patch.object(extraction, 'extract_acorn') as acorn:
+            extraction.process_file_extraction(worker, {'id': 1, 'hints': json.dumps(hints)},
+                {'uuid': 'art', 'artefact_type': 'raw_sector'}, Path(self.temporary.name))
+        ufs.assert_called_once()
+        acorn.assert_not_called()
+        self.assertEqual(worker.api.register_file_listing.call_args.args[2], 'ufs')
+        details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
+        self.assertEqual(details['identification']['filesystem'], 'ufs')
+        self.assertEqual(details['source_identification']['filesystem'], 'adfs')
+
+        worker.reset_mock()
+        with patch.object(extraction, 'identify_filesystem', return_value=resolve(candidates[:1])), \
+                patch('worker.arcworker.utils.paths.get_output_path',
+                      return_value=Path(self.temporary.name) / 'out'), \
+                patch.object(extraction, 'extract_acorn') as acorn:
+            extraction.process_file_extraction(worker, {'id': 2, 'hints': json.dumps(hints)},
+                {'uuid': 'art', 'artefact_type': 'raw_sector'}, Path(self.temporary.name))
+        acorn.assert_not_called()
+        worker.api.register_file_listing.assert_not_called()
+        worker.fail_analysis.assert_called_once()
+
+    @unittest.skipUnless(shutil.which('ufsreader'), 'ufsreader is not installed')
+    def test_real_extraction_handler_creates_the_reset_output_directory(self):
+        from ci.test_ufs_extraction import make_image
+        from worker.arcworker.analyses import extraction
+        from worker.arcworker.tools import acorn
+        self.path.write_bytes(make_image())
+        worker = MagicMock()
+        worker._resolve_partition_image.return_value = self.path
+        worker.api.register_file_listing.return_value = ({'uuid': 'partition'}, {})
+        output = Path(self.temporary.name) / 'out'
+        output.mkdir()
+        (output / 'stale').write_text('previous run')
+        with patch.object(acorn, 'probe_acorn_volumes', return_value={'success': False}), \
+                patch('worker.arcworker.utils.paths.get_output_path', return_value=output):
+            extraction.process_file_extraction(worker, {'id': 1},
+                {'uuid': 'art', 'artefact_type': 'raw_sector'}, Path(self.temporary.name))
+        worker.fail_analysis.assert_not_called()
+        worker.complete_analysis.assert_called_once()
+        records = worker.api.register_file_listing.call_args.args[1]
+        self.assertTrue(any(row['path'] == 'file' for row in records))
+        self.assertEqual((output / 'file').read_bytes(), b'hello')
+        self.assertFalse((output / 'stale').exists())
+
 
 class TestRecoveryAPI(unittest.TestCase):
     def setUp(self):
@@ -205,10 +263,16 @@ class TestRecoveryAPI(unittest.TestCase):
         identifier = response.get_json()['uuid']
         job = db.session.scalar(db.select(Analysis).filter_by(uuid=identifier))
         job.status = AnalysisStatus.COMPLETED
+        job.details = json.dumps({'identification': {'filesystem': 'ufs', 'backend': 'ufsreader'}})
         db.session.commit()
         response = self.client.post(url, json=payload, headers=self.headers)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.get_json()['uuid'], identifier)
+        job.details = json.dumps({'identification': {'filesystem': 'adfs', 'backend': 'acornfsextract'}})
+        db.session.commit()
+        response = self.client.post(url, json=payload, headers=self.headers)
+        self.assertEqual(response.status_code, 201)
+        self.assertNotEqual(response.get_json()['uuid'], identifier)
         # Normal extraction requests retain intentional re-run semantics.
         job.hints = None
         db.session.commit()
@@ -232,6 +296,109 @@ class TestRecoveryAPI(unittest.TestCase):
         self.assertIn('Unresolved', html)
         self.assertIn('Validation or extraction reached a work limit', html)
         self.assertIn('Overlapping claims', html)
+        self.assertIn('id="historicalRecovery" class="collapse"', html)
+        job = db.session.scalar(db.select(Analysis))
+        details_url = f'/analysis/{job.uuid}/discovery'
+        self.assertIn(details_url, html)
+        response = self.client.get(details_url)
+        self.assertEqual(response.status_code, 200)
+        details = response.get_data(as_text=True)
+        self.assertIn('Scan coverage', details)
+        self.assertIn('Filesystem views', details)
+        self.assertNotIn('&quot;validation_limited&quot;', details)
+
+    def test_partition_navigation_and_filtering_use_the_selected_partition(self):
+        from myapp.database import (
+            Analysis,
+            AnalysisStatus,
+            AnalysisType,
+            Artefact,
+            ArtefactType,
+            ExtractedFile,
+            FilesystemType,
+            Partition,
+        )
+        from myapp.extensions import db
+        recovery = Analysis(artefact_id=self.art.id, analysis_type=AnalysisType.FILESYSTEM_RECOVERY,
+                            status=AnalysisStatus.COMPLETED)
+        db.session.add(recovery)
+        db.session.flush()
+        recovered = Artefact(item_id=self.art.item_id, label='Recovered filesystem',
+                             artefact_type=ArtefactType.RAW_SECTOR, original_filename='unix.img',
+                             storage_path='uploads/unix.img', derived_from_analysis_id=recovery.id,
+                             parent_artefact_id=self.art.id)
+        db.session.add(recovered)
+        db.session.flush()
+        first = Partition(artefact_id=self.art.id, partition_index=0, filesystem=FilesystemType.ADFS,
+                          label='ADFS boot')
+        second = Partition(artefact_id=recovered.id, partition_index=1001, filesystem=FilesystemType.UFS,
+                           label='Recovered Unix')
+        db.session.add_all([first, second])
+        db.session.flush()
+        db.session.add_all([
+            ExtractedFile(partition_id=first.id, path='boot-only', filename='boot-only'),
+            ExtractedFile(partition_id=second.id, path='unix-only', filename='unix-only'),
+        ])
+        db.session.commit()
+        url = f'/items/{self.art.item.uuid}/artefacts/{self.art.uuid}'
+        response = self.client.get(url + f'?partition_uuid={second.uuid}', follow_redirects=True)
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('unix-only', html)
+        self.assertNotIn('boot-only', html)
+        self.assertIn(f'?partition_uuid={second.uuid}#files', html)
+        self.assertNotIn("document.querySelector('form[method=", html)
+
+    def test_discovery_shows_live_failures_and_checks_detail_access(self):
+        from myapp.database import Analysis, AnalysisStatus, AnalysisType, Artefact, ArtefactType
+        from myapp.extensions import db
+        job = Analysis(artefact_id=self.art.id, analysis_type=AnalysisType.FILESYSTEM_RECOVERY,
+                       status=AnalysisStatus.COMPLETED)
+        db.session.add(job)
+        db.session.flush()
+        child = Artefact(item_id=self.art.item_id, label='Recovered Unix',
+                         artefact_type=ArtefactType.RAW_SECTOR, original_filename='unix.img',
+                         storage_path='uploads/unix.img', derived_from_analysis_id=job.id)
+        db.session.add(child)
+        db.session.flush()
+        db.session.add(Analysis(artefact_id=child.id, analysis_type=AnalysisType.FILE_EXTRACTION,
+                                status=AnalysisStatus.FAILED, error_message='Missing extraction directory'))
+        entries = parse_table(table(), 131072, 512)
+        job.details = json.dumps({'complete': True, 'scanned_bytes': 65536, 'tables': [{
+            'hash': 'a' * 64, 'timestamp': 1, 'copies': [512, 49152],
+            'interpretations': [{'block_size': 512, 'entries': entries}]}], 'views': [{
+            'start_byte': 32768, 'size_bytes': 16384, 'status': 'extraction_queued',
+            'artefact_uuid': child.uuid, 'provenance': [{
+                'table_hash': 'a' * 64, 'block_size': 512, 'entry': entries[0],
+                'copies': [512, 49152]}], 'overlaps': [], 'normal_overlaps': [],
+            'validation': {'reader_format': 'riscix', 'entries': 42, 'observed_size': 16384}}]})
+        db.session.commit()
+        url = f'/analysis/{job.uuid}/discovery'
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        html = response.get_data(as_text=True)
+        self.assertIn('Missing extraction directory', html)
+        self.assertIn('riscix', html)
+        self.assertIn('Open recovered filesystem and files', html)
+        self.assertIn('512-byte device blocks', html)
+        self.assertIn('Root', html)
+        self.assertIn('Active', html)
+        self.assertIn('49152', html)
+        self.assertIn('1970-01-01 00:00:01 UTC', html)
+        with patch('myapp.services.recovery_reports.analysis_details_blocked_for', return_value=True):
+            protected = self.client.get(url).get_data(as_text=True)
+            self.assertNotIn('Missing extraction directory', protected)
+            self.assertIn('Restricted', protected)
+        child.is_private = True
+        db.session.commit()
+        hidden = self.client.get(url).get_data(as_text=True)
+        self.assertNotIn('Open recovered filesystem and files', hidden)
+        self.assertNotIn('Missing extraction directory', hidden)
+        with patch('myapp.blueprints.analysis.analysis_details_blocked_for', return_value=True):
+            self.assertEqual(self.client.get(url).status_code, 403)
+        job.analysis_type = AnalysisType.FILE_EXTRACTION
+        db.session.commit()
+        self.assertEqual(self.client.get(url).status_code, 404)
 
 
 # vim: ts=4 sw=4 et

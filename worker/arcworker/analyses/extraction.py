@@ -45,7 +45,7 @@ from ..tools import (
 )
 from ..tools.acorn import acorn_volume_format
 from ..tools.extraction import convert_fcfs_to_raw
-from ..tools.filesystems import identify_filesystem
+from ..tools.filesystems import Candidate, EvidenceLevel, identify_filesystem, resolve
 from ..tools.iso9660 import parse_iso9660_pvd
 from ..tools.ufs import extract_ufs
 from ._common import analysis_handler, find_extraction_path, resolve_extraction_file
@@ -756,12 +756,25 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
 
     identification = identify_filesystem(input_path, hints=route_hints)
     fs_type = identification.filesystem
+    # Recovery has selected a specific independently readable view, rather than
+    # claiming that other filesystems cannot coexist in these bytes. Require
+    # fresh UFS byte evidence and let the checked reader validate that view;
+    # otherwise a surviving ADFS boot record can hide a recovered BSD root.
+    recovery_ufs = bool(hints.get(HintKey.RECOVERY_VIEW) and filesystem == 'ufs')
+    observed_identification = identification.details()
+    if recovery_ufs:
+        ufs_candidates = [c for c in identification.candidates
+                          if c.filesystems == ('ufs',) and c.level >= EvidenceLevel.SIGNATURE]
+        identification = resolve(ufs_candidates)
+        fs_type = identification.filesystem
 
     # Use the same evidence resolver as partition detection. Never fall back
     # from a recognised Acorn filesystem to an embedded ZIP recognised by 7z.
     is_acorn = False
     log.info(f"file_extraction: FS is '{fs_type}' on a {artefact_type} artefact")
-    if identification.status == 'ambiguous':
+    if recovery_ufs and identification.backend != 'ufsreader':
+        result = {'success': False, 'error': 'Recovered UFS view no longer has matching filesystem bytes'}
+    elif identification.status == 'ambiguous':
         result = {'success': False, 'error': 'Ambiguous filesystem evidence; extraction withheld'}
     elif identification.backend == 'acornfsextract':
         result = extract_acorn(input_path, extract_dir)
@@ -774,12 +787,20 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         else:
             result = extract_ufs(input_path, extract_dir)
         all_results['ufsreader'] = result
+        if recovery_ufs and result['success']:
+            identification = resolve([Candidate(
+                ('ufs',), EvidenceLevel.VALIDATED, 'ufsreader_recovered_view',
+                ('Checked traversal and content extraction of the selected historical view',),
+            )])
     else:
         result = extract_dos_7z(input_path, extract_dir)
         all_results['7z'] = result
 
     def _build_details(extra: dict | None = None) -> str:
         d: dict = {'identification': identification.details()}
+        if recovery_ufs:
+            d['source_identification'] = observed_identification
+            d['recovery_view'] = hints[HintKey.RECOVERY_VIEW]
         if extra:
             d.update(extra)
         for tool_key, tool_result in all_results.items():

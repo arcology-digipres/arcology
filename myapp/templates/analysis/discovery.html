@@ -1,0 +1,61 @@
+{% extends "_base.html" %}
+{% block page_title %}Filesystem discovery — {{ analysis.artefact.label }}{% endblock %}
+{% block content %}
+<a href="{{ artefact_url(analysis.artefact) }}" class="btn btn-sm btn-outline-secondary mb-3">Back to {{ analysis.artefact.label }}</a>
+<h1>Filesystem discovery</h1>
+<p class="text-muted">{{ analysis.artefact.label }} · Analysis #{{ analysis.id }}</p>
+<p>Readable historical filesystems are separate views of the same disc. Overlapping regions may have been changed by later use; successful extraction does not prove that every file retains its original contents.</p>
+<section class="card mb-4"><div class="card-header"><h2 class="h5 mb-0">Scan coverage</h2></div><div class="card-body">
+<dl class="row mb-0">
+  <dt class="col-sm-3">Discovery</dt><dd class="col-sm-9">{{ 'Complete' if report.get('complete') else 'Limited or incomplete' }}</dd>
+  <dt class="col-sm-3">Bytes scanned</dt><dd class="col-sm-9">{{ report.get('scanned_bytes', 0) | format_filesize }} ({{ report.get('scanned_bytes', 0) }} bytes)</dd>
+  <dt class="col-sm-3">Distinct table versions</dt><dd class="col-sm-9">{{ report.get('tables', []) | length }}</dd>
+  <dt class="col-sm-3">Candidate views</dt><dd class="col-sm-9">{{ report.get('views', []) | length }}</dd>
+</dl>
+{% if report.get('limit_reached') or report.get('validation_limited') %}<div class="alert alert-warning mb-0">A discovery, validation or extraction work limit was reached. Unresolved candidates remain listed below.</div>{% endif %}
+</div></section>
+<h2 class="h4">Filesystem views</h2>
+{% for view in report.get('views', []) %}
+{% set validation = view.get('validation') or {} %}
+<section class="card mb-3" id="view-{{ loop.index }}"><div class="card-header"><h3 class="h6 mb-0">View {{ loop.index }} — offset {{ view.start_byte }} bytes (0x{{ '%X' | format(view.start_byte) }})</h3></div><div class="card-body">
+<dl class="row">
+  <dt class="col-sm-3">{{ 'Filesystem-derived extent' if view.get('extent_source') == 'filesystem_superblock' else 'Declared extent' }}</dt><dd class="col-sm-9">{{ view.size_bytes | format_filesize }} ({{ view.size_bytes }} bytes)</dd>
+  {% if view.get('observed_size') %}<dt class="col-sm-3">Filesystem size</dt><dd class="col-sm-9">{{ view.observed_size | format_filesize }} ({{ view.observed_size }} bytes)</dd>{% endif %}
+  <dt class="col-sm-3">Discovery status</dt><dd class="col-sm-9">{{ view.status | replace('_', ' ') | capitalize }}</dd>
+  <dt class="col-sm-3">Reader</dt><dd class="col-sm-9">{{ validation.get('reader_format', 'Not established') }}</dd>
+   {% if view.get('extraction') %}<dt class="col-sm-3">Extraction</dt><dd class="col-sm-9">{{ view.extraction.status | capitalize }}{% if view.extraction.files is not none %} — {{ view.extraction.files }} catalogue entries{% endif %}{% if view.extraction.error %}<div class="text-danger">{{ view.extraction.error }}</div>{% endif %}</dd>{% endif %}
+  {% if validation.get('entries') %}<dt class="col-sm-3">Validated entries</dt><dd class="col-sm-9">{{ validation.entries }} (including the root directory)</dd>{% endif %}
+  <dt class="col-sm-3">Overlap</dt><dd class="col-sm-9">{% if view.get('overlaps') or view.get('normal_overlaps') %}Overlaps other filesystem claims{% else %}No overlapping claims recorded{% endif %}</dd>
+</dl>
+{% set source = recovered_sources.get(view.get('artefact_uuid')) %}
+{% if source %}<a href="{{ artefact_url(source) }}" class="btn btn-sm btn-primary mb-2">Open recovered filesystem and files</a>{% endif %}
+{% if view.get('reason') %}<p class="text-warning-emphasis">{{ view.reason }}</p>{% endif %}
+{% if view.status == 'unreadable' and not validation %}<p class="text-muted">No readable UFS filesystem was identified at this offset.</p>{% endif %}
+{% for rejection in validation.get('rejected_interpretations', []) %}<p class="small mb-1"><strong>{{ rejection.reader_format }} reader rejected this view:</strong> {{ rejection.error }}</p>{% endfor %}
+{% for error in validation.get('errors', []) %}<p class="small text-warning-emphasis">{{ error }}</p>{% endfor %}
+{% if validation.get('interpretations') %}
+<h4 class="h6 mt-3">Readable reader interpretations</h4>
+<table class="table table-sm"><thead><tr><th>Reader</th><th>Entries</th><th>Catalogue fingerprint</th></tr></thead><tbody>
+{% for interpretation in validation.interpretations %}<tr><td>{{ interpretation.reader_format }}</td><td>{{ interpretation.entries }}</td><td><code class="text-break">{{ interpretation.fingerprint }}</code></td></tr>{% endfor %}
+</tbody></table>
+<p class="text-muted small">Different readable interpretations require a decision before extraction.</p>
+{% endif %}
+{% if view.get('provenance') %}<h4 class="h6 mt-3">Supporting table entries</h4><div class="table-responsive"><table class="table table-sm"><thead><tr><th>Table version</th><th>Block size</th><th>Slot / name</th><th>Copies found at byte offsets</th></tr></thead><tbody>
+{% for evidence in view.provenance %}<tr><td><code>{{ evidence.table_hash[:12] }}</code></td><td>{{ evidence.block_size }} bytes</td><td>{{ evidence.entry.slot }} / {{ evidence.entry.name or 'Unnamed' }}</td><td>{{ evidence.copies | join(', ') }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+</div></section>
+{% else %}<p>No candidate views were found.</p>{% endfor %}
+<h2 class="h4 mt-4">Partition-table versions</h2>
+<p>Versions are grouped by their complete table bytes, not by timestamp. A newer timestamp does not establish which layout is current.</p>
+{% for table in report.get('tables', []) %}
+<section class="card mb-3"><div class="card-header"><h3 class="h6 mb-0">Table {{ loop.index }} — <code>{{ table.hash[:12] }}</code></h3></div><div class="card-body">
+<p><strong>Copy offsets (bytes):</strong> {{ table.copies | join(', ') }}<br><strong>Recorded timestamp:</strong> {{ table.timestamp_utc }} ({{ table.timestamp }} Unix seconds)<br><strong>Full table SHA-256:</strong> <code class="text-break">{{ table.hash }}</code></p>
+{% for interpretation in table.interpretations %}
+<h4 class="h6">Interpreting entries in {{ interpretation.block_size }}-byte device blocks</h4>
+<div class="table-responsive"><table class="table table-sm"><thead><tr><th>Slot</th><th>Name</th><th>Start (bytes)</th><th>Length (bytes)</th><th>Flags</th><th>Interpretation</th></tr></thead><tbody>
+{% for entry in interpretation.entries %}<tr><td>{{ entry.slot }}</td><td>{{ entry.name or 'Unnamed' }}</td><td>{{ entry.start_byte }}</td><td>{{ entry.size_bytes }}</td><td>{{ '0x%X' | format(entry.flags) }}{% if entry.flags %}<br><small>{{ 'Active' if entry.flags % 2 else 'Inactive' }}{% if (entry.flags // 2) % 2 %}, read-only{% endif %}</small>{% endif %}</td><td>{{ entry.status | replace('_', ' ') }}{% if entry.get('reason') %}: {{ entry.reason }}{% endif %}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endfor %}
+</div></section>
+{% else %}<p>No surviving SCSIDM tables were found.</p>{% endfor %}
+{% endblock %}
