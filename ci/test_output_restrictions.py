@@ -306,6 +306,45 @@ class TestOutputRestrictionGate(unittest.TestCase):
         self.assertIn(self.replay_poster_path.encode(), r.data)
 
     # ---- Explicit (NSFW) Replay media ----
+    def test_image_previews_share_explicit_and_hard_gates(self):
+        from myapp.database import Analysis, AnalysisStatus, AnalysisType, Artefact
+
+        with self.app.app_context():
+            # Resolve by the owner UUID embedded in this fixture's output path.
+            art = self.db.session.scalar(self.db.select(Artefact).where(
+                Artefact.uuid == self.explicit_poster_path.split('/')[1].split('_')[0]))
+            job = Analysis(artefact_id=art.id, analysis_type=AnalysisType.FLUX_VISUALISATION,
+                           status=AnalysisStatus.COMPLETED, success=True,
+                           details=json.dumps({'outputs': [{
+                               'type': 'image', 'filename': self.explicit_poster_path,
+                               'description': 'Explicit preview', 'tool': 'test',
+                           }]}))
+            self.db.session.add(job)
+            self.db.session.commit()
+            job_id, job_uuid = job.id, job.uuid
+        try:
+            for user_id, blocked in ((self.viewer_id, True), (self.admin_id, False)):
+                self._login(user_id)
+                for url in (f'/analysis/{job_uuid}',
+                            f'/items/{self.item_url}/artefacts/{self.explicit_art_slug}'):
+                    with self.subTest(user=user_id, url=url):
+                        response = self.client.get(url, follow_redirects=True)
+                        self.assertEqual(response.status_code, 200)
+                        html = response.get_data(as_text=True)
+                        if blocked:
+                            self.assertNotIn('<img src="/artefacts/outputs/' + self.explicit_poster_path, html)
+                            self.assertNotIn('alt="Explicit preview"', html)
+                        else:
+                            self.assertIn('alt="Explicit preview"', html)
+                            self.assertIn('class="explicit-gate"', html)
+                            self.assertIn('class="explicit-content-blur"', html)
+                            self.assertIn('function revealExplicit', html)
+                            self.assertIn("e.persisted", html)
+        finally:
+            with self.app.app_context():
+                self.db.session.delete(self.db.session.get(Analysis, job_id))
+                self.db.session.commit()
+
     def test_explicit_replay_blurred_for_bypass_user(self):
         # Admin bypasses EXPLICIT: the poster is present but wrapped in the
         # blur/reveal consent gate (not shown outright).

@@ -200,6 +200,8 @@
 
 {% block styles %}
 {{ super() }}
+{% import 'artefacts/_content_gate_assets.html' as gate_assets %}
+{{ gate_assets.styles() }}
 <style>
 .viewer-img-card > a {
     display: block;
@@ -237,14 +239,6 @@
     font-size: 0.85rem;
     max-height: 60vh;
     overflow: auto;
-}
-/* Explicit-content gate */
-.explicit-gate { position: relative; }
-.explicit-content-blur { filter: blur(60px) brightness(0.2); transition: filter 0.3s; pointer-events: none; user-select: none; }
-.explicit-gate-overlay {
-    position: absolute; inset: 0;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    background: rgba(0,0,0,0.75); z-index: 10; border-radius: 0.25rem;
 }
 /* Image aspect-ratio box used both for normal thumbnails (.viewer-img-card > a)
    and for the <a> inside an explicit thumbnail gate. */
@@ -777,26 +771,7 @@
 {% endif %}
 
 {% if output_groups or replay_detail or media_detail %}
-<script>
-function revealExplicit(gid) {
-    var overlay = document.getElementById('explicit-overlay-' + gid);
-    var content = document.getElementById('explicit-content-' + gid);
-    if (overlay) overlay.style.display = 'none';
-    if (content) {
-        content.classList.remove('explicit-content-blur');
-        content.style.pointerEvents = '';
-    }
-}
-function reapplyAllBlurs() {
-    document.querySelectorAll('[id^="explicit-content-"]').forEach(function(el) {
-        el.classList.add('explicit-content-blur');
-        el.style.pointerEvents = 'none';
-    });
-    document.querySelectorAll('[id^="explicit-overlay-"]').forEach(function(el) {
-        el.style.display = '';
-    });
-}
-window.addEventListener('pageshow', function(e) { if (e.persisted) reapplyAllBlurs(); });
-</script>
+{% import 'artefacts/_content_gate_assets.html' as gate_assets %}
+{{ gate_assets.scripts() }}
 {% endif %}
 {% endblock %}

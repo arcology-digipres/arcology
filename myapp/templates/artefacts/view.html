@@ -1,4 +1,6 @@
 {% extends "_base.html" %}
+{% import 'artefacts/_content_gate_assets.html' as gate_assets %}
+{% from 'artefacts/_content_gates.html' import image_gate %}
 {% import "_rollup_card.html" as rollup %}
 {% from '_confirm_modal.html' import modal_trigger, danger_modal, delete_confirm_modal %}
 {% block page_title %}{{ artefact.label }}{% endblock %}
@@ -6,6 +8,7 @@
 {% block styles %}
 {{ super() }}
 {{ rollup.styles() }}
+{{ gate_assets.styles() }}
 <style>
 /* Recognised Items: chevron rotates when group is expanded */
 .rp-summary .rp-chevron { display: inline-block; transition: transform 0.15s ease; }
@@ -262,6 +265,7 @@ tr.rp-summary.rp-expanded .rp-chevron { transform: rotate(90deg); }
 
 {% block scripts %}
 {{ super() }}
+{{ gate_assets.scripts() }}
 {% if status_counts.pending or status_counts.running %}
 {% from '_polling.html' import analysis_status_poller %}
 {{ analysis_status_poller(

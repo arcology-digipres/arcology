@@ -267,6 +267,8 @@ def artefact_analyses(uuid):
 @login_required
 def view(uuid):
     """View analysis details."""
+    from ..services.output_previews import image_output_previews
+
     analysis = _get_analysis_or_404(uuid)
     # Sanitize any JSON-escaped Python surrogates (\udcNN) in stored details.
     # These arise from Acorn filenames with raw Latin-1 bytes (e.g. 0xA0 hard
@@ -283,7 +285,10 @@ def view(uuid):
     ) if analysis.details else analysis.details
     if analysis_details_blocked_for(current_user, analysis):
         details = None
+    parsed = json.loads(details) if details else {}
+    image_previews = image_output_previews(current_user, parsed.get('outputs', []))
     return render_template('analysis/view.html', analysis=analysis, details=details,
+                           image_previews=image_previews,
                            reprioritise_choices=REPRIORITISE_CHOICES)
 
 
