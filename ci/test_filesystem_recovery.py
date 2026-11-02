@@ -296,7 +296,8 @@ class TestRecoveryAPI(unittest.TestCase):
         self.assertIn('Unresolved', html)
         self.assertIn('Validation or extraction reached a work limit', html)
         self.assertIn('Overlapping claims', html)
-        self.assertIn('id="historicalRecovery" class="collapse"', html)
+        self.assertIn('class="collapse" id="historicalRecovery"', html)
+        self.assertIn('aria-label="Toggle Historical filesystem recovery"', html)
         job = db.session.scalar(db.select(Analysis))
         details_url = f'/analysis/{job.uuid}/discovery'
         self.assertIn(details_url, html)

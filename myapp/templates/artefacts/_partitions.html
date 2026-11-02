@@ -250,18 +250,20 @@
         {% endif %}
 {% if recovery_report %}
 {% set recovered_sources = recovered_sources | default({}) %}
-<div class="card mb-3">
-  <div class="card-header">
-    <button class="btn btn-link text-decoration-none p-0" type="button" data-bs-toggle="collapse" data-bs-target="#historicalRecovery" aria-expanded="false" aria-controls="historicalRecovery">
-      <i class="bi bi-chevron-right rollup-chevron me-1"></i>Historical filesystem recovery
-    </button>
-  </div>
-  <div id="historicalRecovery" class="collapse"><div class="card-body">
+{% call(body_slot) rollup.card(
+    collapse_id = "historicalRecovery",
+    title = "Historical filesystem recovery",
+    icon = "disc",
+    details_url = url_for('myapp_blueprints_analysis.discovery', uuid=recovery_report._analysis_uuid),
+    details_label = "Discovery details",
+) %}
+  {% if body_slot %}
+  <div class="card-body">
     <p>Independently readable filesystems are extracted as separate views. Overlapping regions may contain data changed by later disc use; readable files are not proof of original content integrity.</p>
     {% if not recovery_report.complete %}<div class="alert alert-warning">Discovery was limited; additional tables may remain undiscovered.</div>{% endif %}
     {% if recovery_report.validation_limited %}<div class="alert alert-warning">Validation or extraction reached a work limit. Unresolved views were retained in the report.</div>{% endif %}
-    <div class="table-responsive"><table class="table table-sm">
-      <thead><tr><th>Source offset</th><th>View size</th><th>Reader</th><th>Status</th><th>Evidence</th></tr></thead>
+    <div class="table-responsive"><table class="table table-sm mb-0">
+      <thead class="table-light"><tr><th>Source offset</th><th>View size</th><th>Reader</th><th>Status</th><th>Evidence</th></tr></thead>
       <tbody>{% for view in recovery_report.views %}<tr>
         <td>{{ view.start_byte }}</td><td>{{ view.size_bytes | format_filesize }}</td>
         <td>{{ view.validation.get('reader_format', 'Unresolved') if view.validation else 'Unknown' }}</td>
@@ -270,7 +272,7 @@
         <td>{{ view.provenance | length }} supporting table interpretation(s)</td>
       </tr>{% endfor %}</tbody>
     </table></div>
-    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('myapp_blueprints_analysis.discovery', uuid=recovery_report._analysis_uuid) }}">Discovery details</a>
-  </div></div>
-</div>
+  </div>
+  {% endif %}
+{% endcall %}
 {% endif %}
