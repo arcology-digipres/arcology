@@ -15,12 +15,14 @@
                 {% for output in fv_outputs %}
                 <div class="col-md-6 mb-3">
                     <div class="card">
+                        {% call image_gate(output, 'flux-' ~ flux_visualisation_analysis['_analysis_uuid'] ~ '-' ~ loop.index) %}
                         <a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=output.filename) }}" target="_blank">
                             <img src="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=output.filename) }}"
                                  class="card-img-top"
                                  alt="{{ output.description }}"
                                  style="cursor: pointer;">
                         </a>
+                        {% endcall %}
                         <div class="card-body py-2">
                             <small class="text-muted">{{ output.description }} ({{ output.tool }})</small>
                         </div>

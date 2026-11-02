@@ -2330,8 +2330,12 @@ def _view_analysis_detail_cards(all_artefact_ids):
                     current_app.logger.warning(f"Failed to parse ARMlock analysis details for {a.uuid}: {e}")
             elif flux_visualisation_analysis is None and a.analysis_type == AnalysisType.FLUX_VISUALISATION:
                 try:
+                    from ..services.output_previews import image_output_previews
+
                     flux_visualisation_analysis = json.loads(a.details)
                     flux_visualisation_analysis['_analysis_uuid'] = a.uuid
+                    flux_visualisation_analysis['outputs'] = image_output_previews(
+                        current_user, flux_visualisation_analysis.get('outputs', []))
                 except (json.JSONDecodeError, TypeError) as e:
                     current_app.logger.warning(f"Failed to parse flux visualisation analysis details for {a.uuid}: {e}")
         if (mastering_analysis is not None
