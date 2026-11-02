@@ -30,10 +30,10 @@
   dark (default Bootstrap) for light headers (bg-warning, etc.).
   Place in {% block modals %}.
 #}
-{% macro danger_modal(modal_id, title, action, csrf_token_val, confirm_label='Delete Permanently', confirm_class='btn-danger', confirm_icon='bi-trash', header_class='bg-danger text-white', border_class='border-danger', close_btn_class=none) %}
+{% macro danger_modal(modal_id, title, action, csrf_token_val, confirm_label='Delete Permanently', confirm_class='btn-danger', confirm_icon='bi-trash', header_class='bg-danger text-white', border_class='border-danger', close_btn_class=none, confirm_disabled=false, centred=false) %}
 {% set _close = close_btn_class if close_btn_class is not none else ('btn-close-white' if 'text-white' in header_class else '') %}
 <div class="modal fade" id="{{ modal_id }}" tabindex="-1" aria-labelledby="{{ modal_id }}Label" aria-hidden="true">
-    <div class="modal-dialog">
+    <div class="modal-dialog{% if centred %} modal-dialog-centered{% endif %}">
         <div class="modal-content {{ border_class }}">
             <div class="modal-header {{ header_class }}">
                 <h5 class="modal-title" id="{{ modal_id }}Label"><i class="bi {{ confirm_icon }}"></i> {{ title }}</h5>
@@ -46,7 +46,7 @@
                 <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
                 <form action="{{ action }}" method="post" class="d-inline">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token_val }}">
-                    <button type="submit" class="btn {{ confirm_class }}"><i class="bi {{ confirm_icon }}"></i> {{ confirm_label }}</button>
+                    <button type="submit" class="btn {{ confirm_class }}"{% if confirm_disabled %} disabled{% endif %}><i class="bi {{ confirm_icon }}"></i> {{ confirm_label }}</button>
                 </form>
             </div>
         </div>

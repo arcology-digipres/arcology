@@ -133,6 +133,38 @@ class TestAdminApiKeys(unittest.TestCase):
         self.assertEqual(edit.status_code, 200, edit.data)
         self.assertIn(f'/admin/users/{self.target_id}/keys'.encode(), edit.data)
 
+    def test_delete_confirmation_preserves_ownership_guard(self):
+        from myapp.database import Item, User
+
+        client = self._client_for(self.admin_id)
+        with self.app.app_context():
+            item = Item(name='Owned deletion fixture', owner_id=self.target_id)
+            self.db.session.add(item)
+            self.db.session.commit()
+            item_id = item.id
+        try:
+            page = client.get('/admin/')
+            self.assertEqual(page.status_code, 200)
+            html = page.get_data(as_text=True)
+            modal = html.split(f'id="deleteModal{self.target_id}"', 1)[1]
+            modal = modal.split('</form>', 1)[0]
+            self.assertIn(f'aria-labelledby="deleteModal{self.target_id}Label"', modal)
+            self.assertIn('aria-label="Close"', modal)
+            self.assertIn('Ownership Reassignment', modal)
+            self.assertIn('class="btn btn-danger" disabled', modal)
+            self.assertNotIn(f'id="deleteModal{self.admin_id}"', html)
+            unowned_modal = html.split(f'id="deleteModal{self.no_api_id}"', 1)[1]
+            unowned_modal = unowned_modal.split('</form>', 1)[0]
+            self.assertNotIn(' disabled', unowned_modal)
+
+            client.post(f'/admin/users/{self.target_id}/delete')
+            with self.app.app_context():
+                self.assertIsNotNone(self.db.session.get(User, self.target_id))
+        finally:
+            with self.app.app_context():
+                self.db.session.delete(self.db.session.get(Item, item_id))
+                self.db.session.commit()
+
     def test_read_only_account_shows_permission_caution(self):
         """A read-only account's key form warns that keys will be capped."""
         client = self._client_for(self.admin_id)
