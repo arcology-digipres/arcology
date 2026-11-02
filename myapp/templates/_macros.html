@@ -9,6 +9,14 @@
 <span class="badge {{ status.value | status_badge_class }}">{{ status.value | capitalize }}</span>
 {%- endmacro %}
 
+{% macro similarity_score_badge(score) %}
+{% set pct = (score * 100) | round(0, 'floor') | int %}
+<span class="badge
+    {%- if score >= 0.9 %} bg-success
+    {%- elif score >= 0.7 %} bg-warning text-dark
+    {%- else %} bg-secondary{% endif %}">{{ pct }}%</span>
+{% endmacro %}
+
 {# Download icon for an extracted-file row, honouring restrictions.
 
    Renders one of:

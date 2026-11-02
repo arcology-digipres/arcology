@@ -1,13 +1,7 @@
 {% extends "_base.html" %}
 {% block page_title %}Similar artefacts{% endblock %}
 
-{% macro score_badge(score) %}
-{% set pct = (score * 100) | round(0, 'floor') | int %}
-<span class="badge
-    {%- if score >= 0.9 %} bg-success
-    {%- elif score >= 0.7 %} bg-warning text-dark
-    {%- else %} bg-secondary{% endif %}">{{ pct }}%</span>
-{% endmacro %}
+{% from "_macros.html" import similarity_score_badge as score_badge %}
 
 {% block content %}
 <nav aria-label="breadcrumb" class="mb-3">
