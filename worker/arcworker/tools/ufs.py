@@ -27,6 +27,7 @@ def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix')
     # keep manifests outside it so they cannot become extracted user files.
     owns_output = False
     try:
+        output_dir.mkdir(parents=True, exist_ok=True)
         if any(output_dir.iterdir()):
             raise ValueError('UFS extraction destination must be empty')
         owns_output = True

@@ -1084,12 +1084,22 @@ def request_analysis(uuid):
             recovery_hints = None
         if isinstance(recovery_hints, dict) and recovery_hints.get(HintKey.RECOVERY_VIEW):
             reusable_statuses.append(AnalysisStatus.COMPLETED)
-    existing = Analysis.query.filter_by(
+    existing_jobs = Analysis.query.filter_by(
         artefact_id=artefact.id,
         analysis_type=analysis_type,
         hints=hints_json,
-    ).filter(Analysis.status.in_(reusable_statuses)).first()
-    if existing:
+    ).filter(Analysis.status.in_(reusable_statuses)).order_by(Analysis.id.desc()).all()
+    for existing in existing_jobs:
+        if existing.status == AnalysisStatus.COMPLETED:
+            # Older workers could incorrectly catalogue an overlapping ADFS
+            # view as a successful recovery. Do not perpetuate that empty or
+            # unrelated listing when discovery is retried after an upgrade.
+            try:
+                identification = json.loads(existing.details or '{}').get('identification', {})
+                if identification.get('filesystem') != 'ufs' or identification.get('backend') != 'ufsreader':
+                    continue
+            except (ValueError, TypeError, AttributeError):
+                continue
         return jsonify(analysis_to_dict(existing)), 200
 
     analysis = Analysis(

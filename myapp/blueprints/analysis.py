@@ -4,8 +4,9 @@ Arcology - Analysis Blueprint
 View and manage analysis jobs.
 """
 
+import json
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import case, func, or_
@@ -16,12 +17,14 @@ from ..database import (
     ANALYSIS_PRIORITY_URGENT,
     Analysis,
     AnalysisStatus,
+    AnalysisType,
     Artefact,
     Item,
 )
 from ..extensions import db
 from ..permissions import require_permission
 from ..services.artefact_lifecycle import visible_derived_artefact_ids
+from ..services.recovery_reports import recovery_sources
 from ..services.restrictions import analysis_details_blocked_for
 from ..utils.pagination import VALID_PER_PAGE, resolve_per_page
 from ..utils.timeutils import naive_utc_now
@@ -282,6 +285,32 @@ def view(uuid):
         details = None
     return render_template('analysis/view.html', analysis=analysis, details=details,
                            reprioritise_choices=REPRIORITISE_CHOICES)
+
+
+@blueprint.route('/<string:uuid>/discovery')
+@login_required
+def discovery(uuid):
+    """Human-readable recovery evidence, with the usual content/visibility gates."""
+    analysis = _get_analysis_or_404(uuid)
+    if analysis.analysis_type != AnalysisType.FILESYSTEM_RECOVERY:
+        abort(404)
+    if analysis_details_blocked_for(current_user, analysis):
+        abort(403)
+    try:
+        report = json.loads(analysis.details or '{}')
+    except (ValueError, TypeError):
+        abort(404)
+    if not isinstance(report, dict):
+        abort(404)
+    for table in report.get('tables', []):
+        try:
+            table['timestamp_utc'] = datetime.fromtimestamp(
+                table['timestamp'], timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            table['timestamp_utc'] = 'Unknown'
+    sources = recovery_sources(report, current_user)
+    return render_template('analysis/discovery.html', analysis=analysis, report=report,
+                           recovered_sources=sources)
 
 
 @blueprint.route('/<string:uuid>/status.json')

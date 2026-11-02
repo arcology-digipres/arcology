@@ -61,7 +61,7 @@
                         {% set pmeta = partition_metadata.get(p.partition_index, {}) %}
                         <tr class="partition-row" style="cursor: pointer;"
                             tabindex="0" role="button"
-                            data-partition-uuid="{{ p.uuid }}"
+                             data-partition-uuid="{{ p.uuid }}"
                             {% if partition_metadata and (pmeta.get('password') or pmeta.get('protection') or pmeta.get('nexus_flags') or pmeta.get('password_hash') or pmeta.get('access_unlocked')) %}data-detail-target="#partDetail{{ p.partition_index }}"{% endif %}
                             title="Click to filter files by this partition">
                             <td><span class="badge bg-{{ partition_color }}">{{ p.partition_index }}</span></td>
@@ -73,11 +73,13 @@
                                    from heuristic boot-block parsing for every partition,
                                    whereas FILE_EXTRACTION reads each partition image
                                    individually and is authoritative once it has run. #}
+                                <a href="?partition_uuid={{ p.uuid }}#files" class="partition-filter-link">
                                 {% if p.label %}
                                 <strong>{{ p.label }}</strong>
                                 {% elif pmeta.get('disc_name') %}
                                 <strong>{{ pmeta.get('disc_name') }}</strong>
-                                {% else %}-{% endif %}
+                                {% else %}Partition {{ p.partition_index }}{% endif %}
+                                </a>
                             </td>
                             <td>
                                 {% if p.container_format %}
@@ -205,13 +207,11 @@
 
         <script>
         function filterByPartition(partitionUuid) {
-            // Get the form element
-            const form = document.querySelector('form[method="get"]');
-            // Set the partition_uuid select element
-            const partitionSelect = form.querySelector('select[name="partition_uuid"]');
-            partitionSelect.value = partitionUuid;
-            // Submit the form
-            form.submit();
+            const url = new URL(window.location.href);
+            url.search = '';
+            url.searchParams.set('partition_uuid', partitionUuid);
+            url.hash = 'files';
+            window.location.assign(url.toString());
         }
 
         // Drive row click / details toggle programmatically. Bootstrap's
@@ -220,7 +220,7 @@
         // too (see CLAUDE.md "Bootstrap 5 collapse + stopPropagation ...").
         document.querySelectorAll('.partition-row').forEach(function (row) {
             function shouldIgnore(target) {
-                return !!target.closest('.partition-actions, .part-detail-toggle');
+                return !!target.closest('a, .partition-actions, .part-detail-toggle');
             }
 
             row.addEventListener('click', function (event) {
@@ -249,9 +249,14 @@
         </script>
         {% endif %}
 {% if recovery_report %}
+{% set recovered_sources = recovered_sources | default({}) %}
 <div class="card mb-3">
-  <div class="card-header">Historical filesystem recovery</div>
-  <div class="card-body">
+  <div class="card-header">
+    <button class="btn btn-link text-decoration-none p-0" type="button" data-bs-toggle="collapse" data-bs-target="#historicalRecovery" aria-expanded="false" aria-controls="historicalRecovery">
+      <i class="bi bi-chevron-right rollup-chevron me-1"></i>Historical filesystem recovery
+    </button>
+  </div>
+  <div id="historicalRecovery" class="collapse"><div class="card-body">
     <p>Independently readable filesystems are extracted as separate views. Overlapping regions may contain data changed by later disc use; readable files are not proof of original content integrity.</p>
     {% if not recovery_report.complete %}<div class="alert alert-warning">Discovery was limited; additional tables may remain undiscovered.</div>{% endif %}
     {% if recovery_report.validation_limited %}<div class="alert alert-warning">Validation or extraction reached a work limit. Unresolved views were retained in the report.</div>{% endif %}
@@ -260,11 +265,12 @@
       <tbody>{% for view in recovery_report.views %}<tr>
         <td>{{ view.start_byte }}</td><td>{{ view.size_bytes | format_filesize }}</td>
         <td>{{ view.validation.get('reader_format', 'Unresolved') if view.validation else 'Unknown' }}</td>
-        <td>{{ view.status | replace('_', ' ') }}{% if view.overlaps or view.normal_overlaps %} <span class="badge bg-warning text-dark">Overlapping claims</span>{% endif %}</td>
+        <td>{% if view.get('extraction') %}Extraction {{ view.extraction.status }}{% if view.extraction.files is not none %} — {{ view.extraction.files }} catalogue entries{% endif %}{% if view.extraction.error %}<div class="text-danger small">{{ view.extraction.error }}</div>{% endif %}{% else %}{{ view.status | replace('_', ' ') }}{% endif %}{% if view.overlaps or view.normal_overlaps %} <span class="badge bg-warning text-dark">Overlapping claims</span>{% endif %}
+        {% set source = recovered_sources.get(view.get('artefact_uuid')) %}{% if source %}<a href="{{ artefact_url(source) }}" class="d-block">Open filesystem and files</a>{% endif %}</td>
         <td>{{ view.provenance | length }} supporting table interpretation(s)</td>
       </tr>{% endfor %}</tbody>
     </table></div>
-    <details><summary>Discovery details</summary><pre class="small">{{ recovery_report | tojson(indent=2) }}</pre></details>
-  </div>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('myapp_blueprints_analysis.discovery', uuid=recovery_report._analysis_uuid) }}">Discovery details</a>
+  </div></div>
 </div>
 {% endif %}
