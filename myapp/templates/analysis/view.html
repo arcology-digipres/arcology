@@ -1,11 +1,12 @@
 {% extends "_base.html" %}
+{% import '_rollup_card.html' as rollup %}
 {% import 'artefacts/_content_gate_assets.html' as gate_assets %}
 {% from 'artefacts/_content_gates.html' import image_gate %}
 {% from '_macros.html' import status_badge with context %}
 {% from 'analysis/_priority.html' import priority_form with context %}
 {% block page_title %}{{ analysis.analysis_type|format_analysis_type }} (#{{ analysis.id }}){% endblock %}
 
-{% block styles %}{{ super() }}{{ gate_assets.styles() }}{% endblock %}
+{% block styles %}{{ super() }}{{ rollup.styles() }}{{ gate_assets.styles() }}{% endblock %}
 
 {% block content %}
 <nav aria-label="breadcrumb" class="mb-3">
@@ -131,13 +132,10 @@
         {% set image_outputs = image_previews %}
         {% if image_outputs %}
         {% set image_count = image_outputs | length %}
-        <div class="card mb-4">
-            <div class="card-header">
-                <a class="text-decoration-none" data-bs-toggle="collapse" href="#outputImages">
-                    <i class="bi bi-image"></i> Output Images ({{ image_count }} image{{ 's' if image_count != 1 else '' }})
-                </a>
-            </div>
-            <div id="outputImages" class="collapse">
+        {% call(body_slot) rollup.card('outputImages', 'Output Images', 'image') %}
+            {% if not body_slot %}
+                <span class="badge bg-secondary ms-1">{{ image_count }}</span>
+            {% else %}
                 <div class="card-body">
                     <div class="row">
                         {% for output in image_outputs %}
@@ -160,8 +158,8 @@
                         {% endfor %}
                     </div>
                 </div>
-            </div>
-        </div>
+            {% endif %}
+        {% endcall %}
         {% endif %}
         
         {# Collect warnings from direct mode (details.warnings) and extraction scan mode #}
@@ -221,13 +219,11 @@
         {% endfor %}
 
         {% if process_outputs %}
-        <div class="card mb-4">
-            <div class="card-header">
-                <a class="text-decoration-none" data-bs-toggle="collapse" href="#processLogs">
-                    <i class="bi bi-terminal"></i> Process Logs ({{ process_outputs|length }} tool{{ 's' if process_outputs|length != 1 else '' }})
-                </a>
-            </div>
-            <div id="processLogs" class="collapse{% if analysis.status.value == 'failed' %} show{% endif %}">
+        {% call(body_slot) rollup.card('processLogs', 'Process Logs', 'terminal',
+            initially_open=analysis.status.value == 'failed') %}
+            {% if not body_slot %}
+                <span class="badge bg-secondary ms-1">{{ process_outputs|length }}</span>
+            {% else %}
                 <div class="card-body">
                     {% for item in process_outputs %}
                     <div class="mb-4">
@@ -273,23 +269,19 @@
                     {% if not loop.last %}<hr>{% endif %}
                     {% endfor %}
                 </div>
-            </div>
-        </div>
+            {% endif %}
+        {% endcall %}
         {% endif %}
 
         {# Display raw details for debugging #}
-        <div class="card">
-            <div class="card-header">
-                <a class="text-decoration-none" data-bs-toggle="collapse" href="#rawDetails">
-                    <i class="bi bi-code"></i> Raw Details
-                </a>
-            </div>
-            <div id="rawDetails" class="collapse{% if analysis.status.value == 'failed' %} show{% endif %}">
+        {% call(body_slot) rollup.card('rawDetails', 'Raw Details', 'code',
+            initially_open=analysis.status.value == 'failed') %}
+            {% if body_slot %}
                 <div class="card-body">
                     <pre class="mb-0" style="max-height: 400px; overflow: auto;"><code>{{ details | tojson(indent=2) }}</code></pre>
                 </div>
-            </div>
-        </div>
+            {% endif %}
+        {% endcall %}
         {% endif %}
     </div>
 </div>

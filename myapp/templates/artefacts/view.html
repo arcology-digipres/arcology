@@ -12,8 +12,7 @@
 <style>
 /* Recognised Items: chevron rotates when group is expanded */
 .rp-summary .rp-chevron { display: inline-block; transition: transform 0.15s ease; }
-/* Card header uses aria-expanded; per-product rows use .rp-expanded toggled by JS */
-.rp-summary[aria-expanded="true"] .rp-chevron,
+/* Per-product rows use .rp-expanded toggled by JS. */
 tr.rp-summary.rp-expanded .rp-chevron { transform: rotate(90deg); }
 /* Fixed column widths so expanding detail rows doesn't reflow the table */
 .rp-table { table-layout: fixed; }

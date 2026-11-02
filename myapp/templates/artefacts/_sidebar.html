@@ -90,13 +90,8 @@
         </div>
 
         {% if user_can_write and move_item_choices %}
-        <div class="card mb-4">
-            <div class="card-header">
-                <a class="text-decoration-none" data-bs-toggle="collapse" href="#moveSection" role="button" aria-expanded="false" aria-controls="moveSection">
-                    <i class="bi bi-arrow-right-square"></i> Move to Item
-                </a>
-            </div>
-            <div class="collapse" id="moveSection">
+        {% call(body_slot) rollup.card('moveSection', 'Move to Item', 'arrow-right-square') %}
+            {% if body_slot %}
                 <div class="card-body">
                     <form action="{{ url_for('myapp_blueprints_artefacts.move', item_id=artefact.item.url_id, artefact_id=artefact.url_slug) }}" method="post">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -112,20 +107,17 @@
                     </form>
                     <small class="text-muted mt-1 d-block">Derived artefacts will follow automatically.</small>
                 </div>
-            </div>
-        </div>
+            {% endif %}
+        {% endcall %}
         {% endif %}
 
         {% if user_can_write %}
-        <div class="card mb-4">
-            <div class="card-header">
-                <a class="text-decoration-none" data-bs-toggle="collapse" href="#restrictionsSection" role="button" aria-expanded="false" aria-controls="restrictionsSection">
-                    <i class="bi bi-shield-exclamation"></i> Download Restrictions
+        {% call(body_slot) rollup.card('restrictionsSection', 'Download Restrictions', 'shield-exclamation',
+            initially_open=artefact.restrictions or artefact_file_restrictions) %}
+            {% if not body_slot %}
                     {% set _total_restr = (artefact.restrictions | length) + (artefact_file_restrictions | length) %}
                     {% if _total_restr %}<span class="badge bg-danger ms-1">{{ _total_restr }}</span>{% endif %}
-                </a>
-            </div>
-            <div class="collapse {% if artefact.restrictions or artefact_file_restrictions %}show{% endif %}" id="restrictionsSection">
+            {% else %}
                 <div class="card-body">
                     {% if artefact.restrictions %}
                     <table class="table table-sm mb-3">
@@ -230,17 +222,14 @@
                         </div>
                     </form>
                 </div>
-            </div>
-        </div>
+            {% endif %}
+        {% endcall %}
         {% if current_user.is_admin and bypass_grantable_rtypes %}
-        <div class="card mb-4">
-            <div class="card-header">
-                <a class="text-decoration-none" data-bs-toggle="collapse" href="#bypassSection" role="button" aria-expanded="{{ 'true' if artefact_user_bypasses else 'false' }}" aria-controls="bypassSection">
-                    <i class="bi bi-person-check"></i> Per-User Download Access
+        {% call(body_slot) rollup.card('bypassSection', 'Per-User Download Access', 'person-check',
+            initially_open=artefact_user_bypasses) %}
+            {% if not body_slot %}
                     {% if artefact_user_bypasses %}<span class="badge bg-secondary ms-1">{{ artefact_user_bypasses|length }}</span>{% endif %}
-                </a>
-            </div>
-            <div class="collapse{% if artefact_user_bypasses %} show{% endif %}" id="bypassSection">
+            {% else %}
                 <div class="card-body">
                     {% if artefact_user_bypasses %}
                     <table class="table table-sm mb-3">
@@ -297,8 +286,8 @@
                         </div>
                     </form>
                 </div>
-            </div>
-        </div>
+            {% endif %}
+        {% endcall %}
         {% endif %}
         {% endif %}
 
