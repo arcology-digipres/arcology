@@ -1,12 +1,9 @@
         {% if recognised_products %}
-        <div class="card mb-4 border-info">
-            <div class="card-header d-flex justify-content-between align-items-center bg-info bg-opacity-10 rp-summary"
-                 style="cursor: pointer;" data-bs-toggle="collapse" data-bs-target="#recognisedCollapse"
-                 aria-expanded="false" aria-controls="recognisedCollapse">
-                <span><i class="bi bi-check2-square"></i> Recognised Items <span class="badge bg-info text-dark">{{ recognised_products|length }}</span></span>
-                <i class="bi bi-chevron-right rp-chevron"></i>
-            </div>
-            <div class="collapse" id="recognisedCollapse">
+        {% call(body_slot) rollup.card('recognisedCollapse', 'Recognised Items', 'check2-square',
+            border_class='border-info', header_classes='bg-info bg-opacity-10') %}
+            {% if not body_slot %}
+                <span class="badge bg-info text-dark">{{ recognised_products|length }}</span>
+            {% else %}
                 <div class="table-responsive">
                     <table class="table table-sm mb-0 rp-table">
                         <colgroup>
@@ -90,8 +87,8 @@
                         </tbody>
                     </table>
                 </div>
-            </div>
-        </div>
+            {% endif %}
+        {% endcall %}
         <script>
         document.querySelectorAll('tr.rp-summary[data-rp-group]').forEach(function(trigger) {
             trigger.addEventListener('click', function() {
