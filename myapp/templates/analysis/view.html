@@ -1,7 +1,11 @@
 {% extends "_base.html" %}
+{% import 'artefacts/_content_gate_assets.html' as gate_assets %}
+{% from 'artefacts/_content_gates.html' import image_gate %}
 {% from '_macros.html' import status_badge with context %}
 {% from 'analysis/_priority.html' import priority_form with context %}
 {% block page_title %}{{ analysis.analysis_type|format_analysis_type }} (#{{ analysis.id }}){% endblock %}
+
+{% block styles %}{{ super() }}{{ gate_assets.styles() }}{% endblock %}
 
 {% block content %}
 <nav aria-label="breadcrumb" class="mb-3">
@@ -124,7 +128,7 @@
         {% set details = details | fromjson %}
 
         {# Display output images (flux visualisations, etc.) #}
-        {% set image_outputs = details.outputs | selectattr('type', 'equalto', 'image') | list %}
+        {% set image_outputs = image_previews %}
         {% if image_outputs %}
         {% set image_count = image_outputs | length %}
         <div class="card mb-4">
@@ -139,6 +143,7 @@
                         {% for output in image_outputs %}
                         <div class="col-md-6 mb-3">
                             <div class="card">
+                                {% call image_gate(output, 'analysis-' ~ analysis.uuid ~ '-' ~ loop.index) %}
                                 <a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=output.filename) }}" target="_blank">
                                     <img src="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=output.filename) }}"
                                          class="card-img-top"
@@ -146,6 +151,7 @@
                                          loading="lazy"
                                          style="cursor: pointer;">
                                 </a>
+                                {% endcall %}
                                 <div class="card-body py-2">
                                     <small class="text-muted">{{ output.description }} ({{ output.tool }})</small>
                                 </div>
@@ -291,6 +297,7 @@
 
 {% block scripts %}
 {{ super() }}
+{{ gate_assets.scripts() }}
 {% if analysis.status.value == 'running' %}
 <script>
 (function () {
