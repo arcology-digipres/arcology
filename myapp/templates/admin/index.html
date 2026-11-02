@@ -1,4 +1,5 @@
 {% extends "_base.html" %}
+{% from "_confirm_modal.html" import modal_trigger, danger_modal %}
 {% block page_title %}Admin{% endblock %}
 
 {% block content %}
@@ -103,51 +104,7 @@
 						   class="btn btn-sm btn-outline-secondary">
 							<i class="bi bi-pencil"></i> Edit
 						</a>
-						<button type="button" class="btn btn-sm btn-outline-danger"
-								data-bs-toggle="modal"
-								data-bs-target="#deleteModal{{ user.id }}">
-							<i class="bi bi-trash"></i> Delete
-						</button>
-						<!-- Delete confirmation modal -->
-						<div class="modal fade" id="deleteModal{{ user.id }}" tabindex="-1">
-							<div class="modal-dialog modal-dialog-centered">
-								<div class="modal-content">
-									<div class="modal-header">
-										<h5 class="modal-title">Delete User</h5>
-										<button type="button" class="btn-close" data-bs-dismiss="modal"></button>
-									</div>
-									<div class="modal-body">
-										{% set _items = item_owner_counts.get(user.id, 0) %}
-										{% set _artefacts = artefact_owner_counts.get(user.id, 0) %}
-										{% if _items or _artefacts %}
-										<div class="alert alert-warning mb-3">
-											<i class="bi bi-exclamation-triangle-fill"></i>
-											<strong>{{ user.username }}</strong> owns
-											{% if _items %}<strong>{{ _items }}</strong> item(s){% endif %}
-											{% if _items and _artefacts %} and {% endif %}
-											{% if _artefacts %}<strong>{{ _artefacts }}</strong> artefact(s){% endif %}.
-											You must reassign or release their ownership before deleting.
-											Use
-											<a href="{{ url_for('myapp_blueprints_admin.reassign_ownership', from_user=user.id) }}">Ownership Reassignment</a>
-											to transfer their items and artefacts to another user, or release them as unowned.
-										</div>
-										{% endif %}
-										Are you sure you want to delete user <strong>{{ user.username }}</strong>?
-										This will also revoke all their API keys and cannot be undone.
-									</div>
-									<div class="modal-footer">
-										<button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
-										<form method="post" action="{{ url_for('myapp_blueprints_admin.delete_user', user_id=user.id) }}">
-											{{ perm_forms[user.id].hidden_tag() }}
-											<button type="submit" class="btn btn-danger"
-											        {% if item_owner_counts.get(user.id, 0) or artefact_owner_counts.get(user.id, 0) %}disabled{% endif %}>
-												Delete
-											</button>
-										</form>
-									</div>
-								</div>
-							</div>
-						</div>
+						{{ modal_trigger('deleteModal' ~ user.id, label='Delete', btn_size='btn-sm') }}
 						{% else %}
 						<span class="text-muted small fst-italic">Use profile page</span>
 						{% endif %}
@@ -241,6 +198,39 @@
 		{% endif %}
 	</div>
 </div>
+{% endblock %}
+
+{% block modals %}
+{{ super() }}
+{% for user in users if user.id != current_user.id %}
+{% set owned_items = item_owner_counts.get(user.id, 0) %}
+{% set owned_artefacts = artefact_owner_counts.get(user.id, 0) %}
+{% call danger_modal(
+    modal_id='deleteModal' ~ user.id,
+    title='Delete User',
+    action=url_for('myapp_blueprints_admin.delete_user', user_id=user.id),
+    csrf_token_val=csrf_token(),
+    confirm_label='Delete',
+    confirm_disabled=owned_items or owned_artefacts,
+    centred=true,
+) %}
+    {% if owned_items or owned_artefacts %}
+    <div class="alert alert-warning mb-3">
+        <i class="bi bi-exclamation-triangle-fill"></i>
+        <strong>{{ user.username }}</strong> owns
+        {% if owned_items %}<strong>{{ owned_items }}</strong> item(s){% endif %}
+        {% if owned_items and owned_artefacts %} and {% endif %}
+        {% if owned_artefacts %}<strong>{{ owned_artefacts }}</strong> artefact(s){% endif %}.
+        You must reassign or release their ownership before deleting.
+        Use
+        <a href="{{ url_for('myapp_blueprints_admin.reassign_ownership', from_user=user.id) }}">Ownership Reassignment</a>
+        to transfer their items and artefacts to another user, or release them as unowned.
+    </div>
+    {% endif %}
+    Are you sure you want to delete user <strong>{{ user.username }}</strong>?
+    This will also revoke all their API keys and cannot be undone.
+{% endcall %}
+{% endfor %}
 {% endblock %}
 
 {% block scripts %}
