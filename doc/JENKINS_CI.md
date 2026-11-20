@@ -10,6 +10,7 @@ On the Jenkins controller or agent:
   - [Pipeline](https://plugins.jenkins.io/workflow-aggregator/) (usually pre-installed)
   - [Docker Pipeline](https://plugins.jenkins.io/docker-workflow/) — runs PostgreSQL in a container for migration tests
   - [Git](https://plugins.jenkins.io/git/) (usually pre-installed)
+  - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/) for the worker build token
 - **Docker** available to the Jenkins user (the user must be in the `docker` group or have equivalent access)
 - **Python 3.10+** installed on the agent
 
@@ -42,6 +43,13 @@ To trigger builds immediately on push/PR events rather than polling:
 3. In the Jenkins job configuration, ensure **Scan Multibranch Pipeline Triggers** includes "GitHub" or that the GitHub plugin is configured under **Manage Jenkins > System > GitHub Servers**
 
 For private repositories, you'll also need to configure credentials in Jenkins (SSH key or personal access token) under **Manage Jenkins > Credentials**.
+
+The worker Docker build needs a separate **Secret text** credential with ID
+`arcology-worker-github-token`. Give it read access to the private worker tool
+repositories and any private GitHub submodules. The Jenkinsfile binds it only
+during the worker build and passes it as a BuildKit secret. Run that stage only
+for trusted branches and pull requests, since a Jenkinsfile can change how it
+uses the credential.
 
 ## What the Pipeline Does
 
