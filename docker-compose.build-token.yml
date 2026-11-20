@@ -1,0 +1,9 @@
+services:
+  worker:
+    build:
+      secrets:
+        - github_token
+
+secrets:
+  github_token:
+    environment: ARCOLOGY_BUILD_GITHUB_TOKEN

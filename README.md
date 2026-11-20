@@ -15,6 +15,9 @@ A digital artefact catalogue for retrocomputing collections, built on Flask.
 
 ## Quick Start with Docker
 
+The worker image builds tools from private GitHub repositories. Build it
+using one of the credential options below before starting the stack.
+
 The analysis worker requires a Linux host with **Landlock ABI 3 or newer**
 (upstream Linux **6.2+**). See the [minimum versions](#minimum-versions) below
 before starting workers; containers use the host kernel.
@@ -26,8 +29,9 @@ cd arcology
 # Create data directories
 mkdir -p data/uploads data/outputs data/db data/chunks
 
-# Build and start (first build takes a while - compiles analysis tools)
-docker compose up --build -d
+# Build with a GitHub key loaded in your local SSH agent
+docker compose build --ssh default
+docker compose up -d
 
 # Watch logs
 docker compose logs -f
@@ -39,7 +43,7 @@ docker compose logs -f
 
 ```bash
 # Build containers (required after code changes)
-docker compose build
+docker compose build --ssh default
 
 # Start services
 docker compose up -d
@@ -52,7 +56,8 @@ docker compose logs -f web      # Web app logs
 docker compose logs -f worker   # Worker logs
 
 # Restart after changes
-docker compose up --build --force-recreate -d
+docker compose build --ssh default
+docker compose up --force-recreate -d
 
 # Stop everything
 docker compose down
@@ -60,6 +65,23 @@ docker compose down
 # Stop and remove volumes (WARNING: deletes data)
 docker compose down -v
 ```
+
+### Build the worker with a GitHub token
+
+Export `ARCOLOGY_BUILD_GITHUB_TOKEN` in your shell from your credential store.
+Use a token with read access to the private tool repositories and any private
+GitHub submodules. The override grants the secret to the worker build only.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build-token.yml build
+docker compose up -d
+```
+
+For a standalone build, use
+`docker build --secret id=github_token,env=ARCOLOGY_BUILD_GITHUB_TOKEN -t arcology-worker -f worker/Dockerfile .`
+or replace the secret flag with `--ssh default`. The token takes precedence if
+both are supplied. Use `--no-cache` when checking whether credentials work on a
+cold build.
 
 See [doc/ADMIN_COMMANDS.md](doc/ADMIN_COMMANDS.md) for admin CLI commands
 (rebuild-search-index, rescan-hashes, reanalyse, etc.).

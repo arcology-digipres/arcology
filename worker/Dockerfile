@@ -32,7 +32,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 FROM ubuntu-base AS fetch-base
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
-    apt-get update && apt-get install -y --no-install-recommends ca-certificates git wget
+    apt-get update && apt-get install -y --no-install-recommends ca-certificates git openssh-client wget
 
 FROM fetch-base AS cbuild
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
@@ -126,10 +126,11 @@ ARG DEBIAN_FRONTEND=noninteractive
 # Set number of parallel compiler instances
 ARG MINUSJ=-j3
 
-RUN git clone "${WFMRS_REPO}" && \
-	cd wmf-rs && \
-	git checkout "${WMFRS_TAG}" && \
-	cargo build ${MINUSJ} -r -p wmf-cli && \
+RUN --mount=type=ssh --mount=type=secret,id=github_token \
+    --mount=type=bind,source=worker/build,target=/run/tool-build \
+    sh /run/tool-build/clone-tool.sh "${WFMRS_REPO}" "${WMFRS_TAG}" /src/wmf-rs
+WORKDIR /src/wmf-rs
+RUN cargo build ${MINUSJ} -r -p wmf-cli && \
 	cp target/release/wmf-cli /usr/local/bin
 
 
@@ -140,9 +141,11 @@ FROM rustbuild AS build-acornfsextract
 ARG MINUSJ=-j3
 ARG ACORNFSEXTRACT_REPO=https://github.com/philpem/acornfsextract.git
 ARG ACORNFSEXTRACT_VERSION=c7393c4ef7b5be1d2c49a1987d801e0bce67ffca
-RUN git clone "${ACORNFSEXTRACT_REPO}" /src/acornfsextract
+RUN --mount=type=ssh --mount=type=secret,id=github_token \
+    --mount=type=bind,source=worker/build,target=/run/tool-build \
+    sh /run/tool-build/clone-tool.sh "${ACORNFSEXTRACT_REPO}" "${ACORNFSEXTRACT_VERSION}" /src/acornfsextract
 WORKDIR /src/acornfsextract
-RUN git checkout "${ACORNFSEXTRACT_VERSION}" && cargo build --release --locked ${MINUSJ} && \
+RUN cargo build --release --locked ${MINUSJ} && \
     install -m755 target/release/acornfsextract /usr/local/bin/acornfsextract
 
 
@@ -153,9 +156,11 @@ FROM rustbuild AS build-ufsreader
 ARG MINUSJ=-j3
 ARG UFSREADER_REPO=https://github.com/philpem/ufsreader.git
 ARG UFSREADER_VERSION=41c7cf29c98fb2afb12167bd224debf3e887cff3
-RUN git clone "${UFSREADER_REPO}" /src/ufsreader
+RUN --mount=type=ssh --mount=type=secret,id=github_token \
+    --mount=type=bind,source=worker/build,target=/run/tool-build \
+    sh /run/tool-build/clone-tool.sh "${UFSREADER_REPO}" "${UFSREADER_VERSION}" /src/ufsreader
 WORKDIR /src/ufsreader
-RUN git checkout "${UFSREADER_VERSION}" && cargo build --release --locked ${MINUSJ} && \
+RUN cargo build --release --locked ${MINUSJ} && \
     install -m755 target/release/ufsreader /usr/local/bin/ufsreader
 
 
@@ -199,9 +204,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 # scotch is pure C11 + libm (vendored ARM emulator); no third-party runtime deps.
 # We only need the transcoder (Replay -> NUT muxed video+audio) and the inspector.
-RUN git clone "${SCOTCH_REPO}" /src/scotch && \
-    cd /src/scotch && git checkout "${SCOTCH_VERSION}" && \
-    cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && \
+RUN --mount=type=ssh --mount=type=secret,id=github_token \
+    --mount=type=bind,source=worker/build,target=/run/tool-build \
+    sh /run/tool-build/clone-tool.sh "${SCOTCH_REPO}" "${SCOTCH_VERSION}" /src/scotch
+WORKDIR /src/scotch
+RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && \
     cmake --build build ${MINUSJ} --target replay-transcode replay-inspect && \
     cp build/replay-transcode /usr/local/bin/ && \
     cp build/replay-inspect /usr/local/bin/
@@ -225,9 +232,11 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends default-jdk-headless
 
 # Clone and build riscosarc
-RUN git clone "${RISCOSARC_REPO}" /src/riscosarc && \
-    cd /src/riscosarc && git checkout "${RISCOSARC_VERSION}" && \
-    mkdir build && \
+RUN --mount=type=ssh --mount=type=secret,id=github_token \
+    --mount=type=bind,source=worker/build,target=/run/tool-build \
+    sh /run/tool-build/clone-tool.sh "${RISCOSARC_REPO}" "${RISCOSARC_VERSION}" /src/riscosarc
+WORKDIR /src/riscosarc
+RUN mkdir build && \
     javac -d ./build *.java riscos/archive/*.java riscos/archive/container/*.java && \
     ( cd build && jar --create --file ../riscosarc.jar --main-class riscosarc * ) && \
     cp riscosarc.jar /usr/local/bin/
@@ -264,6 +273,21 @@ RUN mkdir -p /opt/dexvert && \
 	wget https://raw.githubusercontent.com/Sembiance/dexvert/${DEXVERT_SHA}/bin/vibe2svg/emf/emf.py -O /opt/dexvert/emf2svg.py && \
 	chmod +x /opt/dexvert/*.py
 
+
+#################
+# Fetch drawfile_render and its fonts at the pinned revision.
+#################
+FROM fetch-base AS fetch-drawfile-render
+
+# philpem fork with signed-coordinate and spritefile fixes.
+ARG DRAWFILE_RENDER_SHA=5d23499441f710b7eb7c0bf867a5c05a42c76eff
+ARG DRAWFILE_RENDER_REPO=https://github.com/philpem/drawfile-render
+#ARG DRAWFILE_RENDER_SHA=7834d3bb626e68a51f49da145978d296599bc24d
+#ARG DRAWFILE_RENDER_REPO=https://github.com/dcf21/drawfile-render.git
+RUN --mount=type=ssh --mount=type=secret,id=github_token \
+    --mount=type=bind,source=worker/build,target=/run/tool-build \
+    sh /run/tool-build/clone-tool.sh "${DRAWFILE_RENDER_REPO}" "${DRAWFILE_RENDER_SHA}" /opt/drawfile_render --submodules
+RUN find /opt/drawfile_render -name .git -prune -exec rm -rf {} +
 
 #################
 # Assemble final image with tools + worker
@@ -322,24 +346,6 @@ RUN python3 -m pip install --break-system-packages sentry-sdk
 # detection).  Optional dependency — the code degrades gracefully if absent.
 RUN python3 -m pip install --break-system-packages py-tlsh
 
-# Install Acorn image conversion libraries.
-# drawfile_render (philpem fork with signed-coordinate fix) — not pip-installable; clone manually.
-# Pinned to a specific commit SHA — update when upgrading.
-# Current as of 2026-06-15.
-# The repo also bundles spritefile.py (by David Boddie) which is not on PyPI;
-# we expose it to the worker by setting PYTHONPATH.
-# riscos-free-fonts is a submodule; --recurse-submodules fetches it, then
-# submodule update pins it to the SHA recorded in the checked-out commit.
-# philpem fork — adds self.warnings and fixes next==0 infinite loop in spritefile.py.
-# Revert to dcf21 once the fix is merged upstream (PR pending).
-ARG DRAWFILE_RENDER_SHA=5d23499441f710b7eb7c0bf867a5c05a42c76eff
-ARG DRAWFILE_RENDER_REPO=https://github.com/philpem/drawfile-render
-#ARG DRAWFILE_RENDER_SHA=7834d3bb626e68a51f49da145978d296599bc24d
-#ARG DRAWFILE_RENDER_REPO=https://github.com/dcf21/drawfile-render.git
-RUN git clone --recurse-submodules "${DRAWFILE_RENDER_REPO}" /opt/drawfile_render && \
-    git -C /opt/drawfile_render checkout "${DRAWFILE_RENDER_SHA}" && \
-    git -C /opt/drawfile_render submodule update --init --recursive
-
 # Make spritefile (bundled in drawfile_render repo) importable by the worker
 ENV PYTHONPATH="/opt/drawfile_render"
 
@@ -355,6 +361,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 
 # Changing a compiled tool must not invalidate runtime APT/Python dependencies.
 FROM runtime-deps AS worker
+COPY --from=fetch-drawfile-render /opt/drawfile_render /opt/drawfile_render
 COPY --from=build-hxcfe /usr/local/bin/hxcfe /usr/local/bin/
 COPY --from=build-hxcfe /usr/local/lib/lib* /usr/local/lib/
 COPY --from=build-fluxfox /usr/local/bin/imgviz /usr/local/bin/

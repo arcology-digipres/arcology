@@ -113,7 +113,9 @@ pipeline {
         stage('Docker Build') {
             steps {
                 sh 'docker build -t arcology-web:test .'
-                sh 'docker build -t arcology-worker:test -f worker/Dockerfile .'
+                sshagent(credentials: ['Github']) {
+                    sh 'docker build --ssh default -t arcology-worker:test -f worker/Dockerfile .'
+                }
                 sh '''
                     docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev \
                         --mount type=bind,src="$PWD",dst=/work,readonly \
