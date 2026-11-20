@@ -12,7 +12,9 @@ On the Jenkins controller or agent:
   - [Git](https://plugins.jenkins.io/git/) (usually pre-installed)
   - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/) for the worker build token
 - **Docker** available to the Jenkins user (the user must be in the `docker` group or have equivalent access)
-- **Python 3.10+** installed on the agent
+- **Python 3.10+** with working `venv` and `ensurepip` on the agent. On Debian
+  or Ubuntu, install `python3-venv` for the system Python or the matching package
+  for a versioned interpreter, such as `python3.13-venv` for Python 3.13.
 
 ## Job Setup
 
@@ -81,6 +83,12 @@ sudo systemctl restart jenkins
 ### Python version mismatch
 
 The pipeline uses `python3`. If your agent has multiple Python versions, you can configure the path in Jenkins under **Manage Jenkins > Tools > Python** or modify the `Jenkinsfile` to use a specific path.
+
+### Virtual environment fails with `ensurepip is not available`
+
+Install the matching Python venv package in the environment where the Jenkins
+agent runs, then retry the job. To check the setup beforehand, run
+`python3 -m venv` against a fresh temporary directory as the Jenkins agent user.
 
 ### PostgreSQL fails to start
 
