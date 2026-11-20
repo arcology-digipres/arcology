@@ -16,14 +16,15 @@ if [ -s /run/secrets/github_token ]; then
     export GIT_CONFIG_VALUE_1='!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$(cat /run/secrets/github_token)"; fi; }; f'
     export GIT_CONFIG_KEY_2=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_2=git@github.com:
     export GIT_CONFIG_KEY_3=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_3=ssh://git@github.com/
-elif [ -n "${SSH_AUTH_SOCK:-}" ]; then
+# BuildKit can set SSH_AUTH_SOCK even when no agent was forwarded.
+elif [ -S "${SSH_AUTH_SOCK:-}" ]; then
     export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/run/tool-build/github_known_hosts -o GlobalKnownHostsFile=/dev/null'
     export GIT_CONFIG_COUNT=1
     export GIT_CONFIG_KEY_0=url.ssh://git@github.com/.insteadOf GIT_CONFIG_VALUE_0=https://github.com/
 fi
 
 if ! git clone -- "$repo" "$destination"; then
-    if [ ! -s /run/secrets/github_token ] && [ -z "${SSH_AUTH_SOCK:-}" ]; then
+    if [ ! -s /run/secrets/github_token ] && [ ! -S "${SSH_AUTH_SOCK:-}" ]; then
         echo 'For private GitHub sources, forward your SSH agent or supply the github_token build secret. See README.md.' >&2
     fi
     exit 1
