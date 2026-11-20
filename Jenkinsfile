@@ -113,8 +113,8 @@ pipeline {
         stage('Docker Build') {
             steps {
                 sh 'docker build -t arcology-web:test .'
-                withCredentials([string(credentialsId: 'arcology-worker-github-token', variable: 'ARCOLOGY_BUILD_GITHUB_TOKEN')]) {
-                    sh 'docker build --secret id=github_token,env=ARCOLOGY_BUILD_GITHUB_TOKEN -t arcology-worker:test -f worker/Dockerfile .'
+                sshagent(credentials: ['Github']) {
+                    sh 'docker build --ssh default -t arcology-worker:test -f worker/Dockerfile .'
                 }
                 sh '''
                     docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev \

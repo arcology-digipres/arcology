@@ -10,8 +10,9 @@ On the Jenkins controller or agent:
   - [Pipeline](https://plugins.jenkins.io/workflow-aggregator/) (usually pre-installed)
   - [Docker Pipeline](https://plugins.jenkins.io/docker-workflow/) — runs PostgreSQL in a container for migration tests
   - [Git](https://plugins.jenkins.io/git/) (usually pre-installed)
-  - [Credentials Binding](https://plugins.jenkins.io/credentials-binding/) for the worker build token
+  - [SSH Agent](https://plugins.jenkins.io/ssh-agent/) for worker source checkouts
 - **Docker** available to the Jenkins user (the user must be in the `docker` group or have equivalent access)
+- **OpenSSH client** with `ssh-agent` and `ssh-add` on the agent
 - **Python 3.10+** with working `venv` and `ensurepip` on the agent. On Debian
   or Ubuntu, install `python3-venv` for the system Python or the matching package
   for a versioned interpreter, such as `python3.13-venv` for Python 3.13.
@@ -46,12 +47,12 @@ To trigger builds immediately on push/PR events rather than polling:
 
 For private repositories, you'll also need to configure credentials in Jenkins (SSH key or personal access token) under **Manage Jenkins > Credentials**.
 
-The worker Docker build needs a separate **Secret text** credential with ID
-`arcology-worker-github-token`. Give it read access to the private worker tool
-repositories and any private GitHub submodules. The Jenkinsfile binds it only
-during the worker build and passes it as a BuildKit secret. Run that stage only
-for trusted branches and pull requests, since a Jenkinsfile can change how it
-uses the credential.
+The worker Docker build uses the **SSH Username with private key** credential
+with ID `Github`. Its public key needs read access to the private worker tool
+repositories and any private GitHub submodules. Jenkins loads the key into an
+SSH agent for the worker build, and BuildKit forwards its socket to the Git
+checkout steps. Run that stage only for trusted branches and pull requests,
+since a Jenkinsfile can change how it uses the credential.
 
 ## What the Pipeline Does
 
