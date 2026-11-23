@@ -19,6 +19,7 @@ Run:
         python -m unittest ci.test_hashdb_recognition_step -v
 """
 
+import hashlib
 import os
 import sys
 import unittest
@@ -429,6 +430,86 @@ class TestRecognitionBestHashAndPartition(unittest.TestCase):
             self.db.session.commit()
             second = RecognisedProduct.query.filter_by(partition_id=self.part_id).count()
         self.assertEqual(first, second)
+
+
+class TestEmptyFileRecognitionIsIgnored(unittest.TestCase):
+    """An empty mandatory file in a hashdb must not recognise empty files."""
+
+    @classmethod
+    def setUpClass(cls):
+        from arcology_shared.enums import ArtefactType
+        from myapp.app import create_app
+        from myapp.database import (
+            Artefact,
+            ExtractedFile,
+            FilesystemType,
+            HashDatabase,
+            Item,
+            KnownFile,
+            KnownProduct,
+            Partition,
+            StorageDirectory,
+        )
+        from myapp.extensions import db
+
+        cls.app = create_app()
+        cls.app.config['TESTING'] = True
+        cls.db = db
+
+        with cls.app.app_context():
+            db.create_all()
+            hdb = HashDatabase(name='Empty Recog DB', enable_product_recognition=True)
+            db.session.add(hdb)
+            db.session.flush()
+            cls.db_id = hdb.id
+
+            item = Item(name='empty-coll')
+            db.session.add(item)
+            db.session.flush()
+            art = Artefact(
+                item_id=item.id, label='Disc', artefact_type=ArtefactType.HFE,
+                original_filename='e.ssd', storage_path='e.ssd',
+                storage_directory=StorageDirectory.UPLOADS,
+            )
+            db.session.add(art)
+            db.session.flush()
+            part = Partition(
+                artefact_id=art.id, partition_index=0, label='Main',
+                filesystem=FilesystemType.DFS,
+            )
+            db.session.add(part)
+            db.session.flush()
+
+            product = KnownProduct(database_id=hdb.id, title='!EmptyApp')
+            db.session.add(product)
+            db.session.flush()
+            cls.product_id = product.id
+
+            md5, sha1, sha256 = (
+                hashlib.md5(b'').hexdigest(),
+                hashlib.sha1(b'').hexdigest(),
+                hashlib.sha256(b'').hexdigest(),
+            )
+            db.session.add(KnownFile(
+                database_id=hdb.id, product_id=product.id, filename='EMPTY',
+                md5=md5, sha1=sha1, sha256=sha256, is_required=True,
+            ))
+            db.session.add(ExtractedFile(
+                partition_id=part.id, path='!EmptyApp/EMPTY', filename='EMPTY',
+                md5=md5, sha1=sha1, sha256=sha256, is_directory=False,
+            ))
+            db.session.commit()
+
+    def test_empty_file_does_not_recognise_product(self):
+        from myapp.database import RecognisedProduct
+        from myapp.services.recognition import recognise_products_step
+
+        with self.app.app_context():
+            result = recognise_products_step(database_id=self.db_id)
+            self.db.session.commit()
+            self.assertEqual(result['matches'], 0)
+            self.assertEqual(
+                RecognisedProduct.query.filter_by(product_id=self.product_id).count(), 0)
 
 
 class TestPerDatabaseRescanIsScoped(unittest.TestCase):

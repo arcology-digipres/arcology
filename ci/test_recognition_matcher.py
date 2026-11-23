@@ -11,6 +11,7 @@ Run:
         python -m unittest ci.test_recognition_matcher -v
 """
 
+import hashlib
 import os
 import sys
 import unittest
@@ -64,6 +65,32 @@ class TestSelectBestHash(unittest.TestCase):
     def test_lowercases_value(self):
         from myapp.services.recognition import select_best_hash
         self.assertEqual(select_best_hash(None, None, 'ABCdef'), ('sha256', 'abcdef'))
+
+
+class TestEmptyFileDigestsIgnored(unittest.TestCase):
+    """Zero-length files must not seed or satisfy a product match."""
+
+    def test_select_best_hash_skips_empty_digest(self):
+        from myapp.services.recognition import select_best_hash
+
+        empty_md5 = hashlib.md5(b'').hexdigest()
+        empty_sha1 = hashlib.sha1(b'').hexdigest()
+        empty_sha256 = hashlib.sha256(b'').hexdigest()
+        self.assertEqual(select_best_hash(empty_md5, empty_sha1, empty_sha256),
+                         (None, None))
+        # Falls back to the next usable hash when the preferred one is empty.
+        self.assertEqual(select_best_hash('aa', 'bb', empty_sha256), ('sha1', 'bb'))
+
+    def test_empty_file_cannot_verify_product(self):
+        from myapp.services.recognition import verify_product_in_folder
+
+        empty_md5 = hashlib.md5(b'').hexdigest()
+        empty_sha1 = hashlib.sha1(b'').hexdigest()
+        empty_sha256 = hashlib.sha256(b'').hexdigest()
+        idx = _index([('EMPTY', empty_md5, empty_sha1, empty_sha256)])
+        product = _product(required=[_kf(
+            md5=empty_md5, sha1=empty_sha1, sha256=empty_sha256)])
+        self.assertIsNone(verify_product_in_folder(product, idx, ''))
 
 
 class TestVerifyProductInFolder(unittest.TestCase):

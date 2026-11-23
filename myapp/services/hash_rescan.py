@@ -4,6 +4,9 @@ Provides find_known_file() and the rescan helpers that re-link
 ExtractedFile rows to active hash databases without re-analysing.
 Also queues partition-level recognition for newly processed artefacts and
 database-level recognition backfills after HashDB content changes.
+
+KnownFile entries carrying a canonical empty-file digest are never matched:
+see :mod:`myapp.services.hash_matching`.
 """
 
 import json
@@ -25,14 +28,21 @@ from ..database import (
     RecognisedProduct,
 )
 from ..extensions import db
+from .hash_matching import non_empty_digest_clause
 
 
 def _active_known_file_query():
-    """Return a KnownFile query limited to active hash databases."""
+    """Return a KnownFile query limited to active, meaningful hash entries.
+
+    Only active databases are considered, and entries whose digest is the
+    canonical digest of empty content are excluded — otherwise a single empty
+    file in a hash database would match every empty file in the collection.
+    """
     return (
         KnownFile.query
         .join(HashDatabase)
         .filter(HashDatabase.is_active == True)
+        .filter(non_empty_digest_clause(KnownFile))
     )
 
 
@@ -227,6 +237,7 @@ def apply_database_restrictions(artefact):
             ExtractedFile.known_file_id.isnot(None),
             HashDatabase.is_active == True,
             HashDatabase.restriction_type.isnot(None),
+            non_empty_digest_clause(KnownFile),
         )
         .all()
     )

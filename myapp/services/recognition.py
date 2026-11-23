@@ -25,7 +25,8 @@ Matching rules:
   * when ``path_match_enabled`` is set, the file's path relative to the matched
     folder is compared (the folder prefix is stripped first);
   * hash comparison uses the **best hash available** per known file —
-    SHA-256, then SHA-1, then MD5 (issue #620).
+    SHA-256, then SHA-1, then MD5 (issue #620); canonical empty-file digests
+    are ignored, so an empty file can never seed or satisfy a match.
 """
 
 import time
@@ -39,6 +40,7 @@ from ..database import (
     RecognisedProduct,
 )
 from ..utils.db_helpers import insert_ignore_conflict
+from .hash_matching import matchable_hash
 
 # Maximum number of per-folder LIKE conditions OR'd into a single verification
 # query.  Bounds statement size (and keeps the planner on the (partition_id,
@@ -50,11 +52,13 @@ def select_best_hash(md5, sha1, sha256):
     """Return ``(kind, value)`` for the best available hash, or ``(None, None)``.
 
     Preference order is SHA-256, then SHA-1, then MD5 (issue #620).  Values are
-    lower-cased so comparisons are case-insensitive.
+    lower-cased so comparisons are case-insensitive.  Canonical empty-file
+    digests are skipped: they match every empty file and carry no information.
     """
     for kind, value in (('sha256', sha256), ('sha1', sha1), ('md5', md5)):
-        if value:
-            return kind, value.lower()
+        normalised = matchable_hash(value)
+        if normalised:
+            return kind, normalised
     return None, None
 
 
@@ -341,9 +345,9 @@ def recognise_products_step(*, database_id=None, partition_id=None,
         for part_id, path, f_md5, f_sha1, f_sha256 in rows_q.all():
             if not path:
                 continue
-            md5 = (f_md5 or '').lower()
-            sha1 = (f_sha1 or '').lower()
-            sha256 = (f_sha256 or '').lower()
+            md5 = matchable_hash(f_md5)
+            sha1 = matchable_hash(f_sha1)
+            sha256 = matchable_hash(f_sha256)
             folder, _, _rel = path.rpartition('/')  # '' folder for a top-level file
             pids = candidate_folders.setdefault((part_id, folder), set())
             for kind, value in (('md5', md5), ('sha1', sha1), ('sha256', sha256)):
@@ -387,9 +391,9 @@ def recognise_products_step(*, database_id=None, partition_id=None,
                 folder, _, rel = path.rpartition('/')
                 if folder not in folders_by_partition.get(part_id, ()):
                     continue
-                md5 = (f_md5 or '').lower()
-                sha1 = (f_sha1 or '').lower()
-                sha256 = (f_sha256 or '').lower()
+                md5 = matchable_hash(f_md5)
+                sha1 = matchable_hash(f_sha1)
+                sha256 = matchable_hash(f_sha256)
                 if not (md5 or sha1 or sha256):
                     continue
                 idx = full_index.setdefault(

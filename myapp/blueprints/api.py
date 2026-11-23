@@ -85,6 +85,7 @@ from ..services.downloads import (
     serve_extracted_file,
     serve_output_file,
 )
+from ..services.hash_matching import is_empty_file_digest
 from ..services.hash_rescan import (
     apply_database_restrictions,
     find_known_file,
@@ -2245,7 +2246,12 @@ def hash_lookup():
     sha1 = request.args.get('sha1')
     if not md5 and not sha1:
         return error_response('md5 or sha1 required')
-    
+
+    # Canonical empty-file digests match every zero-length file in the
+    # collection, so they are not meaningful lookup targets.
+    if is_empty_file_digest(md5) or is_empty_file_digest(sha1):
+        return jsonify({'known_file': None, 'found_in': []})
+
     known = find_known_file(md5=md5, sha1=sha1)
     query = ExtractedFile.query
     if md5:
