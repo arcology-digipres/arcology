@@ -28,21 +28,22 @@ from ..database import (
     RecognisedProduct,
 )
 from ..extensions import db
-from .hash_matching import non_empty_digest_clause
+from .hash_matching import matchable_hash, meaningful_digest_clause
 
 
 def _active_known_file_query():
     """Return a KnownFile query limited to active, meaningful hash entries.
 
-    Only active databases are considered, and entries whose digest is the
-    canonical digest of empty content are excluded — otherwise a single empty
-    file in a hash database would match every empty file in the collection.
+    Only active databases are considered, and entries with no meaningful digest
+    are excluded — otherwise a single empty file in a hash database would match
+    every empty file in the collection.  Entries carrying one empty digest and
+    one real digest remain matchable via the real digest.
     """
     return (
         KnownFile.query
         .join(HashDatabase)
         .filter(HashDatabase.is_active == True)
-        .filter(non_empty_digest_clause(KnownFile))
+        .filter(meaningful_digest_clause(KnownFile))
     )
 
 
@@ -159,6 +160,10 @@ def find_known_file(md5=None, sha1=None, file_size=None):
     match returned does not matter; for product attribution it provides
     a stable, predictable answer.
     """
+    # An empty-file digest is not a meaningful match key, even when the
+    # KnownFile row also holds a real digest (which may be matched separately).
+    md5 = matchable_hash(md5)
+    sha1 = matchable_hash(sha1)
     if not md5 and not sha1:
         return None
     query = _matching_known_files_query(md5=md5, sha1=sha1, file_size=file_size)
@@ -181,8 +186,9 @@ def find_all_known_files_batch(extracted_files):
     # Collect md5 values from known files on this page
     ef_by_md5 = {}  # md5 -> list of ExtractedFile
     for ef in extracted_files:
-        if ef.is_known and ef.md5:
-            ef_by_md5.setdefault(ef.md5.lower(), []).append(ef)
+        md5 = matchable_hash(ef.md5)
+        if ef.is_known and md5:
+            ef_by_md5.setdefault(md5, []).append(ef)
 
     if not ef_by_md5:
         return {}
@@ -199,7 +205,9 @@ def find_all_known_files_batch(extracted_files):
     # Build md5 -> list of KnownFile lookup
     kf_by_md5 = {}
     for kf in known_files:
-        kf_by_md5.setdefault(kf.md5.lower(), []).append(kf)
+        md5 = matchable_hash(kf.md5)
+        if md5:
+            kf_by_md5.setdefault(md5, []).append(kf)
 
     # Map back to extracted_file.id -> list of KnownFile
     result = {}
@@ -237,7 +245,7 @@ def apply_database_restrictions(artefact):
             ExtractedFile.known_file_id.isnot(None),
             HashDatabase.is_active == True,
             HashDatabase.restriction_type.isnot(None),
-            non_empty_digest_clause(KnownFile),
+            meaningful_digest_clause(KnownFile),
         )
         .all()
     )
@@ -310,10 +318,12 @@ def _find_known_files_batch(extracted_files):
         if ef.is_directory:
             continue
         files_to_match.append(ef)
-        if ef.md5:
-            md5s.add(ef.md5.lower())
-        if ef.sha1:
-            sha1s.add(ef.sha1.lower())
+        md5 = matchable_hash(ef.md5)
+        sha1 = matchable_hash(ef.sha1)
+        if md5:
+            md5s.add(md5)
+        if sha1:
+            sha1s.add(sha1)
 
     if not md5s and not sha1s:
         return {}
@@ -336,10 +346,12 @@ def _find_known_files_batch(extracted_files):
     by_md5 = {}
     by_sha1 = {}
     for kf in candidates:
-        if kf.md5:
-            by_md5.setdefault(kf.md5.lower(), []).append(kf)
-        if kf.sha1:
-            by_sha1.setdefault(kf.sha1.lower(), []).append(kf)
+        md5 = matchable_hash(kf.md5)
+        sha1 = matchable_hash(kf.sha1)
+        if md5:
+            by_md5.setdefault(md5, []).append(kf)
+        if sha1:
+            by_sha1.setdefault(sha1, []).append(kf)
 
     # Match each file using the same logic as find_known_file: md5/sha1
     # must match, and size matches leniently (a candidate with no recorded
@@ -347,10 +359,12 @@ def _find_known_files_batch(extracted_files):
     result = {}
     for ef in files_to_match:
         pool = None
-        if ef.md5:
-            pool = set(by_md5.get(ef.md5.lower(), []))
-        if ef.sha1:
-            sha1_set = set(by_sha1.get(ef.sha1.lower(), []))
+        md5 = matchable_hash(ef.md5)
+        sha1 = matchable_hash(ef.sha1)
+        if md5:
+            pool = set(by_md5.get(md5, []))
+        if sha1:
+            sha1_set = set(by_sha1.get(sha1, []))
             pool = pool & sha1_set if pool is not None else sha1_set
         if pool is None:
             continue
@@ -383,12 +397,12 @@ def find_known_files_for_records(records):
     md5s = set()
     sha1s = set()
     for rec in records:
-        md5 = rec.get('md5')
-        sha1 = rec.get('sha1')
+        md5 = matchable_hash(rec.get('md5'))
+        sha1 = matchable_hash(rec.get('sha1'))
         if md5:
-            md5s.add(md5.lower())
+            md5s.add(md5)
         if sha1:
-            sha1s.add(sha1.lower())
+            sha1s.add(sha1)
 
     if not md5s and not sha1s:
         return [None] * len(records)
@@ -409,23 +423,25 @@ def find_known_files_for_records(records):
     by_md5 = {}
     by_sha1 = {}
     for kf in candidates:
-        if kf.md5:
-            by_md5.setdefault(kf.md5.lower(), []).append(kf)
-        if kf.sha1:
-            by_sha1.setdefault(kf.sha1.lower(), []).append(kf)
+        md5 = matchable_hash(kf.md5)
+        sha1 = matchable_hash(kf.sha1)
+        if md5:
+            by_md5.setdefault(md5, []).append(kf)
+        if sha1:
+            by_sha1.setdefault(sha1, []).append(kf)
 
     results = []
     for rec in records:
-        md5 = rec.get('md5')
-        sha1 = rec.get('sha1')
+        md5 = matchable_hash(rec.get('md5'))
+        sha1 = matchable_hash(rec.get('sha1'))
         if not md5 and not sha1:
             results.append(None)
             continue
         pool = None
         if md5:
-            pool = set(by_md5.get(md5.lower(), []))
+            pool = set(by_md5.get(md5, []))
         if sha1:
-            sha1_set = set(by_sha1.get(sha1.lower(), []))
+            sha1_set = set(by_sha1.get(sha1, []))
             pool = pool & sha1_set if pool is not None else sha1_set
         if not pool:
             results.append(None)

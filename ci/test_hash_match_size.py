@@ -285,6 +285,40 @@ class TestEmptyContentNeverMatches(_HashMatchBase):
             self.db.session.commit()
             self.assertIsNone(find_known_file(md5=md5, file_size=0))
 
+    def test_mixed_empty_and_real_digests_still_match(self):
+        """An empty MD5 must not hide a legitimate SHA-1 on the same row."""
+        from myapp.database import ExtractedFile
+        from myapp.services.hash_rescan import (
+            _find_known_files_batch,
+            find_known_file,
+            find_known_files_for_records,
+        )
+
+        with self.app.app_context():
+            empty_md5, _, _ = _empty_hashes()
+            real_sha1 = hashlib.sha1(b'real content').hexdigest()
+            kf_id = self._make_known_file(
+                file_size=12, md5=empty_md5, sha1=real_sha1)
+
+            # The empty MD5 is not a match key on either side ...
+            self.assertIsNone(find_known_file(md5=empty_md5, file_size=12))
+            # ... but the real SHA-1 still is.
+            found = find_known_file(sha1=real_sha1, file_size=12)
+            self.assertIsNotNone(found)
+            self.assertEqual(found.id, kf_id)
+
+            ef = ExtractedFile(
+                partition_id=0, path='F', filename='F', file_size=12,
+                md5=empty_md5, sha1=real_sha1, is_directory=False,
+            )
+            ef.id = 1
+            self.assertEqual(_find_known_files_batch([ef])[1].id, kf_id)
+            matched = find_known_files_for_records([
+                {'md5': empty_md5, 'sha1': real_sha1, 'file_size': 12},
+            ])
+            self.assertIsNotNone(matched[0])
+            self.assertEqual(matched[0].id, kf_id)
+
     def test_batch_matchers_ignore_empty_digest(self):
         from myapp.database import ExtractedFile
         from myapp.services.hash_rescan import (
@@ -300,7 +334,7 @@ class TestEmptyContentNeverMatches(_HashMatchBase):
             ef = ExtractedFile(
                 partition_id=0, path='EMPTY', filename='EMPTY',
                 file_size=0, md5=md5, sha1=sha1, sha256=sha256,
-                is_directory=False,
+                known_file_id=1, is_directory=False,
             )
             ef.id = 1
             self.assertEqual(_find_known_files_batch([ef]), {})
