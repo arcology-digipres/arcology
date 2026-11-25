@@ -85,7 +85,7 @@ from ..services.downloads import (
     serve_extracted_file,
     serve_output_file,
 )
-from ..services.hash_matching import is_empty_file_digest
+from ..services.hash_matching import matchable_hash
 from ..services.hash_rescan import (
     apply_database_restrictions,
     find_known_file,
@@ -2242,22 +2242,26 @@ def lookup_by_external():
 @blueprint.route('/hash-lookup', methods=['GET'])
 @require_auth('read_only')
 def hash_lookup():
-    md5 = request.args.get('md5')
-    sha1 = request.args.get('sha1')
-    if not md5 and not sha1:
+    raw_md5 = request.args.get('md5')
+    raw_sha1 = request.args.get('sha1')
+    if not raw_md5 and not raw_sha1:
         return error_response('md5 or sha1 required')
 
-    # Canonical empty-file digests match every zero-length file in the
-    # collection, so they are not meaningful lookup targets.
-    if is_empty_file_digest(md5) or is_empty_file_digest(sha1):
+    # Canonical empty-file digests are not meaningful lookup targets.  Drop
+    # them individually so a request carrying an empty MD5 plus a real SHA-1
+    # still looks up the SHA-1, and never filter ExtractedFiles by an empty
+    # digest (which would report every zero-length file as "found").
+    md5 = matchable_hash(raw_md5)
+    sha1 = matchable_hash(raw_sha1)
+    if not md5 and not sha1:
         return jsonify({'known_file': None, 'found_in': []})
 
     known = find_known_file(md5=md5, sha1=sha1)
     query = ExtractedFile.query
     if md5:
-        query = query.filter(ExtractedFile.md5 == md5.lower())
+        query = query.filter(ExtractedFile.md5 == md5)
     elif sha1:
-        query = query.filter(ExtractedFile.sha1 == sha1.lower())
+        query = query.filter(ExtractedFile.sha1 == sha1)
     
     _user, _sees_all = _api_viewer()
     extracted = query.options(

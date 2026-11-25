@@ -5,8 +5,8 @@ ExtractedFile rows to active hash databases without re-analysing.
 Also queues partition-level recognition for newly processed artefacts and
 database-level recognition backfills after HashDB content changes.
 
-KnownFile entries carrying a canonical empty-file digest are never matched:
-see :mod:`myapp.services.hash_matching`.
+Canonical empty-file digests are never used as match keys, and rows with no
+meaningful digest at all are ignored: see :mod:`myapp.services.hash_matching`.
 """
 
 import json
@@ -246,6 +246,7 @@ def apply_database_restrictions(artefact):
             HashDatabase.is_active == True,
             HashDatabase.restriction_type.isnot(None),
             meaningful_digest_clause(KnownFile),
+            meaningful_digest_clause(ExtractedFile),
         )
         .all()
     )

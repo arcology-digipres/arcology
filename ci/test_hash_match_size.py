@@ -296,7 +296,8 @@ class TestEmptyContentNeverMatches(_HashMatchBase):
 
         with self.app.app_context():
             empty_md5, _, _ = _empty_hashes()
-            real_sha1 = hashlib.sha1(b'real content').hexdigest()
+            real_sha1 = hashlib.sha1(
+                f'real-{next(_db_counter)}'.encode()).hexdigest()
             kf_id = self._make_known_file(
                 file_size=12, md5=empty_md5, sha1=real_sha1)
 
@@ -439,14 +440,92 @@ class TestEmptyContentNeverMatches(_HashMatchBase):
 
     def test_hash_lookup_endpoint_ignores_empty_digest(self):
         with self.app.app_context():
-            md5, _, _ = _empty_hashes()
+            md5, sha1, _ = _empty_hashes()
+            headers = {'X-API-Key': os.environ['WORKER_API_KEY']}
+            for query in ({'md5': md5}, {'sha1': sha1}, {'md5': md5, 'sha1': sha1}):
+                resp = self.app.test_client().get(
+                    '/api/hash-lookup', query_string=query, headers=headers)
+                self.assertEqual(resp.status_code, 200, resp.data)
+                self.assertEqual(resp.get_json(), {'known_file': None, 'found_in': []})
+
+    def test_hash_lookup_uses_real_digest_beside_empty_one(self):
+        """An empty MD5 must not suppress a valid SHA-1 in the same request."""
+        with self.app.app_context():
+            empty_md5, _, _ = _empty_hashes()
+            real_sha1 = hashlib.sha1(
+                f'real-{next(_db_counter)}'.encode()).hexdigest()
+            kf_id = self._make_known_file(
+                file_size=12, md5=empty_md5, sha1=real_sha1)
             resp = self.app.test_client().get(
                 '/api/hash-lookup',
-                query_string={'md5': md5},
+                query_string={'md5': empty_md5, 'sha1': real_sha1},
                 headers={'X-API-Key': os.environ['WORKER_API_KEY']},
             )
             self.assertEqual(resp.status_code, 200, resp.data)
-            self.assertEqual(resp.get_json(), {'known_file': None, 'found_in': []})
+            body = resp.get_json()
+            self.assertIsNotNone(body['known_file'])
+            self.assertEqual(body['known_file']['id'], kf_id)
+
+    def test_flagged_db_cannot_restrict_via_empty_extracted_file(self):
+        """A stale link from an empty file must not trigger a restriction even
+        when the KnownFile row also carries a real digest."""
+        from arcology_shared.enums import ArtefactType
+        from myapp.database import (
+            Artefact,
+            ExtractedFile,
+            ExtractedFileRestriction,
+            FilesystemType,
+            Item,
+            Partition,
+        )
+        from myapp.enums import RestrictionType
+        from myapp.services.hash_rescan import apply_database_restrictions
+
+        with self.app.app_context():
+            empty_md5, empty_sha1, empty_sha256 = _empty_hashes()
+            real_sha1 = hashlib.sha1(
+                f'real-{next(_db_counter)}'.encode()).hexdigest()
+            kf_id = self._make_known_file(
+                file_size=12, md5=empty_md5, sha1=real_sha1,
+                restriction_type=RestrictionType.MALWARE)
+
+            item = Item(name='HashSize Restrict Empty Item')
+            self.db.session.add(item)
+            self.db.session.flush()
+            artefact = Artefact(
+                item_id=item.id, label='R2', artefact_type=ArtefactType.RAW_SECTOR,
+                original_filename='r2.img', storage_path='r2.img',
+            )
+            self.db.session.add(artefact)
+            self.db.session.flush()
+            partition = Partition(
+                artefact_id=artefact.id, partition_index=0,
+                filesystem=FilesystemType.UNKNOWN,
+            )
+            self.db.session.add(partition)
+            self.db.session.flush()
+            stale = ExtractedFile(
+                partition_id=partition.id, path='STALE', filename='STALE',
+                file_size=0, md5=empty_md5, sha1=empty_sha1, sha256=empty_sha256,
+                known_file_id=kf_id, is_directory=False,
+            )
+            valid = ExtractedFile(
+                partition_id=partition.id, path='VALID', filename='VALID',
+                file_size=12, md5=empty_md5, sha1=real_sha1,
+                known_file_id=kf_id, is_directory=False,
+            )
+            self.db.session.add_all([stale, valid])
+            self.db.session.commit()
+
+            apply_database_restrictions(artefact)
+            restricted = {
+                r.extracted_file_id for r in ExtractedFileRestriction.query.filter(
+                    ExtractedFileRestriction.extracted_file_id.in_(
+                        [stale.id, valid.id])
+                ).all()
+            }
+            self.assertNotIn(stale.id, restricted)
+            self.assertIn(valid.id, restricted)
 
 
 if __name__ == '__main__':
