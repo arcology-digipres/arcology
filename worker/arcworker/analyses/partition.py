@@ -23,7 +23,7 @@ from ..tools import (
     detect_partitions_sfdisk,
 )
 from ..tools.acorn import acorn_volume_format, probe_acorn_volumes
-from ..tools.filesystems import EvidenceLevel, identify_filesystem
+from ..tools.filesystems import EvidenceLevel, Identification, identify_filesystem
 from ._common import analysis_handler
 from ._protections import queue_extraction_or_protection_remove
 
@@ -51,6 +51,58 @@ def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str)
     # byte evidence. Prefer the probed format (including its ADFS subformat).
     if decision.filesystem != previous_fs or (decision.selected and decision.selected.container_format):
         partition['container_format'] = decision.selected.container_format if decision.selected else None
+
+
+def probe_disk_layout(input_path: Path, filesystem_hint: str = '') -> tuple[list[dict], Identification | None, dict]:
+    """Check partition tables and whole-volume filesystems without carving or registering files."""
+    results = {}
+    detected_partitions = []
+
+    # 1. Try Acorn partition schemes (HCCS, Simtec, etc.) first.
+    # These check for specific magic bytes at known boot block offsets
+    # and must run before sfdisk, which would report stale MBR partition
+    # tables left behind when a PC disc is reformatted as Acorn.
+    # This does NOT depend on ADFS signature detection — the boot block
+    # checksum can fail even on a valid HCCS disc (e.g. if the checksum
+    # byte is missing or the first sector contains a stale MBR).
+    acorn_result = detect_acorn_partitions(input_path)
+    results['acorn_partitions'] = acorn_result
+
+    if acorn_result['detected'] and acorn_result.get('partitions'):
+        # Fully decoded scheme (e.g. HCCS) with partition list
+        detected_partitions = acorn_result['partitions']
+
+    # 2. Check for ADFS filesystem signatures.
+    # Always run for metadata (signatures are useful in the summary),
+    # but only use for partitioning if no Acorn scheme was found above.
+    adfs_result = detect_acorn_adfs(input_path)
+    results['adfs'] = adfs_result
+
+    identification = None
+    if not detected_partitions:
+        volume_result = probe_acorn_volumes(input_path)
+        results['acorn_volumes'] = volume_result
+        identification = identify_filesystem(
+            input_path, hints=(filesystem_hint,), adfs_result=adfs_result,
+            volume_result=volume_result,
+        )
+        results['identification'] = identification.details()
+
+    # A table describes address ranges, never a filesystem. Whole-volume
+    # signature/structural evidence can disprove an apparent stale PC table.
+    if identification is not None and not (
+        identification.selected and identification.selected.level >= EvidenceLevel.SIGNATURE
+    ):
+        sfdisk_result = detect_partitions_sfdisk(input_path)
+        results['sfdisk'] = sfdisk_result
+        if sfdisk_result['success']:
+            detected_partitions = sfdisk_result['partitions']
+            results['layout_decision'] = {
+                'source': 'sfdisk',
+                'reason': 'Accepted partition boundaries take priority over weak whole-image evidence',
+            }
+
+    return detected_partitions, identification, results
 
 
 @analysis_handler("partition detection", AnalysisType.PARTITION_DETECT)
@@ -92,55 +144,10 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     hints = json.loads(analysis.get('hints') or '{}')
     filesystem_hint = hints.get(HintKey.FILESYSTEM, '').lower()
 
-    results = {}
-    detected_partitions = []
-
-    # 1. Try Acorn partition schemes (HCCS, Simtec, etc.) first.
-    # These check for specific magic bytes at known boot block offsets
-    # and must run before sfdisk, which would report stale MBR partition
-    # tables left behind when a PC disc is reformatted as Acorn.
-    # This does NOT depend on ADFS signature detection — the boot block
-    # checksum can fail even on a valid HCCS disc (e.g. if the checksum
-    # byte is missing or the first sector contains a stale MBR).
-    acorn_result = detect_acorn_partitions(input_path)
-    results['acorn_partitions'] = acorn_result
-
-    if acorn_result['detected'] and acorn_result.get('partitions'):
-        # Fully decoded scheme (e.g. HCCS) with partition list
-        detected_partitions = acorn_result['partitions']
-
-    # 2. Check for ADFS filesystem signatures.
-    # Always run for metadata (signatures are useful in the summary),
-    # but only use for partitioning if no Acorn scheme was found above.
-    adfs_result = detect_acorn_adfs(input_path)
-    results['adfs'] = adfs_result
-
-    # Logical ADFS/AFS volumes share absolute disc addresses. Keep the original
-    # image intact and let a single extraction enumerate all of its volumes.
+    detected_partitions, identification, results = probe_disk_layout(input_path, filesystem_hint)
+    acorn_result = results['acorn_partitions']
+    adfs_result = results['adfs']
     logical_volumes = False
-    identification = None
-    if not detected_partitions:
-        volume_result = probe_acorn_volumes(input_path)
-        results['acorn_volumes'] = volume_result
-        identification = identify_filesystem(
-            input_path, hints=(filesystem_hint,), adfs_result=adfs_result,
-            volume_result=volume_result,
-        )
-        results['identification'] = identification.details()
-
-    # A table describes address ranges, never a filesystem. Whole-volume
-    # signature/structural evidence can disprove an apparent stale PC table.
-    if not detected_partitions and not (
-        identification.selected and identification.selected.level >= EvidenceLevel.SIGNATURE
-    ):
-        sfdisk_result = detect_partitions_sfdisk(input_path)
-        results['sfdisk'] = sfdisk_result
-        if sfdisk_result['success']:
-            detected_partitions = sfdisk_result['partitions']
-            results['layout_decision'] = {
-                'source': 'sfdisk',
-                'reason': 'Accepted partition boundaries take priority over weak whole-image evidence',
-            }
 
     if not detected_partitions:
         selected = identification.selected
@@ -370,7 +377,6 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     summary += f'Detected {len(detected_partitions)} partition(s): {", ".join(fs_types)}'
 
     # Acorn partition scheme info
-    acorn_result = results.get('acorn_partitions', {})
     if acorn_result.get('detected'):
         scheme = acorn_result.get('scheme', 'unknown')
         if acorn_result.get('partitions'):

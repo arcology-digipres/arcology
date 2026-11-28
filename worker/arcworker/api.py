@@ -185,12 +185,12 @@ class ArcologyAPI:
             page += 1
         return files
 
-    def update_artefact_type(self, artefact_uuid: str, artefact_type: str):
+    def update_artefact_type(self, artefact_uuid: str, artefact_type: str) -> dict | None:
         """Correct the artefact type when magic-byte sniffing overrides the extension guess.
 
         Skipped server-side if the type has been manually set (type_overridden=True).
         """
-        self.patch(f"/artefacts/{artefact_uuid}", {'artefact_type': artefact_type})
+        return self.patch(f"/artefacts/{artefact_uuid}", {'artefact_type': artefact_type})
 
     def update_artefact_hashes(self, artefact_uuid: str, md5: str, sha256: str,
                                sha1: str | None = None, tlsh: str | None = None):

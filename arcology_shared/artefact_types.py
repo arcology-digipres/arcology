@@ -396,7 +396,12 @@ def media_is_browser_playable(filename: str, *, has_video: bool,
 
 # Compressor suffixes recognised on top of a raw-sector extension, in order
 # of preference when several compressed forms of the same image exist.
-COMPRESSOR_SUFFIXES = ('.zst', '.gz', '.bz2')
+COMPRESSED_RAW_SECTOR_BY_SUFFIX = {
+    '.zst': ArtefactType.DD_ZST,
+    '.gz': ArtefactType.DD_GZ,
+    '.bz2': ArtefactType.DD_BZ2,
+}
+COMPRESSOR_SUFFIXES = tuple(COMPRESSED_RAW_SECTOR_BY_SUFFIX)
 
 # Archive container artefact types (extract via ARCHIVE_EXTRACT).
 ARCHIVE_ARTEFACT_TYPES = frozenset({
@@ -423,12 +428,9 @@ def detect_artefact_type(filename: str) -> ArtefactType:
     filename_lower = filename.lower()
 
     # Check compound extensions first (order matters)
-    if filename_lower.endswith('.dd.zst'):
-        return ArtefactType.DD_ZST
-    if filename_lower.endswith('.dd.gz'):
-        return ArtefactType.DD_GZ
-    if filename_lower.endswith('.dd.bz2'):
-        return ArtefactType.DD_BZ2
+    stem, suffix = os.path.splitext(filename_lower)
+    if suffix in COMPRESSED_RAW_SECTOR_BY_SUFFIX and stem.endswith('.dd'):
+        return COMPRESSED_RAW_SECTOR_BY_SUFFIX[suffix]
     if filename_lower.endswith('.tar.gz'):
         return ArtefactType.TARGZ
 
