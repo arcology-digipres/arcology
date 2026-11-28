@@ -2,11 +2,14 @@
 
 import itertools
 import json
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from zipfile import ZipFile
+from arcology_shared.archive_formats import ArchiveType
 from ci.test_acorn_extraction import ntfs_boot, volume
 from worker.arcworker.analyses import extraction, metadata, partition
 from worker.arcworker.exceptions import JobCancelledException
@@ -63,48 +66,151 @@ class TestEvidenceResolution(unittest.TestCase):
 
 
 class TestUnknownDiskIdentification(unittest.TestCase):
-    def test_unknown_uploads_use_shared_filesystem_and_partition_probes(self):
-        mbr = bytearray(512)
-        mbr[446 + 4] = 0x07
-        mbr[446 + 8:446 + 12] = (1).to_bytes(4, 'little')
-        mbr[446 + 12:446 + 16] = (1).to_bytes(4, 'little')
-        mbr[510:512] = b'\x55\xaa'
-        cases = (
-            (ntfs_boot(), 'ntfs', None),
-            (mbr + ntfs_boot(), 'partitioned_disk', 'dos'),
-            (b'An unrecognised file', 'unknown', None),
-        )
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            image = root / 'upload'
-            for content, detected, scheme in cases:
-                with self.subTest(detected=detected):
-                    image.write_bytes(content)
-                    worker = MagicMock()
-                    worker.get_input_path.return_value = image
-                    worker._decompression_info = None
-                    worker._sniff_archive_magic.side_effect = extraction._sniff_archive_magic
-                    worker.api.update_artefact_type.return_value = {'artefact_type': 'raw_sector'}
-                    table = {'partitiontable': {'label': 'dos', 'partitions': [
-                        {'start': 1, 'size': 1, 'type': '7'},
-                    ]}}
-                    tool_result = subprocess.CompletedProcess(
-                        [], 0 if scheme else 1, json.dumps(table).encode(), b'',
-                    )
-                    with patch.object(partition, 'probe_acorn_volumes', return_value={'success': False}), \
-                            patch.object(layout, 'run_tool_with_output', return_value=(tool_result, {})) as sfdisk:
-                        metadata.process_format_identify(worker, {'id': 1}, {'uuid': 'art'}, root)
+    def identify(self, image, expected_type='raw_sector', archive=None):
+        worker = MagicMock()
+        worker.get_input_path.return_value = image
+        worker._decompression_info = None
+        if archive is None:
+            worker._sniff_archive_magic.side_effect = extraction._sniff_archive_magic
+        else:
+            worker._sniff_archive_magic.return_value = archive
+        worker.api.update_artefact_type.return_value = {'artefact_type': expected_type}
+        metadata.process_format_identify(worker, {'id': 1}, {'uuid': 'art'}, image.parent)
+        return worker, json.loads(worker.complete_analysis.call_args.kwargs['details'])
 
-                    details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
-                    self.assertEqual(details['detected'], detected)
-                    self.assertEqual(details.get('partition_scheme'), scheme)
-                    self.assertEqual(sfdisk.called, detected != 'ntfs')
-                    if detected == 'unknown':
-                        worker.api.update_artefact_type.assert_not_called()
+    def test_complete_ntfs_beats_tentative_archive_match_without_running_disk_tools(self):
+        boot = ntfs_boot()
+        boot[48:56] = (1).to_bytes(8, 'little')
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'upload'
+            with image.open('wb') as stream:
+                stream.write(boot)
+                stream.seek(4096)
+                stream.write(b'FILE')
+                stream.truncate(32768 * 512)
+            with patch.object(partition, 'probe_acorn_volumes') as acorn_probe, \
+                    patch.object(partition, 'detect_partitions_sfdisk') as sfdisk:
+                worker, details = self.identify(image, archive=ArchiveType.SPARK)
+            self.assertEqual(details['detected'], 'ntfs')
+            worker.api.update_artefact_type.assert_called_once_with('art', 'raw_sector')
+            worker.api.queue_analysis.assert_called_once_with('art', 'partition_detect')
+            acorn_probe.assert_not_called()
+            sfdisk.assert_not_called()
+
+    def test_recognised_zip_keeps_archive_routing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'upload'
+            with ZipFile(image, 'w') as archive:
+                archive.writestr('example.txt', 'Example')
+            with patch.object(metadata, 'probe_disk_layout') as disk_probe:
+                worker, details = self.identify(image)
+            self.assertEqual(details['detected'], 'zip')
+            worker.api.queue_analysis.assert_called_once_with(
+                'art', 'archive_extract', hints={'archive_type': 'zip'},
+            )
+            disk_probe.assert_not_called()
+
+    def test_boot_headers_without_a_volume_stay_unknown(self):
+        from ci.test_imd_geometry import _make_fat_bpb
+
+        images = (ntfs_boot(), _make_fat_bpb(), bytes(0x8000) + b'\x01CD001\x01')
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'upload'
+            for index, data in enumerate(images):
+                with self.subTest(index=index):
+                    image.write_bytes(data)
+                    with patch.object(partition, 'probe_acorn_volumes', return_value={'success': False}), \
+                            patch.object(partition, 'detect_partitions_sfdisk', return_value={'success': False}):
+                        worker, details = self.identify(image)
+                    self.assertEqual(details['detected'], 'unknown')
+                    self.assertTrue(details['incomplete_disk'])
+                    worker.api.update_artefact_type.assert_not_called()
+                    worker.api.queue_analysis.assert_not_called()
+
+    def test_complete_iso_is_routed_as_optical_media(self):
+        image_data = bytearray(20 * 2048)
+        pvd = memoryview(image_data)[16 * 2048:17 * 2048]
+        pvd[:7] = b'\x01CD001\x01'
+        pvd[80:88] = (20).to_bytes(4, 'little') + (20).to_bytes(4, 'big')
+        pvd[128:132] = (2048).to_bytes(2, 'little') + (2048).to_bytes(2, 'big')
+        root = pvd[156:190]
+        root[0] = 34
+        root[2:10] = (18).to_bytes(4, 'little') + (18).to_bytes(4, 'big')
+        root[10:18] = (2048).to_bytes(4, 'little') + (2048).to_bytes(4, 'big')
+        root[25] = 2
+        root[32:34] = b'\x01\x00'
+        image_data[17 * 2048:17 * 2048 + 7] = b'\xffCD001\x01'
+        image_data[18 * 2048:18 * 2048 + len(root)] = root
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'upload'
+            image.write_bytes(image_data)
+            worker, details = self.identify(image, expected_type='iso')
+        self.assertEqual(details['detected'], 'iso9660')
+        self.assertEqual([call.args for call in worker.api.queue_analysis.call_args_list], [
+            ('art', 'metadata_extract'), ('art', 'partition_detect'),
+        ])
+
+    def test_partition_extent_must_fit_for_automatic_promotion(self):
+        table = {'partitiontable': {'label': 'dos', 'partitions': [
+            {'start': 1, 'size': 2, 'type': '7'},
+        ]}}
+        output = subprocess.CompletedProcess([], 0, json.dumps(table).encode(), b'')
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'upload'
+            for sectors in (2, 3):
+                with self.subTest(sectors=sectors):
+                    image.write_bytes(bytes(512 * sectors))
+                    with patch.object(partition, 'probe_acorn_volumes', return_value={'success': False}) as probe, \
+                            patch.object(layout, 'run_tool_with_output', return_value=(output, {})) as sfdisk:
+                        worker, details = self.identify(image)
+                    self.assertLessEqual(probe.call_args.kwargs['timeout'], 5)
+                    self.assertLessEqual(sfdisk.call_args.kwargs['timeout'], 5)
+                    if sectors == 2:
+                        self.assertEqual(details['detected'], 'unknown')
+                        self.assertTrue(details['incomplete_disk'])
                         worker.api.queue_analysis.assert_not_called()
                     else:
-                        worker.api.update_artefact_type.assert_called_once_with('art', 'raw_sector')
+                        self.assertEqual(details['detected'], 'partitioned_disk')
+                        self.assertEqual(details['partition_scheme'], 'dos')
                         worker.api.queue_analysis.assert_called_once_with('art', 'partition_detect')
+
+    def test_short_unknown_file_skips_disk_subprocesses(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'upload'
+            image.write_bytes(b'An unrecognised file')
+            with patch.object(partition, 'probe_acorn_volumes') as acorn_probe, \
+                    patch.object(partition, 'detect_partitions_sfdisk') as sfdisk:
+                worker, details = self.identify(image)
+            self.assertEqual(details['detected'], 'unknown')
+            worker.api.queue_analysis.assert_not_called()
+            acorn_probe.assert_not_called()
+            sfdisk.assert_not_called()
+
+    @unittest.skipUnless(shutil.which('acornfsextract'), 'acornfsextract is not installed')
+    def test_nonempty_dfs_catalogue_is_verified_before_promotion(self):
+        disk = bytearray(204800)
+        disk[:8] = b'TESTDISC'
+        disk[256:260] = b'    '
+        disk[262:264] = (800).to_bytes(2, 'big')
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'upload'
+            for populated in (False, True):
+                with self.subTest(populated=populated):
+                    if populated:
+                        disk[261] = 8
+                        disk[8:16] = b'HELLO  $'
+                        disk[268:270] = (5).to_bytes(2, 'little')
+                        disk[271] = 2
+                        disk[512:517] = b'hello'
+                    image.write_bytes(disk)
+                    worker, details = self.identify(image)
+                    if populated:
+                        self.assertEqual(details['detected'], 'dfs')
+                        self.assertTrue(details['dfs_catalogue_verified'])
+                        worker.api.queue_analysis.assert_called_once_with('art', 'partition_detect')
+                    else:
+                        self.assertEqual(details['detected'], 'unknown')
+                        worker.api.queue_analysis.assert_not_called()
 
 
 class TestImageEvidence(unittest.TestCase):

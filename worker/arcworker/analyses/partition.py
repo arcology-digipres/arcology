@@ -9,6 +9,7 @@ ARMlock-protected ADFS discs) on the resulting partitions.
 
 import json
 import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from arcology_shared.enums import AnalysisType, ArtefactType
@@ -22,8 +23,8 @@ from ..tools import (
     detect_format_file_cmd,
     detect_partitions_sfdisk,
 )
-from ..tools.acorn import acorn_volume_format, probe_acorn_volumes
-from ..tools.filesystems import EvidenceLevel, Identification, identify_filesystem
+from ..tools.acorn import acorn_volume_format, probe_acorn_volumes, verify_dfs_catalogue
+from ..tools.filesystems import EvidenceLevel, Identification, identify_filesystem, signature_candidates
 from ._common import analysis_handler
 from ._protections import queue_extraction_or_protection_remove
 
@@ -53,7 +54,12 @@ def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str)
         partition['container_format'] = decision.selected.container_format if decision.selected else None
 
 
-def probe_disk_layout(input_path: Path, filesystem_hint: str = '') -> tuple[list[dict], Identification | None, dict]:
+# FORMAT_IDENTIFY also runs on light workers and on uploads with no disk evidence.
+_FORMAT_PROBE_TIMEOUT = 5
+
+
+def probe_disk_layout(input_path: Path, filesystem_hint: str = '', *,
+                      unknown_upload: bool = False) -> tuple[list[dict], Identification | None, dict]:
     """Check partition tables and whole-volume filesystems without carving or registering files."""
     results = {}
     detected_partitions = []
@@ -80,20 +86,40 @@ def probe_disk_layout(input_path: Path, filesystem_hint: str = '') -> tuple[list
 
     identification = None
     if not detected_partitions:
-        volume_result = probe_acorn_volumes(input_path)
+        signatures = signature_candidates(input_path, require_volume=unknown_upload)
+        if unknown_upload:
+            if input_path.stat().st_size < 512 or (signatures[0] and not adfs_result.get('adfs_detected')):
+                volume_result = {'success': False, 'probe_status': 'skipped'}
+            else:
+                volume_result = probe_acorn_volumes(input_path, timeout=_FORMAT_PROBE_TIMEOUT)
+        else:
+            volume_result = probe_acorn_volumes(input_path)
         results['acorn_volumes'] = volume_result
         identification = identify_filesystem(
             input_path, hints=(filesystem_hint,), adfs_result=adfs_result,
-            volume_result=volume_result,
+            volume_result=volume_result, signatures=signatures,
         )
         results['identification'] = identification.details()
 
     # A table describes address ranges, never a filesystem. Whole-volume
     # signature/structural evidence can disprove an apparent stale PC table.
-    if identification is not None and not (
-        identification.selected and identification.selected.level >= EvidenceLevel.SIGNATURE
-    ):
-        sfdisk_result = detect_partitions_sfdisk(input_path)
+    if (identification is not None
+            and not (identification.selected and identification.selected.level >= EvidenceLevel.SIGNATURE)):
+        if unknown_upload:
+            size = input_path.stat().st_size
+            if size < 512:
+                return detected_partitions, identification, results
+            try:
+                sfdisk_result = detect_partitions_sfdisk(input_path, timeout=_FORMAT_PROBE_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                sfdisk_result = {'success': False, 'error': 'Partition table probe timed out'}
+            if sfdisk_result['success'] and any(
+                p['start_byte'] <= 0 or p['start_byte'] + p['size_bytes'] > size
+                for p in sfdisk_result['partitions']
+            ):
+                sfdisk_result = {**sfdisk_result, 'success': False, 'incomplete': True}
+        else:
+            sfdisk_result = detect_partitions_sfdisk(input_path)
         results['sfdisk'] = sfdisk_result
         if sfdisk_result['success']:
             detected_partitions = sfdisk_result['partitions']
@@ -101,6 +127,10 @@ def probe_disk_layout(input_path: Path, filesystem_hint: str = '') -> tuple[list
                 'source': 'sfdisk',
                 'reason': 'Accepted partition boundaries take priority over weak whole-image evidence',
             }
+        elif unknown_upload and identification.filesystem == 'dfs':
+            volumes = results['acorn_volumes']['volumes']
+            if all(not v.get('directory_warnings') for v in volumes):
+                results['dfs_catalogue_verified'] = verify_dfs_catalogue(input_path, timeout=_FORMAT_PROBE_TIMEOUT)
 
     return detected_partitions, identification, results
 
