@@ -10,81 +10,125 @@ A digital artefact catalogue for retrocomputing collections, built on Flask.
 - **Link to external systems** (Koillection, Collective Access, etc.)
 - **Browse extracted file listings** from disk images
 - **Identify known files** using hash databases
-- **REST API** for integration with tools
+- **REST API** for integration with tools. See the [OpenAPI reference](doc/openapi.yaml).
 - **User authentication** with Flask-Login
 
-## Quick Start with Docker
+## Quick start with Docker
 
-The worker image builds tools from private GitHub repositories. Build it
-using one of the credential options below before starting the stack.
+Use a Git checkout of Arcology with Docker, the Docker Compose plugin, and
+Python 3 installed. The analysis worker needs a Linux host with Landlock ABI 3 or later
+(upstream Linux 6.2+). The worker build also needs read access to the private
+GitHub tool repositories and their private submodules.
+See [minimum versions](#minimum-versions) for host requirements.
 
-The analysis worker requires a Linux host with **Landlock ABI 3 or newer**
-(upstream Linux **6.2+**). See the [minimum versions](#minimum-versions) below
-before starting workers; containers use the host kernel.
+### Configure the stack
 
-```bash
-# Clone/extract the project
-cd arcology
-
-# Create data directories
-mkdir -p data/uploads data/outputs data/db data/chunks
-
-# Build with a GitHub key loaded in your local SSH agent
-docker compose build --ssh default
-docker compose up -d
-
-# Watch logs
-docker compose logs -f
-
-# Access at http://localhost:8000
-```
-
-### Docker Commands
+From the repository root, create the data directories and configure a fresh
+`.env` for the bundled PostgreSQL service. If you already have a `.env` file,
+keep it and check that it sets `SQLALCHEMY_DATABASE_URI`, `SECRET_KEY`, and
+`WORKER_API_KEY`.
 
 ```bash
-# Build containers (required after code changes)
-docker compose build --ssh default
+mkdir -p data/uploads data/outputs data/db data/chunks data/jinja_cache
 
-# Start services
-docker compose up -d
-
-# Start with multiple analysis workers
-docker compose up -d --scale worker=4
-
-# View logs
-docker compose logs -f web      # Web app logs
-docker compose logs -f worker   # Worker logs
-
-# Restart after changes
-docker compose build --ssh default
-docker compose up --force-recreate -d
-
-# Stop everything
-docker compose down
-
-# Stop and remove volumes (WARNING: deletes data)
-docker compose down -v
+if [ ! -e .env ]; then
+  (
+    umask 077
+    cp .env.example .env
+    printf '%s\n' 'SQLALCHEMY_DATABASE_URI=postgresql://arcology_user:arcology_password@db/arcology' >> .env
+    python3 -c 'import secrets; print(f"SECRET_KEY={secrets.token_urlsafe(32)}"); print(f"WORKER_API_KEY=wrk_{secrets.token_urlsafe(32)}")' >> .env
+  )
+fi
 ```
 
-### Build the worker with a GitHub token
+`SECRET_KEY` keeps login sessions valid across container restarts.
+`WORKER_API_KEY` is the shared secret for worker authentication. Docker Compose
+reads the same value from `.env` for the web and worker services.
 
-Export `ARCOLOGY_BUILD_GITHUB_TOKEN` in your shell from your credential store.
-Use a token with read access to the private tool repositories and any private
-GitHub submodules. The override grants the secret to the worker build only.
+### Build with SSH
+
+If your GitHub key is already loaded in your SSH agent, forward the agent to
+the build.
+
+```bash
+docker compose build --ssh default
+```
+
+If `SSH_AUTH_SOCK` is unset or the agent has no keys, start a temporary agent
+for the build. The agent exits when the command finishes.
+
+```bash
+ssh-agent sh -c 'ssh-add && docker compose build --ssh default'
+```
+
+If your GitHub key has a custom filename, pass its path to `ssh-add`. Replace
+`~/.ssh/github_ed25519` with the path to your key.
+
+```bash
+ssh-agent sh -c 'ssh-add ~/.ssh/github_ed25519 && docker compose build --ssh default'
+```
+
+### Build with a GitHub token
+
+To build using HTTPS authentication, export `ARCOLOGY_BUILD_GITHUB_TOKEN` from
+your credential store with read access to the private repositories and
+submodules. The Compose override passes the token to the worker build as a
+build secret.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.build-token.yml build
-docker compose up -d
 ```
 
-For a standalone build, use
-`docker build --secret id=github_token,env=ARCOLOGY_BUILD_GITHUB_TOKEN -t arcology-worker -f worker/Dockerfile .`
-or replace the secret flag with `--ssh default`. The token takes precedence if
-both are supplied. Use `--no-cache` when checking whether credentials work on a
-cold build.
+If you are signed in to GitHub CLI with an account that has the required access,
+you can pass its token to Compose for this build.
 
-See [doc/ADMIN_COMMANDS.md](doc/ADMIN_COMMANDS.md) for admin CLI commands
-(rebuild-search-index, rescan-hashes, reanalyse, etc.).
+```bash
+(
+  build_token="$(gh auth token --hostname github.com)" &&
+    ARCOLOGY_BUILD_GITHUB_TOKEN="$build_token" \
+      docker compose -f docker-compose.yml -f docker-compose.build-token.yml build
+)
+```
+
+For a standalone worker build, use the following command with the exported
+token. To use an SSH agent, replace the `--secret` option and its argument
+with `--ssh default`. The token takes precedence if both are supplied.
+Add `--no-cache` to check that credentials work without cached image layers.
+
+```bash
+docker build --secret id=github_token,env=ARCOLOGY_BUILD_GITHUB_TOKEN \
+  -t arcology-worker -f worker/Dockerfile .
+```
+
+### Start Arcology
+
+After the build succeeds, start the services and create an administrator account
+when prompted. Use a password of at least 12 characters.
+
+```bash
+docker compose up -d --wait
+docker compose exec web flask create-admin
+```
+
+Sign in at [http://localhost:8000](http://localhost:8000).
+For help managing a collection, see the [user guide](doc/USER_GUIDE.md).
+
+### Manage the stack
+
+```bash
+# Start with multiple analysis workers
+docker compose up -d --scale worker=4
+
+# Follow the web and worker logs
+docker compose logs -f web worker
+
+# Stop and remove the containers
+docker compose down
+```
+
+After changing the code, rebuild with SSH or a GitHub token and run
+`docker compose up -d` to pick up the new images. For maintenance tasks such as
+rebuilding the search index, see the [administration commands](doc/ADMIN_COMMANDS.md).
 
 ### Minimum versions
 
@@ -172,29 +216,13 @@ docker run --rm -p 127.0.0.1:8080:8080 --network arcology_default adminer
 Access at http://localhost:8080 — connect with server `db`, username
 `arcology_user`, database `arcology`.
 
-### Production Configuration
-
-Set a persistent `SECRET_KEY` to avoid losing user sessions on restart:
-
-```bash
-python3 -c 'import secrets; print(f"SECRET_KEY={secrets.token_urlsafe(32)}")' >> .env
-```
-
-If `SECRET_KEY` is not set (or left at the default placeholder), Arcology generates a random key at startup and logs a warning. Sessions will not survive a restart in that case.
-
-### Worker API Key
-
-Workers authenticate to the web API using a pre-shared key. You must generate one and set it on **both** the web and worker containers before starting the stack:
-
-```bash
-python3 -c 'import secrets; print(f"WORKER_API_KEY=wrk_{secrets.token_urlsafe(32)}")' >> .env
-```
-
-Both services read `WORKER_API_KEY` from the `.env` file automatically via Docker Compose. The worker will refuse to start if this variable is not set. Admins can view the configured key in the Admin panel (useful for adding additional workers later).
-
 ### Configuration Options
 
-Arcology can be configured via environment variables. Create a `.env` file or set environment variables in docker-compose.yml:
+Set web and task runner options in `.env`. For worker options, set the variables
+under `services.worker.environment` in `docker-compose.yml` or a Compose override.
+Compose passes variables from `.env` to the worker when the service explicitly
+references them, as it does for `WORKER_API_KEY`. See the full template in
+[`.env.example`](.env.example).
 
 #### Archive Extraction
 
@@ -209,14 +237,8 @@ When an archive contains nested archives (e.g., ZIP within ZIP within ZIP), extr
 #### Other Settings
 
 ```bash
-# Flask configuration
-SECRET_KEY=<your-secret-key>      # Generate with: python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
-
-# Worker authentication (required - set on both web and worker containers)
-WORKER_API_KEY=<your-worker-key>  # Generate with: python3 -c 'import secrets; print(f"wrk_{secrets.token_urlsafe(32)}")'
-
 # Worker configuration (usually auto-configured in Docker)
-ARCOLOGY_API=http://web:8000/api  # API endpoint URL
+ARCOLOGY_API=http://web:8000/api  # Base URL used by the analysis worker
 UPLOAD_DIR=/data/uploads          # Uploaded files directory
 OUTPUT_DIR=/data/outputs          # Analysis outputs directory
 POLL_INTERVAL=10                  # Ceiling of the idle poll backoff (seconds)
@@ -239,7 +261,7 @@ pip install -r requirements.txt
 
 # Copy and edit config
 cp myapp/myapp.cfg.example myapp/myapp.cfg
-# Edit myapp/myapp.cfg - set SECRET_KEY
+# Set SECRET_KEY and SQLALCHEMY_DATABASE_URI for your local database
 
 # Apply database migrations
 flask db upgrade
@@ -251,7 +273,8 @@ flask create-admin
 python -m myapp
 ```
 
-Visit http://localhost:5000
+Open [http://localhost:5000](http://localhost:5000). See the
+[developer notes](doc/DEVELOPING.md) for more development tasks.
 
 ## CLI Client (`arco`)
 
@@ -331,7 +354,8 @@ arco hashdb generate-riscos --item <uuid> --db-name "Apps" --output apps.json \
 # default; --no-merge-duplicates keeps them separate.
 ```
 
-Run `arco --help` or `arco <command> --help` for full usage details.
+Run `arco --help` or `arco <command> --help` for usage details. See the
+[CLI guide](doc/CLI.md) for configuration, commands, and examples.
 
 ## Project Structure
 
@@ -379,22 +403,3 @@ Each derived artefact (e.g., decoded IMG from SCP) triggers its own analysis cha
 - **Greaseweazle** (gw) - Sector image conversion
 - **acornfsextract** - Acorn DFS, ADFS, and FileStore AFS filesystem extraction
 - **7z** - DOS/FAT/ISO extraction
-
-## API Endpoints
-
-- `GET /api/health` - Health check (unauthenticated; returns `{"status":"healthy"}`)
-- `GET/POST /api/items` - List/create items
-- `GET/PUT/DELETE /api/items/{id}` - Item operations
-- `POST /api/items/{id}/artefacts` - Add artefact
-- `POST /api/items/{id}/artefacts/upload` - Upload artefact file (multipart)
-- `GET/DELETE /api/artefacts/{id}` - Get/delete artefact
-- `GET /api/artefacts/{id}/download` - Download file
-- `POST /api/artefacts/{id}/analysis` - Queue analysis
-- `GET /api/outputs/{filename}` - Get analysis output (visualisation, etc.)
-- `GET /api/analysis/pending` - Get pending jobs (for worker)
-- `PUT /api/analysis/{id}` - Claim job or post result (for worker)
-- `GET /api/platforms` - List platforms
-- `GET /api/categories` - List categories
-- `GET /api/tags` - List tags
-- `GET /api/lookup?system=…&ref=…` - Find item by external system reference
-- `GET /api/hash-lookup?md5=…` or `?sha1=…` - Find known files by hash
