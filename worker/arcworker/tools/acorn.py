@@ -1,6 +1,7 @@
 """Structured, multi-volume Acorn filesystem extraction."""
 
 import json
+import subprocess
 from pathlib import Path
 from ..exceptions import JobCancelledException
 from .base import exception_result, run_tool_with_output, tool_result
@@ -67,12 +68,12 @@ def _identify_subformat(volumes: list[dict], input_path: Path, *,
     return volumes
 
 
-def probe_acorn_volumes(input_path: Path) -> dict:
+def probe_acorn_volumes(input_path: Path, *, timeout: int | None = None) -> dict:
     process_output = None
     try:
         result, process_output = run_tool_with_output([
             'acornfsextract', 'info', str(input_path), '--format', 'json',
-        ], write_dirs=())
+        ], timeout=timeout, write_dirs=())
         if result.returncode:
             # The CLI reserves 2 for an unrecognised image. Operational
             # failures (including signals) must not masquerade as no evidence.
@@ -97,6 +98,22 @@ def probe_acorn_volumes(input_path: Path) -> dict:
                                   process_output=process_output)
         result['probe_status'] = 'error'
         return result
+
+
+def verify_dfs_catalogue(input_path: Path, *, timeout: int) -> bool:
+    """Require a non-empty DFS catalogue with every file readable."""
+    try:
+        result, _ = run_tool_with_output([
+            'acornfsextract', 'verify', str(input_path), '--format', 'json',
+        ], timeout=timeout, write_dirs=())
+        if result.returncode:
+            return False
+        volumes = json.loads(result.stdout)
+        return bool(volumes and all(
+            volume['partition'] == 'DFS' and volume['unreadable'] == 0 for volume in volumes
+        ) and any(volume['files'] > 0 for volume in volumes))
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return False
 
 
 def extract_acorn(input_path: Path, output_dir: Path) -> dict:

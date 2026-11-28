@@ -15,6 +15,8 @@ Covers:
 
 import json
 from pathlib import Path
+from zipfile import is_zipfile
+from arcology_shared.archive_formats import ArchiveType
 from arcology_shared.artefact_types import COMPRESSED_RAW_SECTOR_BY_SUFFIX
 from arcology_shared.content_categories import ContentCategory, classify_content
 from arcology_shared.enums import AnalysisType, ArtefactType
@@ -203,12 +205,17 @@ def process_format_identify(self, analysis: dict, artefact: dict, work_dir: Path
         )
         return
 
-    # Archive magic detection: catch files uploaded without a recognised
-    # extension (e.g. a bare X-Files or TBAFS archive with no ".b23"/".b21"
-    # suffix).  Uses the same signature table as the extraction pipeline so
-    # every archive type that can be extracted is also detectable here.
+    # ZIP has an end record we can check cheaply. Other archive prefixes
+    # remain tentative until we have checked for stronger disk evidence.
     sniffed = self._sniff_archive_magic(input_path)
-    if sniffed is not None:
+    confirmed_zip = sniffed is ArchiveType.ZIP and is_zipfile(input_path)
+    partitions, identification, disk_results = ([], None, {}) if confirmed_zip else probe_disk_layout(
+        input_path, unknown_upload=True,
+    )
+    selected = identification.selected if identification else None
+    verified_dfs = disk_results.get('dfs_catalogue_verified', False)
+    disk_found = bool(partitions or verified_dfs or (selected and selected.level >= EvidenceLevel.SIGNATURE))
+    if sniffed is not None and not disk_found:
         self.api.queue_analysis(
             artefact['uuid'],
             AnalysisType.ARCHIVE_EXTRACT.value,
@@ -221,12 +228,12 @@ def process_format_identify(self, analysis: dict, artefact: dict, work_dir: Path
         )
         return
 
-    partitions, identification, disk_results = probe_disk_layout(input_path)
-    selected = identification.selected if identification else None
     details = {'detected': 'unknown'}
     if identification:
         details['identification'] = disk_results['identification']
-    if partitions or (selected and selected.level >= EvidenceLevel.SIGNATURE):
+    if verified_dfs:
+        details['dfs_catalogue_verified'] = True
+    if disk_found:
         compression_format = (self._decompression_info or {}).get('compression_format')
         artefact_type = COMPRESSED_RAW_SECTOR_BY_SUFFIX.get(compression_format, ArtefactType.RAW_SECTOR)
         if partitions:
@@ -256,10 +263,14 @@ def process_format_identify(self, analysis: dict, artefact: dict, work_dir: Path
         )
         return
 
-    # No format recognised.
+    incomplete = disk_results.get('sfdisk', {}).get('incomplete') or (
+        identification and any(probe['status'] == 'incomplete' for probe in identification.probes)
+    )
+    if incomplete:
+        details['incomplete_disk'] = True
     self.complete_analysis(
         analysis_id,
-        summary='Format not identified',
+        summary='Disk structures found without a complete volume' if incomplete else 'Format not identified',
         details=json.dumps(details)
     )
 

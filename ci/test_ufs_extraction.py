@@ -98,6 +98,21 @@ class TestUfsFormatIdentification(unittest.TestCase):
                     self.assertEqual(details['detected'], 'ufs')
 
 
+    def test_superblock_without_root_inode_is_incomplete_for_promotion(self):
+        from worker.arcworker.tools.filesystems import signature_candidates
+
+        image_data = make_image()
+        root_inode = 16384 + 2 * 128
+        image_data[root_inode:root_inode + 128] = bytes(128)
+        with tempfile.TemporaryDirectory() as scratch:
+            image = Path(scratch) / 'image'
+            image.write_bytes(image_data)
+            candidates, probes = signature_candidates(image, require_volume=True)
+            self.assertFalse(candidates)
+            self.assertIn({'probe': 'ufs1_superblock', 'status': 'incomplete'}, probes)
+            self.assertEqual(signature_candidates(image)[0][0].filesystems, ('ufs',))
+
+
 class TestUfsAdapter(unittest.TestCase):
     def test_extensionless_text_is_detected_queued_and_converted(self):
         from arcology_shared.content_categories import ContentCategory, present_content_categories

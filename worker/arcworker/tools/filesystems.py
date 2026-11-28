@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from enum import IntEnum
 from pathlib import Path
+from typing import BinaryIO
 from .partition import detect_acorn_adfs, detect_fat_filesystem
 
 
@@ -213,46 +214,122 @@ def partition_type_metadata(scheme: str, value: str, *, source: str = 'type_fiel
             'description': description, 'filesystem_hints': list(hints)}
 
 
-def signature_candidates(path: Path) -> tuple[list[Candidate], list[dict]]:
-    """Read a bounded header once; every registered signature probe sees it."""
+def _volume_structures_present(fs: str, stream: BinaryIO, boot: bytes, iso: bytes, size: int) -> bool:
+    """Validate enough of a volume to promote an otherwise unknown upload."""
+    sector_size = int.from_bytes(boot[11:13], 'little')
+    if fs == 'ntfs':
+        sectors = int.from_bytes(boot[40:48], 'little')
+        cluster_size = sector_size * boot[13]
+        mft = int.from_bytes(boot[48:56], 'little') * cluster_size
+        if not cluster_size <= mft <= sectors * sector_size - 512 or sectors * sector_size > size:
+            return False
+        stream.seek(mft)
+        return stream.read(4) == b'FILE'
+    if fs.startswith('fat'):
+        sectors = int.from_bytes(boot[19:21], 'little') or int.from_bytes(boot[32:36], 'little')
+        if sectors * sector_size > size:
+            return False
+        stream.seek(int.from_bytes(boot[14:16], 'little') * sector_size)
+        return stream.read(2) == bytes((boot[21], 0xff))
+
+    # The ISO primary volume descriptor includes the size, block size and root
+    # directory record in both byte orders. Require the full descriptor and
+    # an addressable root directory, including for images with trailing padding.
+    if len(iso) != 2048:
+        return False
+    blocks = int.from_bytes(iso[80:84], 'little')
+    block_size = int.from_bytes(iso[128:130], 'little')
+    root = iso[156:190]
+    root_block = int.from_bytes(root[2:6], 'little')
+    root_size = int.from_bytes(root[10:14], 'little')
+    if not (
+        blocks == int.from_bytes(iso[84:88], 'big')
+        and block_size == int.from_bytes(iso[130:132], 'big')
+        and block_size in (512, 1024, 2048)
+        and root[0] == 34 and root[25] & 2 and root[32:34] == b'\x01\x00'
+        and root_block == int.from_bytes(root[6:10], 'big')
+        and root_size == int.from_bytes(root[14:18], 'big')
+        and root_block > 0 and root_size >= 34
+        and root_block * block_size + root_size <= blocks * block_size <= size
+    ):
+        return False
+    stream.seek(root_block * block_size)
+    first_record = stream.read(34)
+    return (len(first_record) == 34 and first_record[0] >= 34
+            and first_record[25] & 2 and first_record[32:34] == b'\x01\x00')
+
+
+def _ufs1_status(stream: BinaryIO, header: bytes, size: int, require_volume: bool) -> str:
+    byteorder = next((order for order in ('little', 'big')
+                      if len(header) == 1376 and int.from_bytes(header[1372:1376], order) == 0x11954), None)
+    if byteorder is None:
+        return 'no_match'
+
+    def word(offset):
+        return int.from_bytes(header[offset:offset + 4], byteorder)
+
+    block, fragment = word(48), word(52)
+    length = word(36) * fragment
+    if not (4096 <= block <= 65536 and block & (block - 1) == 0
+            and 512 <= fragment <= block and fragment & (fragment - 1) == 0
+            and word(56) == block // fragment <= 8 and word(44) > 0
+            and word(184) > 0 and word(188) > 0
+            and word(120) == block // 128 and word(116) == block // 4
+            and length >= 16384):
+        return 'invalid'
+    if length > size:
+        return 'incomplete' if require_volume else 'invalid'
+    if require_volume:
+        # UFS1 root inode 2 is in the inode block of cylinder group zero.
+        inode_offset = word(16) * fragment + 2 * 128
+        if not 8192 <= inode_offset <= length - 128:
+            return 'incomplete'
+        stream.seek(inode_offset)
+        inode = stream.read(128)
+        mode = int.from_bytes(inode[:2], byteorder)
+        first_directory_block = int.from_bytes(inode[40:44], byteorder) * fragment
+        if (len(inode) != 128 or mode & 0o170000 != 0o040000
+                or not 0 < first_directory_block <= length - fragment):
+            return 'incomplete'
+    return 'match'
+
+
+def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[list[Candidate], list[dict]]:
+    """Read bounded signatures, with additional structure checks for unknown uploads."""
+    candidates, outcomes = [], []
     try:
+        size = path.stat().st_size
         with path.open('rb') as stream:
             boot = stream.read(512)
             stream.seek(0x8000)
-            iso = stream.read(7)
+            iso = stream.read(2048 if require_volume else 7)
             stream.seek(8192)
-            ufs = stream.read(1376)
+            ufs_status = _ufs1_status(stream, stream.read(1376), size, require_volume)
+            if ufs_status != 'no_match':
+                outcomes.append({'probe': 'ufs1_superblock', 'status': ufs_status})
+            if ufs_status == 'match':
+                candidates.append(Candidate(('ufs',), EvidenceLevel.SIGNATURE, 'ufs1_superblock',
+                                            ('UFS1 magic and consistent superblock geometry',),
+                                            container_format='UFS1/FFS'))
+            for probe in SIGNATURE_PROBES:
+                fs = probe.inspect(boot, iso[:7])
+                if not fs:
+                    status = 'no_match'
+                elif require_volume and not _volume_structures_present(fs, stream, boot, iso, size):
+                    status = 'incomplete'
+                else:
+                    status = 'match'
+                    candidates.append(Candidate((fs,), EvidenceLevel.SIGNATURE, probe.name, probe.evidence))
+                outcomes.append({'probe': probe.name, 'status': status})
     except OSError as exc:
         return [], [{'probe': 'headers', 'status': 'error', 'error': str(exc)}]
-    candidates, outcomes = [], []
-    byteorder = next((order for order in ('little', 'big')
-                      if len(ufs) == 1376 and int.from_bytes(ufs[1372:1376], order) == 0x11954), None)
-    if byteorder:
-        def word(offset):
-            return int.from_bytes(ufs[offset:offset + 4], byteorder)
-        block, fragment = word(48), word(52)
-        valid = (4096 <= block <= 65536 and block & (block - 1) == 0
-                 and 512 <= fragment <= block and fragment & (fragment - 1) == 0
-                 and word(56) == block // fragment <= 8 and word(44) > 0
-                 and word(184) > 0 and word(188) > 0
-                 and word(120) == block // 128 and word(116) == block // 4
-                 and 16384 <= word(36) * fragment <= path.stat().st_size)
-        outcomes.append({'probe': 'ufs1_superblock', 'status': 'match' if valid else 'invalid'})
-        if valid:
-            candidates.append(Candidate(('ufs',), EvidenceLevel.SIGNATURE, 'ufs1_superblock',
-                                        ('UFS1 magic and consistent superblock geometry',),
-                                        container_format='UFS1/FFS'))
-    for probe in SIGNATURE_PROBES:
-        fs = probe.inspect(boot, iso)
-        outcomes.append({'probe': probe.name, 'status': 'match' if fs else 'no_match'})
-        if fs:
-            candidates.append(Candidate((fs,), EvidenceLevel.SIGNATURE, probe.name, probe.evidence))
     return candidates, outcomes
 
 
 def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
                         adfs_result: dict | None = None,
-                        volume_result: dict | None = None) -> Identification:
+                        volume_result: dict | None = None,
+                        signatures: tuple[list[Candidate], list[dict]] | None = None) -> Identification:
     """Collect evidence from all filesystem families, then resolve once.
 
     Optional adapter results let the partition handler reuse metadata probes.
@@ -261,7 +338,7 @@ def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
     """
     from .acorn import acorn_volume_format, probe_acorn_volumes
 
-    candidates, outcomes = signature_candidates(path)
+    candidates, outcomes = signature_candidates(path) if signatures is None else signatures
     adfs = detect_acorn_adfs(path) if adfs_result is None else adfs_result
     outcomes.append({'probe': 'filecore', 'status': (
         'error' if adfs.get('error') else 'match' if adfs.get('adfs_detected') else 'no_match'
