@@ -9,7 +9,7 @@ import os
 import re
 import struct
 import subprocess
-import tarfile
+import sys
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -19,65 +19,24 @@ from ..exceptions import JobCancelledException
 from ..utils.text import decode_riscos_latin1, fix_riscos_c1_filenames, normalize_extracted_filenames
 from .base import run_tool, run_tool_with_output, tool_result
 from .process import sandboxed_process
+from .tar_extract import validate_entry_path as _validate_entry_path
 
 
-def _validate_entry_path(name: str, fmt: str) -> None:
-    """Raise ValueError if *name* is absolute or contains '..' components."""
-    portable_name = name.replace('\\', '/')
-    parts = portable_name.split('/')
-    # os.path.isabs() only recognises paths for the worker's host OS.  Archive
-    # member names can use either separator and may contain a Windows drive
-    # prefix even though extraction happens on Linux.
-    if (
-        portable_name.startswith('/')
-        or re.match(r'^[A-Za-z]:', portable_name)
-        or '..' in parts
-    ):
-        raise ValueError(f'Unsafe path in {fmt} archive: {name!r}')
-
-
-def _check_archive_paths(input_path: Path, fmt: str) -> None:
-    """Reject the archive if any entry contains an unsafe path or link target.
-
-    Uses Python's built-in zipfile / tarfile readers so the check happens before
-    any external tool runs and cannot be bypassed by a crafted archive.
-
-    Raises:
-        ValueError: If a path-traversal entry, or an unsafe symlink/hardlink target,
-                    is found.
-    """
-    if fmt == 'zip':
-        try:
-            with zipfile.ZipFile(input_path) as zf:
-                for zi in zf.infolist():
-                    name = zi.filename
-                    _validate_entry_path(name, 'ZIP')
-                    # Reject symlink entries.  Unix-originated ZIPs encode the file mode in
-                    # the upper 16 bits of external_attr; S_IFLNK == 0o120000.  A zero mode
-                    # means the ZIP was created on Windows and is not a symlink.
-                    mode = (zi.external_attr >> 16) & 0xFFFF
-                    if mode and (mode & 0o170000) == 0o120000:
-                        raise ValueError(f'Symlink entry in ZIP archive: {name!r}')
-        except zipfile.BadZipFile:
-            # Python's zipfile rejects some valid vendor-specific extra fields,
-            # most commonly 0x4341 (Acorn/SparkFS RISC OS metadata), raising
-            # BadZipFile even though the archive is structurally sound and
-            # extractable by unzip/7z.  Fall back to 7z for path validation so
-            # these legitimate archives are not silently rejected.
-            _check_7z_paths(input_path)
-    elif fmt == 'tar':
-        try:
-            with tarfile.open(input_path) as tf:
-                for m in tf.getmembers():
-                    _validate_entry_path(m.name, 'TAR')
-                    # Also validate symlink and hardlink targets so that a relative link
-                    # like '../../etc/passwd' cannot escape the extraction directory.
-                    if m.issym() or m.islnk():
-                        _validate_entry_path(m.linkname, 'TAR link target')
-        except tarfile.TarError as e:
-            # A corrupt/truncated tarball must produce a failure result, not an
-            # unhandled exception that crashes the whole analysis job.
-            raise ValueError(f'Cannot read TAR archive: {e}') from e
+def _check_zip_paths(input_path: Path) -> None:
+    """Reject unsafe paths and symlinks before running the ZIP extractor."""
+    try:
+        with zipfile.ZipFile(input_path) as zf:
+            for zi in zf.infolist():
+                name = zi.filename
+                _validate_entry_path(name, 'ZIP')
+                # Unix-originated ZIPs encode the file mode in the upper 16 bits.
+                mode = (zi.external_attr >> 16) & 0xFFFF
+                if (mode & 0o170000) == 0o120000:
+                    raise ValueError(f'Symlink entry in ZIP archive: {name!r}')
+    except zipfile.BadZipFile:
+        # Python's zipfile rejects some valid vendor-specific extra fields,
+        # most commonly 0x4341 (Acorn/SparkFS RISC OS metadata).
+        _check_7z_paths(input_path)
 
 
 # Matches symlink-mode Unix permission strings (e.g. 'lrwxrwxrwx') or a
@@ -475,7 +434,7 @@ def extract_zip(input_path: Path, output_dir: Path) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        _check_archive_paths(input_path, 'zip')
+        _check_zip_paths(input_path)
     except ValueError as e:
         return _archive_error('unzip', str(e))
 
@@ -609,7 +568,7 @@ def extract_zip_riscos(input_path: Path, output_dir: Path) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     try:
-        _check_archive_paths(input_path, 'zip')
+        _check_zip_paths(input_path)
     except ValueError as e:
         return _archive_error('unzip', str(e))
 
@@ -646,43 +605,23 @@ def extract_zip_riscos(input_path: Path, output_dir: Path) -> dict[str, Any]:
 
 
 def extract_tar(input_path: Path, output_dir: Path, archive_type: str = 'tar') -> dict[str, Any]:
-    """
-    Extract TAR archive (optionally compressed).
-
-    Args:
-        input_path: Path to TAR file
-        output_dir: Directory to extract to
-        archive_type: Type of TAR archive ('tar', 'tar_gz', 'tar_bz2', 'tar_xz')
-
-    Returns:
-        Result dict with success status
-    """
+    """Extract files and directories from a TAR archive, optionally compressed."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Determine compression flag
-    compression_flags = {
-        'tar': [],
-        'tar_gz': ['-z'],
-        'tar_bz2': ['-j'],
-        'tar_xz': ['-J']
-    }
+    mode = {'tar_gz': 'r:gz', 'tar_bz2': 'r:bz2', 'tar_xz': 'r:xz'}.get(archive_type, 'r:*')
+    extractor = Path(__file__).with_name('tar_extract.py')
+    cmd = [sys.executable, str(extractor), str(input_path), str(output_dir), mode]
+    result, output = run_tool_with_output(cmd, write_dirs=(output_dir,))
+    if result.returncode != 0:
+        error = output['stderr'].strip().splitlines()
+        return _archive_error('tar', error[0] if error else 'TAR extraction failed', output)
 
-    flags = compression_flags.get(archive_type, [])
-
-    try:
-        _check_archive_paths(input_path, 'tar')
-    except ValueError as e:
-        return _archive_error('tar', str(e))
-
-    # GNU tar rejects entries with leading '/' by default.
-    cmd = ['tar'] + flags + ['-xf', str(input_path), '-C', str(output_dir)]
-
-    return _run_extraction_command(
-        tool='tar',
-        cmd=cmd,
-        output_dir=output_dir,
-        summary='Extracted {file_count} files from TAR archive',
-        assert_confined=True,
+    finalize_error = _finalize_extraction(output_dir, assert_confined=True)
+    if finalize_error:
+        return _archive_error('tar', finalize_error, output)
+    file_count = _count_extracted_files(output_dir)
+    return _archive_success(
+        'tar', f'Extracted {file_count} files from TAR archive', file_count, output
     )
 
 
