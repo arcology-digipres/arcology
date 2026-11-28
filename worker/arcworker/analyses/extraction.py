@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 from arcology_shared.archive_formats import ArchiveType, get_archive_info
+from arcology_shared.artefact_types import COMPRESSED_RAW_SECTOR_BY_SUFFIX
 from arcology_shared.bundle import BUNDLE_MARKER, is_sidecar_name
 from arcology_shared.content_categories import (
     ContentCategory,
@@ -183,17 +184,6 @@ _PROMOTABLE_EXTENSIONS = {
     '.iso': ArtefactType.ISO,
 }
 
-# Compressor suffixes wrapping a raw-sector image, mapped to the matching
-# compressed raw-sector ArtefactType.  This lets a compressed disk image
-# extracted from a ZIP/sidecar bundle (e.g. ``drive.dd.zst``) be promoted and
-# analysed exactly like a directly-uploaded one — the compressed type's
-# PARTITION_DETECT decompresses it transparently before analysis.
-_PROMOTABLE_COMPRESSORS = {
-    '.zst': ArtefactType.DD_ZST,
-    '.gz':  ArtefactType.DD_GZ,
-    '.bz2': ArtefactType.DD_BZ2,
-}
-
 # Raw-sector base extensions eligible for the compressed-image promotion above.
 _RAW_SECTOR_PROMOTABLE = frozenset(
     ext for ext, atype in _PROMOTABLE_EXTENSIONS.items()
@@ -211,7 +201,7 @@ def _promotable_artefact_type(filename: str):
     is ignored.  Plain extensions fall back to ``_PROMOTABLE_EXTENSIONS``.
     """
     p = Path(filename.lower())
-    compressor_type = _PROMOTABLE_COMPRESSORS.get(p.suffix)
+    compressor_type = COMPRESSED_RAW_SECTOR_BY_SUFFIX.get(p.suffix)
     if compressor_type is not None:
         if Path(p.stem).suffix in _RAW_SECTOR_PROMOTABLE:
             return compressor_type
@@ -227,13 +217,13 @@ def _is_compressed_disk_image(filename: str) -> bool:
     a generic single-file compressor — doing so would extract a full,
     uncompressed copy of the image into storage.
     """
-    return _promotable_artefact_type(filename) in _PROMOTABLE_COMPRESSORS.values()
+    return _promotable_artefact_type(filename) in COMPRESSED_RAW_SECTOR_TYPES
 
 
 def _image_base_name(filename: str) -> str:
     """Base name of a (compressed) disk image: ``drive.dd.zst`` → ``drive``."""
     p = Path(filename.lower())
-    if p.suffix in _PROMOTABLE_COMPRESSORS:
+    if p.suffix in COMPRESSED_RAW_SECTOR_BY_SUFFIX:
         p = Path(p.stem)
     return p.stem
 

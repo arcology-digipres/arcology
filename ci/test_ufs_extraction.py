@@ -71,6 +71,33 @@ def make_byte_name_image():
     return data
 
 
+class TestUfsFormatIdentification(unittest.TestCase):
+    def test_upload_without_disk_extension_queues_partition_detection(self):
+        from worker.arcworker.analyses.metadata import process_format_identify
+
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            image = root / 'a680v1'
+            image.write_bytes(make_image())
+            for decompression, artefact_type in (
+                (None, 'raw_sector'),
+                ({'compression_format': '.gz'}, 'raw_sector_gz'),
+            ):
+                with self.subTest(artefact_type=artefact_type):
+                    worker = MagicMock()
+                    worker.get_input_path.return_value = image
+                    worker._decompression_info = decompression
+                    worker._sniff_archive_magic.return_value = None
+                    worker.api.update_artefact_type.return_value = {'artefact_type': artefact_type}
+
+                    process_format_identify(worker, {'id': 1}, {'uuid': 'artefact'}, root)
+
+                    worker.api.update_artefact_type.assert_called_once_with('artefact', artefact_type)
+                    worker.api.queue_analysis.assert_called_once_with('artefact', 'partition_detect')
+                    details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
+                    self.assertEqual(details['detected'], 'ufs')
+
+
 class TestUfsAdapter(unittest.TestCase):
     def test_extensionless_text_is_detected_queued_and_converted(self):
         from arcology_shared.content_categories import ContentCategory, present_content_categories

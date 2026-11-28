@@ -4,8 +4,8 @@ Metadata-style analysis handlers.
 Covers:
   CHECKSUM_COMPUTE     — MD5/SHA256 hashes for the artefact file.
   METADATA_EXTRACT     — format-specific metadata (currently ISO 9660 PVD).
-  FORMAT_IDENTIFY      — sniff archive / FCFS images that lack the right
-                         filename, queue extraction or convert FCFS.
+  FORMAT_IDENTIFY      — sniff archives and disk images without
+                         recognised filename extensions.
   PRODUCT_RECOGNITION  — fold extracted files against hash-database product
                          definitions.
   RISCOS_MODULE_PARSE  — parse RISC OS relocatable modules (filetype FFA).
@@ -15,6 +15,7 @@ Covers:
 
 import json
 from pathlib import Path
+from arcology_shared.artefact_types import COMPRESSED_RAW_SECTOR_BY_SUFFIX
 from arcology_shared.content_categories import ContentCategory, classify_content
 from arcology_shared.enums import AnalysisType, ArtefactType
 from arcology_shared.fuzzyhash import compute_tlsh
@@ -34,6 +35,7 @@ from ..tools import (
     transcode_armovie_to_mp4,
 )
 from ..tools.extraction import convert_fcfs_to_raw
+from ..tools.filesystems import EvidenceLevel
 from ..tools.iso9660 import parse_iso9660_pvd
 from ._common import (
     analysis_handler,
@@ -41,6 +43,7 @@ from ._common import (
     scan_partition_files,
     transcode_cached,
 )
+from .partition import probe_disk_layout
 
 # Sanity cap on an ARMovie embedded poster sprite (a small RISC OS spritefile
 # thumbnail).  A header claiming more than this is corrupt/hostile, so we skip
@@ -141,6 +144,8 @@ def process_format_identify(self, analysis: dict, artefact: dict, work_dir: Path
       Converts to a raw sector image with fcfs2raw, then registers the
       result as a derived RAW_SECTOR artefact so that PARTITION_DETECT
       and FILE_EXTRACTION run automatically.
+    - Disk images identified by a decoded partition table or whole-volume
+      signature. The original artefact then enters the disk analysis pipeline.
     """
     analysis_id = analysis['id']
     input_path = self.get_input_path(artefact, work_dir)
@@ -216,11 +221,46 @@ def process_format_identify(self, analysis: dict, artefact: dict, work_dir: Path
         )
         return
 
+    partitions, identification, disk_results = probe_disk_layout(input_path)
+    selected = identification.selected if identification else None
+    details = {'detected': 'unknown'}
+    if identification:
+        details['identification'] = disk_results['identification']
+    if partitions or (selected and selected.level >= EvidenceLevel.SIGNATURE):
+        compression_format = (self._decompression_info or {}).get('compression_format')
+        artefact_type = COMPRESSED_RAW_SECTOR_BY_SUFFIX.get(compression_format, ArtefactType.RAW_SECTOR)
+        if partitions:
+            scheme = disk_results.get('sfdisk', {}).get('table_type') or disk_results['acorn_partitions']['scheme']
+            details.update(detected='partitioned_disk', partition_scheme=scheme)
+            summary = f'Identified a disk image with a {scheme} partition table'
+        else:
+            details['detected'] = identification.filesystem
+            summary = f'Identified as {selected.container_format or identification.filesystem}'
+            if identification.filesystem == 'iso9660':
+                artefact_type = ArtefactType.ISO
+
+        updated = self.api.update_artefact_type(artefact['uuid'], artefact_type.value)
+        if updated is None:
+            raise RuntimeError('Failed to update the disk image artefact type')
+        if updated['artefact_type'] == artefact_type.value:
+            if artefact_type is ArtefactType.ISO:
+                self.api.queue_analysis(artefact['uuid'], AnalysisType.METADATA_EXTRACT.value)
+            self.api.queue_analysis(artefact['uuid'], AnalysisType.PARTITION_DETECT.value)
+            summary += '. Queued partition detection.'
+        else:
+            summary += '. The artefact type override is active.'
+        self.complete_analysis(
+            analysis_id,
+            summary=summary,
+            details=json.dumps(details),
+        )
+        return
+
     # No format recognised.
     self.complete_analysis(
         analysis_id,
         summary='Format not identified',
-        details=json.dumps({'detected': 'unknown'})
+        details=json.dumps(details)
     )
 
 
