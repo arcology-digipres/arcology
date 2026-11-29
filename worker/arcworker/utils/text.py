@@ -9,6 +9,21 @@ from pathlib import Path
 
 log = logging.getLogger(__name__)
 
+TEXT_PROBE_LIMIT = 1024 * 1024
+
+
+def detect_text_encoding(raw: bytes | bytearray) -> str | None:
+    """Identify a complete, small file's contents as printable UTF-8 or ASCII."""
+    if not raw or len(raw) > TEXT_PROBE_LIMIT:
+        return None
+    try:
+        text = raw.decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    if any(not char.isprintable() and char not in '\t\n\r\f\b' for char in text):
+        return None
+    return 'utf-8'
+
 
 # ---------------------------------------------------------------------------
 # RISC OS Latin1 character set

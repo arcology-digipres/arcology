@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import BinaryIO, TypedDict
 from ..config import TOOL_TIMEOUT, log
 from ..exceptions import JobCancelledException
-from ..utils.text import sanitize_filename
+from ..utils.text import TEXT_PROBE_LIMIT, detect_text_encoding, sanitize_filename
 from .process import sandboxed_process
 
 # Upper bound on how many bytes any single helper will pull into RAM at once.
@@ -354,19 +354,34 @@ def compute_file_hash_full(filepath: Path) -> tuple[str, str, str, int]:
     The full digest set recorded on an artefact by CHECKSUM_COMPUTE.  SHA-1 is
     always computed — it is part of the artefact's stored hashes, not optional.
     """
+    hashes, _ = compute_file_hashes_and_text(filepath, probe_text=False)
+    return hashes
+
+
+def compute_file_hashes_and_text(
+    filepath: Path, *, probe_text: bool = True,
+) -> tuple[tuple[str, str, str, int], str | None]:
+    """Hash a file and optionally identify its text encoding in the same pass."""
     md5 = hashlib.md5()
     sha1 = hashlib.sha1()
     sha256 = hashlib.sha256()
     size = 0
+    text_bytes = bytearray() if probe_text else None
 
     with open(filepath, 'rb') as f:
-        for chunk in iter(lambda: f.read(8192), b''):
+        for chunk in iter(lambda: f.read(65536), b''):
             md5.update(chunk)
             sha1.update(chunk)
             sha256.update(chunk)
             size += len(chunk)
+            if text_bytes is not None:
+                if size <= TEXT_PROBE_LIMIT:
+                    text_bytes.extend(chunk)
+                else:
+                    text_bytes = None
 
-    return md5.hexdigest(), sha1.hexdigest(), sha256.hexdigest(), size
+    encoding = detect_text_encoding(text_bytes) if text_bytes is not None else None
+    return (md5.hexdigest(), sha1.hexdigest(), sha256.hexdigest(), size), encoding
 
 
 def read_file_capped(path: Path, max_bytes: int = MAX_INMEM_BYTES) -> bytes:
