@@ -16,6 +16,7 @@ Run:
         python -m unittest ci.test_analysis_pipeline_correctness -v
 """
 
+import json
 import os
 import sys
 import unittest
@@ -32,8 +33,8 @@ _WORKER_KEY = os.environ['WORKER_API_KEY']
 _AUTH = {'X-API-Key': _WORKER_KEY}
 
 
-class TestAddFilesTruncation(unittest.TestCase):
-    """add_files caps worker strings to their DB column width."""
+class TestExtractionAPI(unittest.TestCase):
+    """File registration and conversion queue regressions."""
 
     @classmethod
     def setUpClass(cls):
@@ -62,6 +63,7 @@ class TestAddFilesTruncation(unittest.TestCase):
             db.session.add(part)
             db.session.commit()
             cls.partition_uuid = part.uuid
+            cls.artefact_uuid = art.uuid
 
     def test_overlong_path_and_attributes_are_truncated(self):
         long_path = 'A' * 1500          # column is String(1000)
@@ -84,6 +86,42 @@ class TestAddFilesTruncation(unittest.TestCase):
             self.assertEqual(len(ef.path), 1000)
             self.assertEqual(len(ef.filename), 255)
             self.assertEqual(len(ef.attributes), 50)
+
+    def test_conversion_batch_reuses_successful_jobs_on_retry(self):
+        from arcology_shared.hints import HintKey
+        from myapp.database import Analysis, AnalysisStatus, ApiKey, ArtefactRestriction, User
+        from myapp.enums import ApiKeyPermission, RestrictionType
+
+        url = f'/api/artefacts/{self.artefact_uuid}/analysis'
+        hints = {HintKey.CONVERSION_PARENT_UUID: 'parent-a', HintKey.CONVERSION_FILE_IDS: [1, 2]}
+        payload = {'analysis_type': 'format_convert', 'hints': json.dumps(hints)}
+        queued = self.client.post(url, json=payload, headers=_AUTH)
+        self.assertEqual(queued.status_code, 201)
+        identifier = queued.get_json()['uuid']
+        with self.app.app_context():
+            job = Analysis.query.filter_by(uuid=identifier).one()
+            job.status, job.success = AnalysisStatus.COMPLETED, True
+            job.details = json.dumps({'outputs': [{'type': 'text', 'text': 'restricted content'}]})
+            self.db.session.add(ArtefactRestriction(
+                artefact_id=job.artefact_id, restriction_type=RestrictionType.PII))
+            contributor = User(username='conversion-contributor', password_hash='unused', can_use_api=True)
+            self.db.session.add(contributor)
+            self.db.session.flush()
+            api_key, contributor_key = ApiKey.create(contributor.id, 'contributor', ApiKeyPermission.READ_UPLOAD)
+            self.db.session.add(api_key)
+            self.db.session.commit()
+
+        retried = self.client.post(url, json=payload, headers=_AUTH)
+        self.assertEqual(retried.status_code, 200)
+        self.assertEqual(retried.get_json()['uuid'], identifier)
+        restricted_retry = self.client.post(url, json=payload, headers={'X-API-Key': contributor_key})
+        self.assertEqual(restricted_retry.status_code, 200)
+        self.assertIsNone(restricted_retry.get_json()['details'])
+        hints[HintKey.CONVERSION_PARENT_UUID] = 'parent-b'
+        payload['hints'] = json.dumps(hints)
+        rerun = self.client.post(url, json=payload, headers=_AUTH)
+        self.assertEqual(rerun.status_code, 201)
+        self.assertNotEqual(rerun.get_json()['uuid'], identifier)
 
 
 class TestCancelRaceGuard(unittest.TestCase):

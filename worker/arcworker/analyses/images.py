@@ -22,6 +22,7 @@ from arcology_shared.artefact_types import (
     viewable_artefact_type,
 )
 from arcology_shared.enums import AnalysisType, ArtefactType
+from arcology_shared.hints import MAX_CONVERSION_FILE_IDS, HintKey
 from ..config import log
 from ..tools import (
     convert_draw,
@@ -49,6 +50,10 @@ _PER_FILE_CONVERT_TIMEOUT = 120
 # the search_documents row) for a pathological input.  Truncation is flagged so
 # the indexer / UI can note it rather than silently losing content.
 _INDEX_TEXT_CAP = 200_000
+_INDEX_BATCH_BYTES = 8 * 1024 * 1024
+# A non-BMP character can become two JSON unicode escapes; each backslash
+# is escaped again when the details string is placed in the API JSON body.
+_INDEX_MAX_ENCODED_BYTES = 14 * _INDEX_TEXT_CAP
 
 # Artefact types converted to plain text via an external/stdlib converter that
 # returns a ``tool_result`` with a ``text`` field.  All are dispatched by one
@@ -62,6 +67,32 @@ _DOCUMENT_TEXT_CONVERTERS = {
     ArtefactType.RTF: rtf_to_text,
     ArtefactType.HTML: html_to_text,
 }
+
+
+def _conversion_batches(files):
+    """Group files by count and maximum encoded excerpt size."""
+    batch = []
+    index_bytes = 0
+    for file in files:
+        file_type = file['_viewable_type']
+        cost = 0
+        if file_type in _DOCUMENT_TEXT_CONVERTERS or file_type == ArtefactType.ACORN_TEXT:
+            cost = _INDEX_MAX_ENCODED_BYTES
+            file_size = file.get('file_size')
+            if file_type == ArtefactType.ACORN_TEXT and isinstance(file_size, int) and file_size >= 0:
+                encoding = (file.get('unix_metadata') or {}).get('text_encoding')
+                # Escaped UTF-8 costs at most four request bytes per input byte.
+                # Latin-1 can turn each input byte into a whole unicode escape.
+                factor = 4 if encoding == 'utf-8' else 7
+                cost = min(cost, file_size * factor)
+        if len(batch) == MAX_CONVERSION_FILE_IDS or index_bytes + cost > _INDEX_BATCH_BYTES:
+            yield batch
+            batch = []
+            index_bytes = 0
+        batch.append(file)
+        index_bytes += cost
+    if batch:
+        yield batch
 
 
 @contextmanager
@@ -383,12 +414,39 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
             return True
         return False
 
-    scan = scan_partition_files(self, analysis, artefact, select_files=_select)
+    hints = json.loads(analysis.get('hints') or '{}')
+    file_ids = hints.get(HintKey.CONVERSION_FILE_IDS)
+    if file_ids is not None and (
+        not isinstance(file_ids, list) or not 1 <= len(file_ids) <= MAX_CONVERSION_FILE_IDS
+        or any(type(fid) is not int or not 0 < fid < 2**63 for fid in file_ids)
+    ):
+        raise ValueError('Invalid conversion file IDs')
+    scan = scan_partition_files(self, analysis, artefact, select_files=_select, file_ids=file_ids)
     if scan is None:
         self.fail_analysis(
             analysis_id,
             f'FORMAT_CONVERT not supported for artefact type {artefact_type_str!r} '
             f'and no extraction_path hint provided',
+        )
+        return
+
+    batches = list(_conversion_batches(scan.files))
+    if len(batches) > 1:
+        if file_ids is not None:
+            raise ValueError('Conversion batch exceeds the index payload budget')
+        for batch in batches:
+            self.api.queue_analysis(
+                artefact['uuid'], AnalysisType.FORMAT_CONVERT.value,
+                hints={
+                    **hints,
+                    HintKey.EXTRACTION_PATH: scan.extraction_path,
+                    HintKey.CONVERSION_PARENT_UUID: analysis_uuid,
+                    HintKey.CONVERSION_FILE_IDS: [file['id'] for file in batch],
+                },
+            )
+        self.complete_analysis(
+            analysis_id,
+            summary=f'Queued {len(batches)} conversion batches for {len(scan.files)} viewable files',
         )
         return
 

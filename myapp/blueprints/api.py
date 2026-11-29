@@ -16,7 +16,7 @@ from sqlalchemy.orm import contains_eager, joinedload, selectinload, undefer
 from sqlalchemy.orm.exc import StaleDataError
 from werkzeug.utils import secure_filename
 from arcology_shared.enums import COMPRESSED_RAW_SECTOR_TYPES
-from arcology_shared.hints import HintKey
+from arcology_shared.hints import MAX_CONVERSION_FILE_IDS, HintKey
 from arcology_shared.transcode_paths import (
     transcode_movie_name,
     transcode_output_subdir,
@@ -1078,13 +1078,20 @@ def request_analysis(uuid):
     # Include hints in the check so that multiple ARCHIVE_EXTRACT jobs for
     # different files within the same artefact are not collapsed into one.
     reusable_statuses = [AnalysisStatus.PENDING, AnalysisStatus.RUNNING]
-    if analysis_type == AnalysisType.FILE_EXTRACTION and hints_json:
+    is_recovery = False
+    is_conversion_batch = False
+    if analysis_type in (AnalysisType.FILE_EXTRACTION, AnalysisType.FORMAT_CONVERT) and hints_json:
         try:
-            recovery_hints = json.loads(hints_json)
+            parsed_hints = json.loads(hints_json)
         except (ValueError, TypeError):
-            recovery_hints = None
-        if isinstance(recovery_hints, dict) and recovery_hints.get(HintKey.RECOVERY_VIEW):
-            reusable_statuses.append(AnalysisStatus.COMPLETED)
+            parsed_hints = None
+        if isinstance(parsed_hints, dict):
+            is_recovery = analysis_type == AnalysisType.FILE_EXTRACTION and bool(
+                parsed_hints.get(HintKey.RECOVERY_VIEW))
+            is_conversion_batch = analysis_type == AnalysisType.FORMAT_CONVERT and bool(
+                parsed_hints.get(HintKey.CONVERSION_PARENT_UUID) and parsed_hints.get(HintKey.CONVERSION_FILE_IDS))
+    if is_recovery or is_conversion_batch:
+        reusable_statuses.append(AnalysisStatus.COMPLETED)
     existing_jobs = Analysis.query.filter_by(
         artefact_id=artefact.id,
         analysis_type=analysis_type,
@@ -1092,6 +1099,10 @@ def request_analysis(uuid):
     ).filter(Analysis.status.in_(reusable_statuses)).order_by(Analysis.id.desc()).all()
     for existing in existing_jobs:
         if existing.status == AnalysisStatus.COMPLETED:
+            if is_conversion_batch:
+                if existing.success:
+                    return jsonify(_analysis_to_dict_for_reader(existing)), 200
+                continue
             # Older workers could incorrectly catalogue an overlapping ADFS
             # view as a successful recovery. Do not perpetuate that empty or
             # unrelated listing when discovery is retried after an upgrade.
@@ -2172,6 +2183,16 @@ def get_partition_files(uuid):
         query = query.filter(ExtractedFile.path.startswith(path_prefix_param + '/'))
     if extraction_depth_param is not None:
         query = query.filter(ExtractedFile.extraction_depth == extraction_depth_param)
+
+    file_ids_param = request.args.get('file_ids')
+    if file_ids_param is not None:
+        try:
+            file_ids = [int(value) for value in file_ids_param.split(',', MAX_CONVERSION_FILE_IDS)]
+        except ValueError:
+            return error_response('Invalid file_ids')
+        if len(file_ids) > MAX_CONVERSION_FILE_IDS or any(not 0 < fid < 2**63 for fid in file_ids):
+            return error_response('Invalid file_ids')
+        query = query.filter(ExtractedFile.id.in_(file_ids))
 
     pagination = query.order_by(ExtractedFile.path).paginate(page=page, per_page=per_page)
     return jsonify({

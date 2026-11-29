@@ -385,6 +385,18 @@ class TestFileRestrictionMetadata(unittest.TestCase):
             self.assertEqual(file_to_dict(files[0])['restrictions'], [])
             self.assertEqual(set(file_to_dict(files[1])['restrictions']), {'malware', 'pii'})
 
+    def test_partition_file_id_filter_applies_before_pagination(self):
+        uuid = self._make_partition(4)
+        url = f'/api/partitions/{uuid}/files'
+        original = self.client.get(url, headers=self.auth).get_json()['files']
+        ids = f"{original[1]['id']},{original[3]['id']}"
+        response = self.client.get(f'{url}?file_ids={ids}&per_page=1&page=2', headers=self.auth)
+        self.assertEqual(response.status_code, 200)
+        data = response.get_json()
+        self.assertEqual((data['total'], data['pages']), (2, 2))
+        self.assertEqual([row['id'] for row in data['files']], [original[3]['id']])
+        self.assertEqual(self.client.get(f'{url}?file_ids=invalid', headers=self.auth).status_code, 400)
+
     def test_listing_query_count_does_not_grow_per_file(self):
         from sqlalchemy import event
 

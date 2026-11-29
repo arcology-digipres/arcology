@@ -9,15 +9,81 @@ these collectors.
 Moved verbatim from myapp/blueprints/artefacts.py.
 """
 
+from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import selectinload
 from ..database import (
+    Artefact,
     ArtefactRestriction,
     ExtractedFile,
     ExtractedFileRestriction,
     Partition,
+    SearchDocument,
+    UserArtefactBypass,
 )
 from ..extensions import db
 from .artefact_lifecycle import get_all_derived_artefact_ids
+
+
+def _inherited_restriction_types(seed, name, id_column, parent_column):
+    """Propagate (id, restriction type) pairs down a derivation tree."""
+    inherited = seed.cte(name, recursive=True)
+    return inherited.union(
+        select(id_column, inherited.c.restriction_type)
+        .select_from(id_column.class_)
+        .join(inherited, parent_column == inherited.c.id)
+    )
+
+
+def document_download_clause(user):
+    """Restrict document matches before counting, paging, or generating snippets."""
+    source_file = (
+        select(1).select_from(ExtractedFile)
+        .join(Partition, Partition.id == ExtractedFile.partition_id)
+        .where(Partition.artefact_id == SearchDocument.artefact_id,
+               ExtractedFile.path == SearchDocument.file_path)
+    )
+    # A missing source file means the document's download permissions can
+    # no longer be checked. Direct artefact conversions have no source path.
+    source_present = or_(SearchDocument.file_path.is_(None), source_file.exists())
+    authenticated = bool(getattr(user, 'is_authenticated', False))
+    if authenticated and user.is_admin:
+        return source_present
+
+    global_grants = {grant.restriction_type for grant in user.restriction_bypasses} if authenticated else set()
+    artefact_restrictions = _inherited_restriction_types(
+        select(ArtefactRestriction.artefact_id.label('id'), ArtefactRestriction.restriction_type)
+        .where(ArtefactRestriction.restriction_type.not_in(global_grants)),
+        'document_artefact_restrictions', Artefact.id, Artefact.parent_artefact_id,
+    )
+    file_restrictions = _inherited_restriction_types(
+        select(ExtractedFileRestriction.extracted_file_id.label('id'), ExtractedFileRestriction.restriction_type)
+        .where(ExtractedFileRestriction.restriction_type.not_in(global_grants)),
+        'document_file_restrictions', ExtractedFile.id, ExtractedFile.parent_file_id,
+    )
+    blocked_artefacts = select(1).select_from(artefact_restrictions).where(
+        artefact_restrictions.c.id == SearchDocument.artefact_id,
+    )
+    # A document records an artefact and path. Where partitions share that
+    # path, apply the restrictions of every match, as the viewer does.
+    blocked_files = source_file.join(file_restrictions, file_restrictions.c.id == ExtractedFile.id)
+    if authenticated:
+        grants = _inherited_restriction_types(
+            select(UserArtefactBypass.artefact_id.label('id'), UserArtefactBypass.restriction_type)
+            .where(UserArtefactBypass.user_id == user.id),
+            'document_artefact_grants', Artefact.id, Artefact.parent_artefact_id,
+        )
+        blocked_artefacts = blocked_artefacts.outerjoin(
+            grants, and_(grants.c.id == artefact_restrictions.c.id,
+                         grants.c.restriction_type == artefact_restrictions.c.restriction_type)
+        ).where(grants.c.id.is_(None))
+        blocked_files = blocked_files.outerjoin(
+            grants, and_(grants.c.id == Partition.artefact_id,
+                         grants.c.restriction_type == file_restrictions.c.restriction_type)
+        ).where(grants.c.id.is_(None))
+    return and_(
+        ~blocked_artefacts.exists(), ~blocked_files.exists(),
+        source_present,
+    )
 
 
 def collect_ancestor_file_restrictions(ef):

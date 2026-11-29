@@ -364,7 +364,7 @@ class BatchScanResult(NamedTuple):
     partition_uuid: str | None
 
 
-def scan_partition_files(self, analysis: dict, artefact: dict, *, select_files):
+def scan_partition_files(self, analysis: dict, artefact: dict, *, select_files, file_ids=None):
     """Shared per-partition batch scaffold: hint parse → file list → filter → path.
 
     The common front half of every "scan a partition's extracted files and do
@@ -401,12 +401,16 @@ def scan_partition_files(self, analysis: dict, artefact: dict, *, select_files):
         base_params['path_prefix'] = path_prefix
     else:
         base_params['extraction_depth'] = 0
+    if file_ids is not None:
+        base_params['file_ids'] = ','.join(map(str, file_ids))
 
     all_files = self.api.get_partition_files(partition_uuid, **base_params)
+    selected_ids = set(file_ids) if file_ids is not None else None
 
     files = [
         f for f in all_files
-        if not f.get('is_directory', False) and select_files(f)
+        if (selected_ids is None or f.get('id') in selected_ids)
+        and not f.get('is_directory', False) and select_files(f)
     ]
 
     # Lazy path resolution: a handler that finds no matching files short-circuits
