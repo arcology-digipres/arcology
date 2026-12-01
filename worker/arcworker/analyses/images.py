@@ -26,6 +26,7 @@ from arcology_shared.artefact_types import (
 from arcology_shared.enums import AnalysisType, ArtefactType
 from arcology_shared.hints import MAX_CONVERSION_FILE_IDS, HintKey
 from arcology_shared.storage import compact_storage_key
+from arcology_shared.text_preview import text_preview
 from ..config import log
 from ..tools import (
     convert_draw,
@@ -171,6 +172,7 @@ def _text_output(self, text: str, *, name: str, work_dir: Path,
         # (search_documents).  The full text remains in the saved output.
         'text': text[:_INDEX_TEXT_CAP],
         'text_truncated': len(text) > _INDEX_TEXT_CAP,
+        'text_preview': text_preview(text),
     }
 
 # Viewable-file lookup tables now live in arcology_shared (the single source the

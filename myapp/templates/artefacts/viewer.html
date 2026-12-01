@@ -186,14 +186,19 @@
     <div class="viewer-text mb-4">
         <div class="d-flex justify-content-between align-items-center mb-1">
             {% if not group.source_file %}<span class="font-monospace small text-muted">{{ out.name }}</span>{% endif %}
+            {% if out.preview_only and group.source_file %}
+            <a href="?{{ dict(file=group.source_file, path=request.args.get('path', '')) | urlencode }}"
+               class="btn btn-sm btn-outline-secondary ms-auto">Open full text</a>
+            {% else %}
             <a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=out.filename) }}"
                target="_blank" rel="noopener" class="btn btn-sm btn-outline-secondary ms-auto">
                 <i class="bi bi-file-text"></i> Raw
             </a>
+            {% endif %}
         </div>
         {% if out.text_content is not none %}
         <pre>{{ out.text_content }}</pre>
-        {% else %}
+        {% elif not out.preview_only %}
         <div class="alert alert-warning">Text content unavailable — <a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=out.filename) }}" target="_blank">open raw file</a>.</div>
         {% endif %}
     </div>
@@ -771,7 +776,7 @@
 {# ── Pagination controls ── #}
 {% if pagination %}
 <div class="card mt-4">
-    {{ render_pagination_compact(pagination, pagination_args, valid_per_page=valid_per_page, view_all=view_all) }}
+    {{ render_pagination_compact(pagination, pagination_args, valid_per_page=valid_per_page, view_all=view_all, allow_view_all=allow_view_all) }}
 </div>
 {% endif %}
 

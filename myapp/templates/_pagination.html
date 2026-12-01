@@ -18,7 +18,7 @@
    route path params (e.g. <uuid>) are preserved automatically.
    ============================================================================= #}
 
-{% macro _pagination_inner(pagination, pagination_args, valid_per_page=none, view_all=false) %}
+{% macro _pagination_inner(pagination, pagination_args, valid_per_page=none, view_all=false, allow_view_all=true) %}
 {# Drop None-valued args: dict(...) | urlencode would otherwise serialise them as
    the literal string "None" (e.g. ?artefact=None&per_page=None), which the route
    cannot parse and 404s.  The form inputs below already guard with `v is not none`. #}
@@ -82,8 +82,10 @@
         <a class="btn btn-sm {{ 'btn-secondary' if (not view_all and pagination.per_page == pp) else 'btn-outline-secondary' }}"
            href="?{{ dict(pagination_args, per_page=pp, page=1) | urlencode }}">{{ pp }}</a>
         {% endfor %}
+        {% if allow_view_all %}
         <a class="btn btn-sm {{ 'btn-secondary' if view_all else 'btn-outline-secondary' }}"
            href="?{{ dict(pagination_args, per_page=0, page=1) | urlencode }}">All</a>
+        {% endif %}
         {% endif %}
     </div>
 </div>
@@ -105,10 +107,10 @@
 {% endmacro %}
 
 
-{% macro render_pagination_compact(pagination, pagination_args, valid_per_page=none, view_all=false) %}
+{% macro render_pagination_compact(pagination, pagination_args, valid_per_page=none, view_all=false, allow_view_all=true) %}
 {% if pagination.total > 0 %}
 <div class="card-footer">
-    {{ _pagination_inner(pagination, pagination_args, valid_per_page, view_all) }}
+    {{ _pagination_inner(pagination, pagination_args, valid_per_page, view_all, allow_view_all) }}
 </div>
 {% endif %}
 {% endmacro %}

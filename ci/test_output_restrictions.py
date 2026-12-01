@@ -448,11 +448,12 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
                 output = f'files/{art.uuid}_container/{name.replace("/", "_")}'
                 path = outputs / output
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(_SECRET if name != 'clean.txt' else b'CLEAN-SIBLING-CONTENT')
+                clean_text = 'CLEAN-SIBLING-CONTENT\nSECOND PREVIEW LINE\nFULL TEXT ONLY\n'
+                path.write_bytes(_SECRET if name != 'clean.txt' else clean_text.encode())
                 cls.paths[name] = output
                 entry = {'type': kind, 'name': name, 'filename': output, 'source_file': name}
                 if kind == 'text':
-                    entry['text'] = _SECRET_TEXT if name != 'clean.txt' else 'CLEAN-SIBLING-CONTENT'
+                    entry['text'] = _SECRET_TEXT if name != 'clean.txt' else clean_text
                 if kind == 'svg':
                     alias = output + '.legacy.svg'
                     (outputs / alias).write_bytes(_SECRET)
@@ -530,6 +531,19 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
                     self.assertNotIn(output.encode(), r.data)
         r = self.client.get(self.viewer_url + '?thumb=0')
         self.assertIn(b'CLEAN-SIBLING-CONTENT', r.data)
+
+    def test_aggregate_text_preview_stops_after_two_lines(self):
+        from unittest.mock import patch
+
+        self._login(self.viewer_id)
+        with patch.object(self.app.storage, 'open_read', wraps=self.app.storage.open_read) as read:
+            listing = self.client.get(self.viewer_url + '?thumb=0')
+            read.assert_not_called()
+        self.assertIn(b'SECOND PREVIEW LINE', listing.data)
+        self.assertNotIn(b'FULL TEXT ONLY', listing.data)
+        self.assertIn(b'Open full text', listing.data)
+        detail = self.client.get(self.viewer_url + '?file=clean.txt')
+        self.assertIn(b'FULL TEXT ONLY', detail.data)
 
     def test_unrestricted_sibling_and_same_path_in_other_artefact_remain_accessible(self):
         self._login(self.viewer_id)

@@ -18,6 +18,7 @@ import re
 import shutil
 import tempfile
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import BinaryIO
 from urllib.parse import quote
@@ -190,6 +191,13 @@ class StorageBackend(abc.ABC):
     @abc.abstractmethod
     def open_read(self, key: str) -> BinaryIO:
         """Return a file-like object for reading the stored object."""
+
+    def read_prefix(self, key: str, limit: int) -> bytes:
+        """Read at most the first limit bytes of a stored object."""
+        if limit <= 0:
+            return b''
+        with self.open_read(key) as stream:
+            return stream.read(limit)
 
     @abc.abstractmethod
     def delete(self, key: str) -> None:
@@ -565,6 +573,23 @@ class S3Storage(StorageBackend):
             return spool
         except BotoClientError as exc:
             code = exc.response.get('Error', {}).get('Code', '')
+            if code in ('404', 'NoSuchKey'):
+                raise FileNotFoundError(f"S3 object not found: '{key}'") from exc
+            raise OSError(f"S3 read failed for '{key}': {exc}") from exc
+        except BotoCoreError as exc:
+            raise OSError(f"S3 read failed for '{key}': {exc}") from exc
+
+    def read_prefix(self, key: str, limit: int) -> bytes:
+        if limit <= 0:
+            return b''
+        try:
+            response = self._client.get_object(Bucket=self.bucket, Key=key, Range=f'bytes=0-{limit - 1}')
+            with closing(response['Body']) as stream:
+                return stream.read(limit)
+        except BotoClientError as exc:
+            code = exc.response.get('Error', {}).get('Code', '')
+            if code in ('416', 'InvalidRange'):
+                return b''
             if code in ('404', 'NoSuchKey'):
                 raise FileNotFoundError(f"S3 object not found: '{key}'") from exc
             raise OSError(f"S3 read failed for '{key}': {exc}") from exc

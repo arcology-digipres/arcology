@@ -23,6 +23,7 @@ from werkzeug.exceptions import NotFound
 from wtforms import BooleanField, IntegerField, SelectField, StringField, TextAreaField
 from wtforms.validators import DataRequired, Optional, ValidationError
 from arcology_shared.hints import HintKey
+from arcology_shared.text_preview import TEXT_PREVIEW_BYTES, text_preview
 from ..database import (
     ANALYSIS_PRIORITY_HIGH,
     ANALYSIS_PRIORITY_TIERS,
@@ -720,7 +721,7 @@ def _viewer_make_output_helpers():
             ) != 'ok'
         return _decisions[filename]
 
-    def _enrich_outputs(outputs):
+    def _enrich_outputs(outputs, *, preview_only=False):
         """For text outputs, read file content for inline rendering.
 
         Skips content whose source artefact has a non-bypassable download
@@ -734,6 +735,19 @@ def _viewer_make_output_helpers():
                 if _output_blocked(out.get('filename', '')):
                     out['text_content'] = None
                     continue
+                if preview_only:
+                    out['preview_only'] = True
+                    # Existing conversions may have an index excerpt rather
+                    # than a dedicated preview. Both avoid opening storage.
+                    excerpt = out.get('text_preview', out.get('text'))
+                    if not isinstance(excerpt, str):
+                        try:
+                            key = storage.storage_key('outputs', out['filename'])
+                            excerpt = storage.read_prefix(key, TEXT_PREVIEW_BYTES).decode('utf-8', errors='ignore')
+                        except (KeyError, OSError, ValueError):
+                            excerpt = None
+                    out['text_content'] = text_preview(excerpt) if excerpt is not None else None
+                    continue
                 try:
                     key = storage.storage_key('outputs', out['filename'])
                     with storage.open_read(key) as f:
@@ -744,7 +758,7 @@ def _viewer_make_output_helpers():
     return _output_blocked, _enrich_outputs
 
 
-def _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path, _enrich_outputs):
+def _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path):
     """Output groups for the viewer grid (Mode 1 own outputs / Mode 2 aggregate)."""
 
     _viewable_types = VIEWER_ARTEFACT_TYPES
@@ -771,7 +785,7 @@ def _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path
                 details = json.loads(conv.details or '{}')
             except (json.JSONDecodeError, TypeError):
                 details = {}
-            outputs = _enrich_outputs(details.get('outputs', []))
+            outputs = details.get('outputs', [])
             if outputs:
                 output_groups.append({
                     'label': artefact.original_filename or artefact.label,
@@ -1037,13 +1051,18 @@ def _viewer_paginate(output_groups, use_pagination, _enrich_outputs):
     file_dir_args = {k: v for k, v in pagination_args.items() if k != 'file'}
     pagination = None
     view_all = False
+    allow_view_all = not any(out.get('type') == 'text'
+                             for group in output_groups for out in group['outputs'])
 
     if use_pagination and output_groups:
         per_page, page, view_all = resolve_per_page('VIEWER_PER_PAGE', 25)
+        if view_all and not allow_view_all:
+            per_page = min(current_app.config.get('VIEWER_PER_PAGE', 25), max(VALID_PER_PAGE))
+            view_all = False
+            pagination_args.pop('per_page', None)
         pagination = ListPagination(output_groups, page, per_page)
-        # Only enrich text content for the current page
         for group in pagination.items:
-            _enrich_outputs(group['outputs'])
+            _enrich_outputs(group['outputs'], preview_only=True)
         output_groups = pagination.items
     else:
         # Mode 1 or ?file= — enrich all (typically small set)
@@ -1055,6 +1074,7 @@ def _viewer_paginate(output_groups, use_pagination, _enrich_outputs):
         pagination_args=pagination_args,
         file_dir_args=file_dir_args,
         view_all=view_all,
+        allow_view_all=allow_view_all,
         valid_per_page=VALID_PER_PAGE,
     )
 
@@ -1629,7 +1649,7 @@ def _render_viewer(artefact):
     ]
 
     output_groups, viewer_status, failed_conversion_list, use_pagination = \
-        _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path, _enrich_outputs)
+        _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path)
 
     # Fold Replay (ARMovie) movies into the unified grid so they interleave with
     # the converted outputs by filename — sharing the same sort, subdirectory
