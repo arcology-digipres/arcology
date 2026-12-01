@@ -17,6 +17,10 @@ def rebuild_search_index():
       - replay_movies
       - search_documents
       - document_fonts
+      - conversion_output_sources
+
+    Existing conversion records retain a bounded preview after their text
+    is indexed. The full converted file remains in output storage.
 
     The command is idempotent: existing rows are replaced on each run.
     Run this after applying the 20260309_000000 migration, or any time

@@ -712,12 +712,20 @@ def _viewer_make_output_helpers():
     _restriction_cache = {}
     _owner_cache = {}
     _decisions = {}
+    _page_filenames = set()
+
+    def _prepare_output_checks(groups):
+        _page_filenames.update(
+            out[key] for group in groups for out in group['outputs']
+            for key in ('filename', 'svg_filename') if out.get(key)
+        )
 
     def _output_blocked(filename) -> bool:
         if filename not in _decisions:
             _decisions[filename] = output_access_decision(
                 filename, current_user, restriction_cache=_restriction_cache,
                 owner_cache=_owner_cache,
+                candidate_filenames=_page_filenames,
             ) != 'ok'
         return _decisions[filename]
 
@@ -755,7 +763,7 @@ def _viewer_make_output_helpers():
                 except Exception:
                     out['text_content'] = None
         return outputs
-    return _output_blocked, _enrich_outputs
+    return _output_blocked, _enrich_outputs, _prepare_output_checks
 
 
 def _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path):
@@ -1036,7 +1044,7 @@ def _viewer_summary_counts(output_groups):
     return total_counts, total_groups
 
 
-def _viewer_paginate(output_groups, use_pagination, _enrich_outputs):
+def _viewer_paginate(output_groups, use_pagination, _enrich_outputs, _prepare_output_checks):
     """Pagination panel for the Mode 2 aggregate grid (and arg preservation)."""
 
     # ── Pagination (Mode 2 aggregate only, without ?file=) ───────────────────
@@ -1061,13 +1069,11 @@ def _viewer_paginate(output_groups, use_pagination, _enrich_outputs):
             view_all = False
             pagination_args.pop('per_page', None)
         pagination = ListPagination(output_groups, page, per_page)
-        for group in pagination.items:
-            _enrich_outputs(group['outputs'], preview_only=True)
         output_groups = pagination.items
-    else:
-        # Mode 1 or ?file= — enrich all (typically small set)
-        for group in output_groups:
-            _enrich_outputs(group['outputs'])
+
+    _prepare_output_checks(output_groups)
+    for group in output_groups:
+        _enrich_outputs(group['outputs'], preview_only=use_pagination)
 
     return output_groups, dict(
         pagination=pagination,
@@ -1629,7 +1635,7 @@ def _viewer_stamp_stable_ids(artefact, output_groups):
 
 def _render_viewer(artefact):
     """Build and render the viewer page for an artefact's converted outputs."""
-    _output_blocked, _enrich_outputs = _viewer_make_output_helpers()
+    _output_blocked, _enrich_outputs, _prepare_output_checks = _viewer_make_output_helpers()
 
     file_filter = request.args.get('file')
     # Subdirectory browse filter — matches the File Viewer's ?path=<dir>/ scheme
@@ -1684,7 +1690,7 @@ def _render_viewer(artefact):
 
     total_counts, total_groups = _viewer_summary_counts(output_groups)
 
-    output_groups, page_ctx = _viewer_paginate(output_groups, use_pagination, _enrich_outputs)
+    output_groups, page_ctx = _viewer_paginate(output_groups, use_pagination, _enrich_outputs, _prepare_output_checks)
 
     viewer_columns, viewer_col_class, prefs_dirty = _viewer_preferences()
 

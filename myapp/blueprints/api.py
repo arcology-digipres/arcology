@@ -1435,6 +1435,8 @@ def update_analysis(id):
                   'progress_message', 'progress_current', 'progress_total']:
         if field in data:
             setattr(analysis, field, data[field])
+    if 'details' in data and analysis.analysis_type == AnalysisType.FORMAT_CONVERT:
+        analysis.output_sources_indexed = False
 
     if data.get('status') == 'running' and not analysis.started_at:
         analysis.started_at = datetime.now(timezone.utc).replace(tzinfo=None)

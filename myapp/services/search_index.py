@@ -44,10 +44,11 @@ from ..database import (
 from ..extensions import db
 from ..utils.blobs import get_or_create_blob
 from ..utils.enum_display import enum_value
+from .conversion_outputs import replace_conversion_output_sources
 from .document_fonts import handle_document_fonts
 
-# Byte cap on the converted text pulled into search_documents when reading a
-# .txt output back from storage (the rebuild fallback below).  Mirrors the
+# Character cap on the converted text pulled into search_documents when reading
+# a .txt output back from storage (the rebuild fallback below). Mirrors the
 # worker's character cap _INDEX_TEXT_CAP in worker/arcworker/analyses/images.py,
 # which bounds the copy inlined into the analysis details at conversion time.
 _INDEX_TEXT_CAP = 200_000
@@ -409,23 +410,22 @@ def _read_output_text(filename: str | None) -> tuple[str, bool]:
     output ``filename``, so ``rebuild-search-index`` reads the text from storage
     rather than silently skipping the document.  Returns ``(content, truncated)``;
     ``('', False)`` when the output is absent/unreadable, in which case the row is
-    simply not indexed.  Reads at most the cap (+1 byte to detect truncation) so a
-    large document's full text is never pulled into memory.
+    simply not indexed. The read is bounded by the maximum UTF-8 width of the
+    capped text and one extra character to detect truncation.
     """
     if not filename:
         return '', False
     try:
         storage = current_app.storage
         key = storage.storage_key(StorageDirectory.OUTPUTS.value, filename)
-        with storage.open_read(key) as f:
-            raw = f.read(_INDEX_TEXT_CAP + 1)
+        raw = storage.read_prefix(key, 4 * (_INDEX_TEXT_CAP + 1))
     except Exception:
         current_app.logger.warning(
             f"Could not read converted text output {filename!r} from storage "
             "for search indexing", exc_info=True)
         return '', False
-    truncated = len(raw) > _INDEX_TEXT_CAP
-    return raw[:_INDEX_TEXT_CAP].decode('utf-8', errors='replace'), truncated
+    content = raw.decode('utf-8', errors='replace')
+    return content[:_INDEX_TEXT_CAP], len(content) > _INDEX_TEXT_CAP
 
 
 def _sanitize_index_text(content: str) -> str:
@@ -602,8 +602,10 @@ def populate_search_index_from_analysis(analysis: Analysis) -> None:
                 )
             handler(analysis, details)
             db.session.flush()
-            if analysis.analysis_type == AnalysisType.FORMAT_CONVERT and compact_conversion_details(details):
-                analysis.details = json.dumps(details)
+            if analysis.analysis_type == AnalysisType.FORMAT_CONVERT:
+                replace_conversion_output_sources(analysis, details)
+                if compact_conversion_details(details):
+                    analysis.details = json.dumps(details)
     except Exception:
         try:
             import sentry_sdk
@@ -670,6 +672,11 @@ def rebuild_all(echo=None) -> dict:
                 handler(analysis, details, full_rebuild=True)
             else:
                 handler(analysis, details)
+            if analysis_type == AnalysisType.FORMAT_CONVERT:
+                if not analysis.output_sources_indexed:
+                    replace_conversion_output_sources(analysis, details)
+                if compact_conversion_details(details):
+                    analysis.details = json.dumps(details)
             count += 1
         counts[analysis_type.name] = count
 

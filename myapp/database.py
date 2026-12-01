@@ -825,6 +825,7 @@ class Analysis(db.Model):
     success: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     details: Mapped[str | None] = mapped_column(Text, nullable=True)  # JSON for structured results
+    output_sources_indexed: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default=sa_false())
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Live progress for long-running jobs (set by the worker while RUNNING,
@@ -1204,6 +1205,18 @@ class MediaFile(db.Model):
         ForeignKey('output_blobs.id', ondelete='SET NULL'), nullable=True, index=True)
 
     artefact: Mapped["Artefact"] = relationship(back_populates="media_files")
+
+
+class ConversionOutputSource(db.Model):
+    """Source paths associated with converted output filenames and SVG aliases."""
+
+    __tablename__ = 'conversion_output_sources'
+
+    analysis_id: Mapped[int] = mapped_column(ForeignKey('analyses.id', ondelete='CASCADE'), primary_key=True)
+    ordinal: Mapped[int] = mapped_column(Integer, primary_key=True)
+    filename_digest: Mapped[str] = mapped_column(String(64), index=True)
+    filename: Mapped[str] = mapped_column(Text)
+    source_file: Mapped[str] = mapped_column(Text)
 
 
 class SearchDocument(db.Model):

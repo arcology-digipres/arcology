@@ -128,6 +128,7 @@ def _reset_for_retry(analysis):
     analysis.success = None
     analysis.summary = None
     analysis.details = None
+    analysis.output_sources_indexed = False
     analysis.progress_message = None
     analysis.progress_current = None
     analysis.progress_total = None

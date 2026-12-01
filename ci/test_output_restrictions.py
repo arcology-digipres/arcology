@@ -545,6 +545,33 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
         detail = self.client.get(self.viewer_url + '?file=clean.txt')
         self.assertIn(b'FULL TEXT ONLY', detail.data)
 
+    def test_indexed_output_sources_enforce_file_and_archive_restrictions(self):
+        from unittest.mock import patch
+        from myapp.database import Analysis, AnalysisType
+        from myapp.services.conversion_outputs import replace_conversion_output_sources
+
+        with self.app.app_context():
+            analyses = Analysis.query.filter_by(
+                artefact_id=self.art_id, analysis_type=AnalysisType.FORMAT_CONVERT).all()
+            ids = [analysis.id for analysis in analyses]
+            for analysis in analyses:
+                replace_conversion_output_sources(analysis, json.loads(analysis.details))
+            self.db.session.commit()
+        try:
+            headers = {'X-API-Key': self.key_viewer}
+            with patch('myapp.services.downloads.conversion_output_sources',
+                       side_effect=AssertionError('indexed outputs should not read legacy details')):
+                for name in ('secret.txt', 'locked.zip/inside.txt', 'svg-alias'):
+                    response = self.client.get(f'/api/outputs/{self.paths[name]}', headers=headers)
+                    self.assertEqual(response.status_code, 403)
+                response = self.client.get(f'/api/outputs/{self.paths["clean.txt"]}', headers=headers)
+                self.assertEqual(response.status_code, 200)
+        finally:
+            with self.app.app_context():
+                for ident in ids:
+                    self.db.session.get(Analysis, ident).output_sources_indexed = False
+                self.db.session.commit()
+
     def test_unrestricted_sibling_and_same_path_in_other_artefact_remain_accessible(self):
         self._login(self.viewer_id)
         for output in (self.paths['clean.txt'], self.unrelated_output):

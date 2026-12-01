@@ -28,6 +28,7 @@ from ..database import (
     Analysis,
     AnalysisType,
     Artefact,
+    ConversionOutputSource,
     ExtractedFile,
     ExtractedFileRestriction,
     MediaFile,
@@ -41,6 +42,7 @@ from .artefact_storage import (
     get_artefact_storage_key,
     resolve_extracted_file_path,
 )
+from .conversion_outputs import conversion_output_sources, output_filename_digest
 from .restrictions import file_restrictions_by_path
 
 # Length of a UUID hex string as used in output paths.
@@ -214,18 +216,31 @@ def resolve_output_artefacts(filename, *, owner_cache=None):
     return [artefact] if artefact is not None else []
 
 
-def _output_file_restrictions(artefact):
-    """Map converted output paths to their source-file restrictions.
-
-    Include legacy SVG aliases and media posters/transcodes. Read stored
-    metadata, never output bytes; existing outputs need no rebuild.
-    """
+def _output_file_restrictions(artefact, filenames):
+    """Map requested outputs to their source-file and enclosing-archive restrictions."""
     sources = {}
     document_directories = {}
+    indexed_sources = db.session.execute(
+        db.select(ConversionOutputSource.filename, ConversionOutputSource.source_file)
+        .join(Analysis)
+        .where(
+            Analysis.artefact_id == artefact.id,
+            Analysis.output_sources_indexed.is_(True),
+            ConversionOutputSource.filename_digest.in_({output_filename_digest(name) for name in filenames}),
+            ConversionOutputSource.filename.in_(filenames),
+        )
+    )
+    for filename, source in indexed_sources:
+        sources.setdefault(filename, set()).add(source)
+
+    # Results saved before the output index retain their original permission
+    # mapping until reanalysis or an index rebuild records their source paths.
     details_rows = db.session.scalars(
         db.select(Analysis.details).where(
             Analysis.artefact_id == artefact.id,
             Analysis.analysis_type == AnalysisType.FORMAT_CONVERT,
+            Analysis.output_sources_indexed.is_(False),
+            Analysis.details.is_not(None),
         )
     ).all()
     for raw in details_rows:
@@ -233,34 +248,37 @@ def _output_file_restrictions(artefact):
             details = json.loads(raw or '{}')
         except (ValueError, TypeError):
             continue
+        for filename, source in conversion_output_sources(details):
+            if filename in filenames:
+                sources.setdefault(filename, set()).add(source)
         if not isinstance(details, dict):
             continue
         partition_uuid = details.get(HintKey.PARTITION_UUID)
         for out in details.get('outputs', []) or []:
-            if not isinstance(out, dict) or not out.get('source_file'):
+            if not isinstance(out, dict) or out.get('type') != 'document_pdf':
                 continue
-            for key in ('filename', 'svg_filename'):
-                if out.get(key):
-                    sources.setdefault(out[key], set()).add(out['source_file'])
-            if out.get('type') == 'document_pdf' and out.get('source_dependencies') and out.get('filename'):
-                sources[out['filename']].update(p for p in out['source_dependencies'] if isinstance(p, str))
-            if out.get('type') == 'document_pdf' and out.get('source_directory') and partition_uuid:
-                directory = out['source_file'].rpartition('/')[0]
-                document_directories[out['filename']] = (partition_uuid, directory)
+            filename = out.get('filename')
+            source = out.get('source_file')
+            if filename not in filenames or not isinstance(source, str) or not source:
+                continue
+            sources[filename].update(p for p in out.get('source_dependencies') or [] if isinstance(p, str))
+            if out.get('source_directory') and partition_uuid:
+                document_directories.setdefault(filename, set()).add((partition_uuid, source.rpartition('/')[0]))
     for model in (ReplayMovie, MediaFile):
         rows = db.session.execute(
             db.select(model.file_path, model.mp4_output_path, model.poster_path)
-            .where(model.artefact_id == artefact.id, model.file_path.is_not(None))
+            .where(model.artefact_id == artefact.id, model.file_path.is_not(None),
+                   db.or_(model.mp4_output_path.in_(filenames), model.poster_path.in_(filenames)))
         ).all()
         for source, movie, poster in rows:
             for path in (movie, poster):
-                if path:
+                if path in filenames:
                     sources.setdefault(path, set()).add(source)
     restrictions = file_restrictions_by_path(
         artefact, {p for paths in sources.values() for p in paths})
     result = {
-        output: [r for p in paths for r in restrictions[p]]
-        for output, paths in sources.items()
+        output: [r for p in sources.get(output, ()) for r in restrictions[p]]
+        for output in filenames
     }
     if document_directories:
         # Directory-mode Impression also reads chapter/story companions beside
@@ -270,15 +288,18 @@ def _output_file_restrictions(artefact):
             .select_from(ExtractedFileRestriction).join(ExtractedFile).join(Partition)
             .where(Partition.artefact_id == artefact.id)
         ).all()
-        for filename, (partition_uuid, directory) in document_directories.items():
-            result[filename].extend(restriction for volume, path, restriction in rows
-                                    if volume == partition_uuid
-                                    and (not directory or path == directory or path.startswith(directory + '/')))
+        for filename, directories in document_directories.items():
+            result[filename].extend(
+                restriction for volume, path, restriction in rows
+                if any(volume == partition_uuid and (
+                    not directory or path == directory or path.startswith(directory + '/')
+                ) for partition_uuid, directory in directories)
+            )
     return result
 
 
-def output_access_decision(filename, user, *, sees_all=False,
-                           restriction_cache=None, owner_cache=None):
+def output_access_decision(filename, user, *, sees_all=False, restriction_cache=None,
+                           owner_cache=None, candidate_filenames=()):
     """Authorisation decision for serving the output at *filename*.
 
     Returns ``'not_found'`` (no entitled artefact is viewable — 404; a private
@@ -309,10 +330,12 @@ def output_access_decision(filename, user, *, sees_all=False,
     for artefact in viewable:
         if output_blocked_for(user, artefact):
             continue
-        if artefact.id not in cache:
-            cache[artefact.id] = _output_file_restrictions(artefact)
+        cached = cache.setdefault(artefact.id, {})
+        if filename not in cached:
+            requested = ({filename} | set(candidate_filenames)) - cached.keys()
+            cached.update(_output_file_restrictions(artefact, requested))
         if can_download_despite_restrictions(
-            user, cache[artefact.id].get(filename, []), artefact,
+            user, cached[filename], artefact,
         ):
             return 'ok'
     return 'restricted'

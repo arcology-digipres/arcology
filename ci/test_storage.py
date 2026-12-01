@@ -364,6 +364,16 @@ class TestS3StorageBlobKeys(unittest.TestCase):
         finally:
             shutil.rmtree(tmpdir)
 
+    def test_read_prefix_uses_s3_range_and_closes_response(self):
+        body = mock.Mock()
+        body.read.return_value = b'test'
+        self.storage._client.get_object.return_value = {'Body': body}
+        self.assertEqual(self.storage.read_prefix('outputs/file.txt', 4), b'test')
+        self.storage._client.get_object.assert_called_once_with(
+            Bucket='test-bucket', Key='outputs/file.txt', Range='bytes=0-3')
+        body.read.assert_called_once_with(4)
+        body.close.assert_called_once()
+
     def test_delete_nested_blob_key_is_idempotent_api_call(self):
         key = 'uploads/blobs/00/' + ('0' * 64) + '.img'
         self.storage.delete(key)

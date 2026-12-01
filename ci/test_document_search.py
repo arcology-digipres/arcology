@@ -258,14 +258,14 @@ class TestStorageFallbackIndexing(_Base):
         it = self._item()
         a = self._artefact(it)
         an = _mk_analysis(self.db, a.id)
-        self._put_output('doc_0_text.txt', b'abcdefghij')
+        self._put_output('doc_0_text.txt', 'é漢😀z-tail'.encode())
         with patch.object(search_index, '_INDEX_TEXT_CAP', 4):
             handle_search_documents(an, {'outputs': [
                 {'type': 'text', 'filename': 'doc_0_text.txt'},
             ]})
         self.db.session.commit()
         doc = SearchDocument.query.filter_by(artefact_id=a.id).one()
-        self.assertEqual(doc.content, 'abcd')
+        self.assertEqual(doc.content, 'é漢😀z')
         self.assertTrue(doc.truncated)
 
     def test_missing_output_leaves_existing_row_untouched(self):
