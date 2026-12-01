@@ -26,6 +26,7 @@ from flask import current_app
 from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from arcology_shared.enums import AnalysisType
+from arcology_shared.text_preview import text_preview
 from ..database import (
     Analysis,
     AnalysisStatus,
@@ -439,6 +440,19 @@ def _sanitize_index_text(content: str) -> str:
     return content.replace('\x00', '\ufffd')
 
 
+def compact_conversion_details(details: dict) -> bool:
+    """Keep viewer metadata and a preview after the full excerpt is indexed."""
+    changed = False
+    for output in details.get('outputs', []):
+        if output.get('type') != 'text' or 'text' not in output:
+            continue
+        excerpt = output.pop('text')
+        if isinstance(excerpt, str):
+            output.setdefault('text_preview', text_preview(excerpt))
+        changed = True
+    return changed
+
+
 def handle_search_documents(analysis: Analysis, details: dict,
                             full_rebuild: bool = False) -> None:
     """Index converted text into ``search_documents`` from a FORMAT_CONVERT result.
@@ -588,6 +602,8 @@ def populate_search_index_from_analysis(analysis: Analysis) -> None:
                 )
             handler(analysis, details)
             db.session.flush()
+            if analysis.analysis_type == AnalysisType.FORMAT_CONVERT and compact_conversion_details(details):
+                analysis.details = json.dumps(details)
     except Exception:
         try:
             import sentry_sdk

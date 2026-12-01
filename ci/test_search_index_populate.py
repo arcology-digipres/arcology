@@ -143,6 +143,26 @@ class TestPopulateSearchIndex(unittest.TestCase):
 
         self.assertEqual(len(self._protection_rows()), 1)
 
+    def test_conversion_details_keep_preview_after_successful_indexing(self):
+        from arcology_shared.enums import AnalysisType
+        from myapp.database import Analysis, AnalysisStatus, SearchDocument
+        from myapp.services.search_index import populate_search_index_from_analysis
+
+        excerpt = 'First line\nSecond line\nSearchable tail'
+        analysis = Analysis(
+            artefact_id=self.artefact.id, analysis_type=AnalysisType.FORMAT_CONVERT,
+            status=AnalysisStatus.COMPLETED, success=True,
+            details=json.dumps({'outputs': [{'type': 'text', 'text': excerpt, 'filename': 'preview.txt'}]}),
+        )
+        self.db.session.add(analysis)
+        populate_search_index_from_analysis(analysis)
+        self.db.session.commit()
+        self.assertEqual(SearchDocument.query.filter_by(artefact_id=self.artefact.id).one().content, excerpt)
+        output, = json.loads(analysis.details)['outputs']
+        self.assertEqual(output['text_preview'], 'First line\nSecond line')
+        self.assertEqual(output['filename'], 'preview.txt')
+        self.assertNotIn('text', output)
+
     def test_unparseable_details_skipped(self):
         """A row with non-JSON details is skipped without raising."""
         from myapp.services.search_index import populate_search_index_from_analysis
