@@ -159,7 +159,7 @@ class TestPopulateSearchIndex(unittest.TestCase):
         self.db.session.commit()
         self.assertEqual(SearchDocument.query.filter_by(artefact_id=self.artefact.id).one().content, excerpt)
         output, = json.loads(analysis.details)['outputs']
-        self.assertEqual(output['text_preview'], 'First line\nSecond line')
+        self.assertEqual(output['text_preview_prefix'], excerpt)
         self.assertEqual(output['filename'], 'preview.txt')
         self.assertNotIn('text', output)
 

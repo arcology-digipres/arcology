@@ -50,6 +50,7 @@ class TestEnvConfig(unittest.TestCase):
     def test_typed_coercion_from_env(self):
         app = self._build_app_with_env(
             WORKER_STEP_DEADLINE_SECONDS='7',
+            VIEWER_TEXT_PREVIEW_LINES='8',
             PUBLIC_MODE='true',
             SENTRY_TRACES_SAMPLE_RATE='0.25',
             # An option valid for SQLite's StaticPool (pool_size is not).
@@ -58,6 +59,7 @@ class TestEnvConfig(unittest.TestCase):
             STORAGE_CAPACITY_BYTES='2TiB',
         )
         self.assertEqual(app.config['WORKER_STEP_DEADLINE_SECONDS'], 7)
+        self.assertEqual(app.config['VIEWER_TEXT_PREVIEW_LINES'], 8)
         self.assertIs(app.config['PUBLIC_MODE'], True)
         self.assertEqual(app.config['SENTRY_TRACES_SAMPLE_RATE'], 0.25)
         self.assertEqual(app.config['SQLALCHEMY_ENGINE_OPTIONS'], {'echo': False})

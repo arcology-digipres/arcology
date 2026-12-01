@@ -99,6 +99,7 @@ ITEMS_PER_PAGE = 25
 FILES_PER_PAGE = 100
 CAUTIONS_PER_PAGE = 100  # Protection indicators per page on the standalone cautions page
 ANALYSES_SHOWN = 5      # Max completed analyses shown per artefact before "Show All" appears
+VIEWER_TEXT_PREVIEW_LINES = 5  # Lines per inline text preview (up to 1 KiB); 0 hides previews
 
 # Pre-shared key used by analysis workers.
 # Generate: python3 -c 'import secrets; print(f"wrk_{secrets.token_urlsafe(32)}")'

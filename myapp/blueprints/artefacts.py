@@ -23,7 +23,7 @@ from werkzeug.exceptions import NotFound
 from wtforms import BooleanField, IntegerField, SelectField, StringField, TextAreaField
 from wtforms.validators import DataRequired, Optional, ValidationError
 from arcology_shared.hints import HintKey
-from arcology_shared.text_preview import TEXT_PREVIEW_BYTES, text_preview
+from arcology_shared.text_preview import TEXT_PREVIEW_BYTES, text_preview_prefix
 from ..database import (
     ANALYSIS_PRIORITY_HIGH,
     ANALYSIS_PRIORITY_TIERS,
@@ -738,6 +738,7 @@ def _viewer_make_output_helpers():
         is the primary control and stops the template rendering the text at all.
         """
         storage = current_app.storage
+        preview_lines = max(0, current_app.config['VIEWER_TEXT_PREVIEW_LINES'])
         for out in outputs:
             if out.get('type') == 'text':
                 if _output_blocked(out.get('filename', '')):
@@ -745,16 +746,21 @@ def _viewer_make_output_helpers():
                     continue
                 if preview_only:
                     out['preview_only'] = True
+                    out['text_content'] = None
+                    if preview_lines == 0:
+                        continue
                     # Existing conversions may have an index excerpt rather
                     # than a dedicated preview. Both avoid opening storage.
-                    excerpt = out.get('text_preview', out.get('text'))
+                    excerpt = out.get('text_preview_prefix', out.get('text'))
                     if not isinstance(excerpt, str):
                         try:
                             key = storage.storage_key('outputs', out['filename'])
                             excerpt = storage.read_prefix(key, TEXT_PREVIEW_BYTES).decode('utf-8', errors='ignore')
                         except (KeyError, OSError, ValueError):
-                            excerpt = None
-                    out['text_content'] = text_preview(excerpt) if excerpt is not None else None
+                            excerpt = out.get('text_preview')
+                    if isinstance(excerpt, str):
+                        prefix = text_preview_prefix(excerpt)
+                        out['text_content'] = '\n'.join(prefix.split('\n')[:preview_lines])
                     continue
                 try:
                     key = storage.storage_key('outputs', out['filename'])

@@ -448,7 +448,10 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
                 output = f'files/{art.uuid}_container/{name.replace("/", "_")}'
                 path = outputs / output
                 path.parent.mkdir(parents=True, exist_ok=True)
-                clean_text = 'CLEAN-SIBLING-CONTENT\nSECOND PREVIEW LINE\nFULL TEXT ONLY\n'
+                clean_text = (
+                    'CLEAN-SIBLING-CONTENT\nSECOND PREVIEW LINE\nTHIRD PREVIEW LINE\n'
+                    'FOURTH PREVIEW LINE\nFIFTH PREVIEW LINE\nFULL TEXT ONLY\n'
+                )
                 path.write_bytes(_SECRET if name != 'clean.txt' else clean_text.encode())
                 cls.paths[name] = output
                 entry = {'type': kind, 'name': name, 'filename': output, 'source_file': name}
@@ -532,18 +535,50 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
         r = self.client.get(self.viewer_url + '?thumb=0')
         self.assertIn(b'CLEAN-SIBLING-CONTENT', r.data)
 
-    def test_aggregate_text_preview_stops_after_two_lines(self):
+    def test_aggregate_text_preview_defaults_to_five_lines_and_honours_config(self):
         from unittest.mock import patch
 
         self._login(self.viewer_id)
         with patch.object(self.app.storage, 'open_read', wraps=self.app.storage.open_read) as read:
             listing = self.client.get(self.viewer_url + '?thumb=0')
             read.assert_not_called()
-        self.assertIn(b'SECOND PREVIEW LINE', listing.data)
+        self.assertIn(b'FIFTH PREVIEW LINE', listing.data)
         self.assertNotIn(b'FULL TEXT ONLY', listing.data)
         self.assertIn(b'Open full text', listing.data)
-        detail = self.client.get(self.viewer_url + '?file=clean.txt')
-        self.assertIn(b'FULL TEXT ONLY', detail.data)
+        with patch.dict(self.app.config, VIEWER_TEXT_PREVIEW_LINES=2):
+            shorter = self.client.get(self.viewer_url + '?thumb=0')
+            self.assertIn(b'SECOND PREVIEW LINE', shorter.data)
+            self.assertNotIn(b'THIRD PREVIEW LINE', shorter.data)
+        with patch.dict(self.app.config, VIEWER_TEXT_PREVIEW_LINES=0):
+            hidden = self.client.get(self.viewer_url + '?thumb=0')
+            self.assertNotIn(b'CLEAN-SIBLING-CONTENT', hidden.data)
+            self.assertIn(b'Open full text', hidden.data)
+            detail = self.client.get(self.viewer_url + '?file=clean.txt')
+            self.assertIn(b'FULL TEXT ONLY', detail.data)
+
+    def test_legacy_two_line_preview_can_expand_without_reanalysis(self):
+        from unittest.mock import patch
+        from myapp.database import Analysis
+
+        with self.app.app_context():
+            analysis = Analysis.query.filter_by(uuid=self.analysis_uuid).one()
+            original = analysis.details
+            details = json.loads(original)
+            clean = next(out for out in details['outputs'] if out.get('source_file') == 'clean.txt')
+            clean['text_preview'] = '\n'.join(clean.pop('text').split('\n')[:2])
+            analysis.details = json.dumps(details)
+            self.db.session.commit()
+        try:
+            self._login(self.viewer_id)
+            with patch.object(self.app.storage, 'read_prefix', wraps=self.app.storage.read_prefix) as read:
+                response = self.client.get(self.viewer_url + '?thumb=0')
+                self.assertEqual(read.call_args.args[1], 1024)
+            self.assertIn(b'FIFTH PREVIEW LINE', response.data)
+            self.assertNotIn(b'FULL TEXT ONLY', response.data)
+        finally:
+            with self.app.app_context():
+                Analysis.query.filter_by(uuid=self.analysis_uuid).one().details = original
+                self.db.session.commit()
 
     def test_indexed_output_sources_enforce_file_and_archive_restrictions(self):
         from unittest.mock import patch

@@ -55,6 +55,7 @@ _ENV_INT_KEYS = (
     'FINALIZE_CONCURRENCY', 'FINALIZE_HEARTBEAT_SECONDS',
     'FINALIZE_STALE_SECONDS', 'FINALIZE_RESULT_TTL_SECONDS',
     'ITEMS_PER_PAGE', 'FILES_PER_PAGE', 'CAUTIONS_PER_PAGE', 'ANALYSES_SHOWN',
+    'VIEWER_TEXT_PREVIEW_LINES',
     'PERMANENT_SESSION_LIFETIME', 'OIDC_SYNC_INTERVAL',
     'TASKRUNNER_STALE_RESET_INTERVAL', 'TASKRUNNER_CHUNK_GC_INTERVAL',
     'TASKRUNNER_HEARTBEAT_GC_INTERVAL',
@@ -231,6 +232,7 @@ class AppClass(Flask):
 def create_app(config_name=None):
     # create and configure the application
     app = AppClass(__name__)
+    app.config['VIEWER_TEXT_PREVIEW_LINES'] = 5
     app.config.from_pyfile(config_name or 'myapp.cfg', silent=True)
 
     # Load settings from the environment, overriding the config file where set,

@@ -26,7 +26,7 @@ from flask import current_app
 from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from arcology_shared.enums import AnalysisType
-from arcology_shared.text_preview import text_preview
+from arcology_shared.text_preview import text_preview_prefix
 from ..database import (
     Analysis,
     AnalysisStatus,
@@ -448,7 +448,8 @@ def compact_conversion_details(details: dict) -> bool:
             continue
         excerpt = output.pop('text')
         if isinstance(excerpt, str):
-            output.setdefault('text_preview', text_preview(excerpt))
+            output.setdefault('text_preview_prefix', text_preview_prefix(excerpt))
+            output.pop('text_preview', None)
         changed = True
     return changed
 
