@@ -16,6 +16,7 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 from arcology_shared.enums import AnalysisStatus, ArtefactType
+from arcology_shared.hints import CONVERSION_BATCH_WORKER_HEADER, HintKey
 from .config import API_RETRIES, API_TIMEOUT, WORKER_ID, log
 from .tools import compute_file_hash
 
@@ -43,6 +44,7 @@ class ArcologyAPI:
         # Identify this worker process so the server can count live workers
         # (heavy-job fairness cap).  Sent on every request, including idle polls.
         self._auth['X-Worker-Id'] = WORKER_ID
+        self._auth[CONVERSION_BATCH_WORKER_HEADER] = '1'
         # requests.Session is not guaranteed thread-safe and the cancellation
         # monitor thread uses this client concurrently with the job thread,
         # so each thread gets its own session.
@@ -609,7 +611,12 @@ class ArcologyAPI:
         if hints:
             data['hints'] = json.dumps(hints)
 
-        resp = self.post(f"/artefacts/{artefact_uuid}/analysis", data)
+        endpoint = f"/artefacts/{artefact_uuid}/analysis"
+        if analysis_type == 'format_convert' and hints and HintKey.CONVERSION_FILE_IDS in hints:
+            # An older web server returns 404 before it can enqueue a job
+            # that its worker polling endpoint cannot safely dispatch.
+            endpoint += '/conversion-batch'
+        resp = self.post(endpoint, data)
         if resp is None:
             raise RuntimeError(
                 f'Failed to queue {analysis_type} analysis for artefact {artefact_uuid}'

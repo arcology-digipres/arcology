@@ -123,6 +123,28 @@ class TestExtractionAPI(unittest.TestCase):
         self.assertEqual(rerun.status_code, 201)
         self.assertNotEqual(rerun.get_json()['uuid'], identifier)
 
+    def test_conversion_batches_are_only_polled_and_claimed_by_compatible_workers(self):
+        from arcology_shared.hints import CONVERSION_BATCH_WORKER_HEADER
+
+        url = f'/api/artefacts/{self.artefact_uuid}/analysis/conversion-batch'
+        batch = self.client.post(url, json={
+            'analysis_type': 'format_convert',
+            'hints': r'{"conversion_parent_uuid":"capability-test","\u0063onversion_file_ids":[3]}',
+        }, headers=_AUTH)
+        self.assertEqual(batch.status_code, 201, batch.data)
+        batch_id = batch.get_json()['id']
+        worker = {**_AUTH, CONVERSION_BATCH_WORKER_HEADER: '1'}
+        pending = '/api/analysis/pending?types=FORMAT_CONVERT'
+        old_jobs = self.client.get(pending, headers=_AUTH).get_json()['analyses']
+        new_jobs = self.client.get(pending, headers=worker).get_json()['analyses']
+        self.assertNotIn(batch_id, {job['id'] for job in old_jobs})
+        self.assertIn(batch_id, {job['id'] for job in new_jobs})
+
+        claim = {'claim_worker': True, 'status': 'running'}
+        claim_url = f'/api/analysis/{batch_id}'
+        self.assertFalse(self.client.put(claim_url, json=claim, headers=_AUTH).get_json()['claimed'])
+        self.assertTrue(self.client.put(claim_url, json=claim, headers=worker).get_json()['claimed'])
+
 
 class TestCancelRaceGuard(unittest.TestCase):
     """Cancelling a job that has since started running is a no-op."""

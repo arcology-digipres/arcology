@@ -106,5 +106,6 @@ UPLOAD_HINT_KEYS: tuple[str, ...] = (
 UPLOAD_HINT_INT_KEYS: frozenset[str] = frozenset({HintKey.DFI_CLOCK_MHZ})
 
 MAX_CONVERSION_FILE_IDS = 32
+CONVERSION_BATCH_WORKER_HEADER = 'X-Arcology-Conversion-Batches'
 
 # vim: ts=4 sw=4 et

@@ -10,13 +10,13 @@ import os
 from datetime import datetime, timezone
 from functools import wraps
 from flask import Blueprint, abort, current_app, g, jsonify, request
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import contains_eager, joinedload, selectinload, undefer
 from sqlalchemy.orm.exc import StaleDataError
 from werkzeug.utils import secure_filename
 from arcology_shared.enums import COMPRESSED_RAW_SECTOR_TYPES
-from arcology_shared.hints import MAX_CONVERSION_FILE_IDS, HintKey
+from arcology_shared.hints import CONVERSION_BATCH_WORKER_HEADER, MAX_CONVERSION_FILE_IDS, HintKey
 from arcology_shared.transcode_paths import (
     transcode_movie_name,
     transcode_output_subdir,
@@ -1044,8 +1044,12 @@ def download_extracted_file(uuid):
 # =============================================================================
 
 @blueprint.route('/artefacts/<string:uuid>/analysis', methods=['POST'])
+@blueprint.route('/artefacts/<string:uuid>/analysis/conversion-batch', methods=['POST'],
+                 defaults={'conversion_batch': True}, endpoint='request_conversion_batch')
 @require_auth('read_upload')
-def request_analysis(uuid):
+def request_analysis(uuid, conversion_batch=False):
+    if conversion_batch and not _is_worker_request():
+        return error_response('Only the worker may use the conversion batch endpoint', 403)
     artefact = _get_artefact_or_404(uuid)
     data, error = _json_object()
     if error:
@@ -1086,10 +1090,16 @@ def request_analysis(uuid):
         except (ValueError, TypeError):
             parsed_hints = None
         if isinstance(parsed_hints, dict):
+            if analysis_type == AnalysisType.FORMAT_CONVERT and HintKey.CONVERSION_FILE_IDS in parsed_hints:
+                # Use the canonical spelling for capability filtering, even
+                # when a client submitted an escaped JSON object key.
+                hints_json = json.dumps(parsed_hints)
             is_recovery = analysis_type == AnalysisType.FILE_EXTRACTION and bool(
                 parsed_hints.get(HintKey.RECOVERY_VIEW))
             is_conversion_batch = analysis_type == AnalysisType.FORMAT_CONVERT and bool(
                 parsed_hints.get(HintKey.CONVERSION_PARENT_UUID) and parsed_hints.get(HintKey.CONVERSION_FILE_IDS))
+    if conversion_batch and not is_conversion_batch:
+        return error_response('Expected a format conversion batch')
     if is_recovery or is_conversion_batch:
         reusable_statuses.append(AnalysisStatus.COMPLETED)
     existing_jobs = Analysis.query.filter_by(
@@ -1286,6 +1296,15 @@ def search_failed_analyses():
     })
 
 
+def _worker_analysis_capability_clause():
+    if request.headers.get(CONVERSION_BATCH_WORKER_HEADER) == '1':
+        return true()
+    return ~and_(
+        Analysis.analysis_type == AnalysisType.FORMAT_CONVERT,
+        func.coalesce(Analysis.hints, '').contains(f'"{HintKey.CONVERSION_FILE_IDS}"', autoescape=True),
+    )
+
+
 @blueprint.route('/analysis/<int:id>', methods=['PUT'])
 @require_auth('read_write')
 def update_analysis(id):
@@ -1332,6 +1351,7 @@ def update_analysis(id):
             update(Analysis)
             .where(Analysis.id == id)
             .where(Analysis.status == AnalysisStatus.PENDING)
+            .where(_worker_analysis_capability_clause())
             .values(status=AnalysisStatus.RUNNING, started_at=datetime.now(timezone.utc).replace(tzinfo=None))
         )
 
@@ -1512,7 +1532,7 @@ def get_pending_analyses():
         joinedload(Analysis.artefact).joinedload(Artefact.output_blob),
         joinedload(Analysis.artefact).selectinload(Artefact.tags),
         joinedload(Analysis.artefact).selectinload(Artefact.restrictions),
-    )
+    ).filter(_worker_analysis_capability_clause())
     types_param = request.args.get('types', '')
     if types_param:
         requested_names = [t.strip() for t in types_param.split(',') if t.strip()]
