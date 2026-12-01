@@ -2026,6 +2026,11 @@ paths:
           schema:
             type: string
             enum: ["true", "false"]
+        - name: file_ids
+          in: query
+          description: Filter by a comma-separated list of up to 32 extracted file IDs.
+          schema:
+            type: string
         - name: page
           in: query
           schema:

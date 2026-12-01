@@ -13,33 +13,11 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from arcology_shared.unix_paths import display_bytes, storage_component, unix_path_parts
-from .base import compute_file_hash_full, get_process_output, run_tool
+from .base import compute_file_hashes_and_text, get_process_output, run_tool
 
 _TYPES = {stat.S_IFREG: 'regular', stat.S_IFDIR: 'directory', stat.S_IFLNK: 'symlink',
           stat.S_IFBLK: 'block', stat.S_IFCHR: 'character', stat.S_IFIFO: 'fifo',
           stat.S_IFSOCK: 'socket'}
-
-_TEXT_PROBE_LIMIT = 1024 * 1024
-
-
-def _text_encoding(path: Path) -> str | None:
-    # Check the entire bounded file, not just its header: executables can start
-    # with printable bytes. Larger files remain unclassified rather than being
-    # loaded into memory during extraction.
-    if path.stat().st_size > _TEXT_PROBE_LIMIT:
-        return None
-    with path.open('rb') as stream:
-        raw = stream.read(_TEXT_PROBE_LIMIT + 1)
-    if not raw or len(raw) > _TEXT_PROBE_LIMIT:
-        return None
-    try:
-        text = raw.decode('utf-8')
-    except UnicodeDecodeError:
-        return None
-    if any(not char.isprintable() and char not in '\t\n\r\f\b' for char in text):
-        return None
-    return 'utf-8'
-
 
 def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix') -> dict:
     """Extract a RISC iX UFS1 slice; leave no partial tree on failure."""
@@ -116,11 +94,10 @@ def extract_ufs(image: Path, output_dir: Path, *, reader_format: str = 'riscix')
                         content = destination.joinpath(*(os.fsdecode(part) for part in raw_parts))
                         if not content.is_file() or content.is_symlink():
                             raise ValueError('UFS regular file content is missing')
-                        md5, sha1, sha256, size = compute_file_hash_full(content)
+                        (md5, sha1, sha256, size), encoding = compute_file_hashes_and_text(content)
                         if size != inode['size'] or sha256 != row['sha256']:
                             raise ValueError('UFS extracted content does not match its manifest')
                         record.update(md5=md5, sha1=sha1, sha256=sha256, size=size)
-                        encoding = _text_encoding(content)
                         if encoding:
                             metadata['text_encoding'] = encoding
                         target = published.joinpath(*parts)

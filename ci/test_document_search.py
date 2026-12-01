@@ -10,8 +10,8 @@ handler and the security-critical gating logic that are dialect-independent:
   - Restriction gate: a download-restricted artefact's document is withheld
     entirely from content results (the match is not even revealed).
 
-The PostgreSQL FTS ranking/snippet path is validated separately against a real
-PostgreSQL; here the ILIKE fallback + Python gate are what run in CI.
+The PostgreSQL FTS ranking/snippet path uses the same SQL permission filter as
+the ILIKE fallback tested here.
 
 Run:
     SQLALCHEMY_DATABASE_URI=sqlite:///:memory: SECRET_KEY=test WORKER_API_KEY=test \
@@ -62,9 +62,24 @@ class _Base(unittest.TestCase):
         self.ctx.push()
 
     def tearDown(self):
-        from myapp.database import Analysis, Artefact, Item, SearchDocument
+        from myapp.database import (
+            Analysis,
+            Artefact,
+            ArtefactRestriction,
+            ExtractedFile,
+            ExtractedFileRestriction,
+            Item,
+            Partition,
+            SearchDocument,
+            User,
+            UserArtefactBypass,
+            UserRestrictionBypass,
+        )
         self.db.session.rollback()
-        for model in (SearchDocument, Analysis, Artefact, Item):
+        for model in (
+            SearchDocument, Analysis, ExtractedFileRestriction, ExtractedFile, Partition,
+            ArtefactRestriction, UserArtefactBypass, UserRestrictionBypass, Artefact, Item, User,
+        ):
             model.query.delete()
         self.db.session.commit()
         self.ctx.pop()
@@ -284,10 +299,13 @@ class TestContentSearch(_Base):
         handle_search_documents(an, {'outputs': [out]})
         self.db.session.commit()
 
-    def _search(self, query):
+    def _search(self, query, *, user=None, per_page=50):
+        from flask_login import login_user
         from myapp.services.search import _run_search, parse_query
         with self.app.test_request_context(f'/search/?q={query}'):
-            return _run_search(parse_query(query), page=1, per_page=50)
+            if user:
+                login_user(user)
+            return _run_search(parse_query(query), page=1, per_page=per_page)
 
     def test_content_match_returns_document_bucket(self):
         it = self._item()
@@ -321,6 +339,51 @@ class TestContentSearch(_Base):
         # The match is withheld entirely for a user who can't bypass the
         # restriction — the row is dropped, not just its snippet.
         self.assertEqual(res['documents'], [])
+        self.assertEqual(res['totals']['documents'], 0)
+
+    def test_file_and_archive_restrictions_apply_before_count_and_pagination(self):
+        from myapp.database import (
+            ExtractedFile,
+            ExtractedFileRestriction,
+            FilesystemType,
+            Partition,
+            User,
+            UserArtefactBypass,
+        )
+        from myapp.enums import RestrictionType
+
+        item = self._item()
+        root = self._artefact(item, 'root')
+        artefact = self._artefact(item, 'derived')
+        artefact.parent_artefact_id = root.id
+        partition = Partition(artefact_id=artefact.id, partition_index=0, filesystem=FilesystemType.ARCHIVE)
+        self.db.session.add(partition)
+        self.db.session.flush()
+        archive = ExtractedFile(partition_id=partition.id, path='archive', filename='archive')
+        secret = ExtractedFile(partition_id=partition.id, path='direct', filename='direct')
+        self.db.session.add_all([archive, secret])
+        self.db.session.flush()
+        self.db.session.add_all([
+            ExtractedFile(partition_id=partition.id, path='archive/child', filename='child', parent_file_id=archive.id),
+            ExtractedFile(partition_id=partition.id, path='public', filename='public'),
+            ExtractedFileRestriction(extracted_file_id=archive.id, restriction_type=RestrictionType.MALWARE),
+            ExtractedFileRestriction(extracted_file_id=secret.id, restriction_type=RestrictionType.MALWARE),
+        ])
+        for path in ('archive/child', 'direct', 'public', 'missing'):
+            self._index(artefact, 'common phrase', path)
+
+        result = self._search('content:common', per_page=1)
+        self.assertEqual(result['totals']['documents'], 1)
+        self.assertEqual([entry['document'].file_path for entry in result['documents']], ['public'])
+
+        user = User(username='researcher', password_hash='unused')
+        self.db.session.add(user)
+        self.db.session.flush()
+        self.db.session.add(UserArtefactBypass(
+            user_id=user.id, artefact_id=root.id, restriction_type=RestrictionType.MALWARE))
+        self.db.session.commit()
+        granted = self._search('content:common', user=user)
+        self.assertEqual(granted['totals']['documents'], 3)
 
 
 if __name__ == '__main__':

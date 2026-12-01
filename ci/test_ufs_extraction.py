@@ -166,18 +166,31 @@ class TestUfsAdapter(unittest.TestCase):
             self.assertEqual(details['failed_conversions'], [])
 
     def test_text_probe_rejects_binary_and_oversized_files(self):
-        from worker.arcworker.tools.ufs import _TEXT_PROBE_LIMIT, _text_encoding
+        from worker.arcworker.tools.base import compute_file_hashes_and_text
+        from worker.arcworker.utils.text import TEXT_PROBE_LIMIT
 
         with tempfile.TemporaryDirectory() as scratch:
             path = Path(scratch) / 'file'
-            for payload in (b'header\n\0binary', b'ELF\x01\x02', b'\xff\xfe', b''):
+            for payload in (b'a' * 65536 + b'\0binary', b'ELF\x01\x02', b'\xff\xfe', b''):
                 with self.subTest(payload=payload):
                     path.write_bytes(payload)
-                    self.assertIsNone(_text_encoding(path))
-            with path.open('wb') as stream:
-                stream.truncate(_TEXT_PROBE_LIMIT + 1)
-            with patch.object(Path, 'open', side_effect=AssertionError('oversized file read')):
-                self.assertIsNone(_text_encoding(path))
+                    _, encoding = compute_file_hashes_and_text(path)
+                    self.assertIsNone(encoding)
+
+            # The non-ASCII character starts at the end of a read chunk.
+            payload = b'a' * 65535 + 'é'.encode()
+            path.write_bytes(payload.ljust(TEXT_PROBE_LIMIT, b'a'))
+            _, encoding = compute_file_hashes_and_text(path)
+            self.assertEqual(encoding, 'utf-8')
+
+            oversized = b'a' * (TEXT_PROBE_LIMIT + 1)
+            path.write_bytes(oversized)
+            with patch('worker.arcworker.tools.base.detect_text_encoding') as probe:
+                (_, _, sha256, size), encoding = compute_file_hashes_and_text(path)
+            probe.assert_not_called()
+            self.assertIsNone(encoding)
+            self.assertEqual(size, len(oversized))
+            self.assertEqual(sha256, hashlib.sha256(oversized).hexdigest())
 
     def test_storage_and_display_names_are_distinct_and_bounded(self):
         from arcology_shared.unix_paths import display_bytes, storage_component, unix_path_parts

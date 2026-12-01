@@ -7,12 +7,15 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from worker.arcworker.tools.archives import extract_tar
+from arcology_shared.content_categories import ContentCategory
+from worker.arcworker.analyses import extraction
+from worker.arcworker.tools.archives import extract_7z, extract_rar, extract_tar, extract_zip
 
 
 class TestTarExtraction(unittest.TestCase):
@@ -117,6 +120,41 @@ class TestTarExtraction(unittest.TestCase):
         self.assertTrue((self.out_dir / 'file').is_file())
         self.assertTrue((self.out_dir / 'alias').is_file())
         self.assertFalse(os.path.lexists(self.out_dir / 'old-name'))
+
+    def test_tar_analysis_registers_text_and_requests_conversion(self):
+        archive_path = self.tmp / 'backup.tar'
+        with tarfile.open(archive_path, 'w') as archive:
+            for name, payload in (
+                ('README', b'System notes\n'),
+                ('src/conf.h', '/* café */\n'.encode()),
+                ('object.o', b'printable header\n\x00binary'),
+            ):
+                member = tarfile.TarInfo(name)
+                member.size = len(payload)
+                archive.addfile(member, io.BytesIO(payload))
+
+        worker = Mock()
+        worker.get_input_path.return_value = archive_path
+        worker._sniff_archive_magic.side_effect = extraction._sniff_archive_magic
+        worker._relative_output_path.side_effect = lambda path: str(path.relative_to(self.out_dir))
+        worker.api.register_file_listing.return_value = ({'uuid': 'partition'}, {})
+        archive_type = extraction.ArchiveType.TAR
+        with patch('worker.arcworker.config.OUTPUT_DIR', self.out_dir):
+            extraction._extract_top_level_archive(
+                worker, {'id': 1, 'uuid': 'analysis'}, {'uuid': 'artefact'},
+                self.tmp, archive_type, extraction.get_archive_info(archive_type),
+                extract_zip, extract_tar, extract_rar, extract_7z,
+            )
+
+        worker.fail_analysis.assert_not_called()
+        worker.complete_analysis.assert_called_once()
+        files = {f['path']: f for f in worker.api.register_file_listing.call_args.args[1]}
+        for path in ('README', 'src/conf.h'):
+            self.assertEqual(files[path]['unix_metadata'], {'text_encoding': 'utf-8'})
+            self.assertNotIn('risc_os_filetype', files[path])
+        self.assertNotIn('unix_metadata', files['object.o'])
+        categories = worker.queue_partition_follow_ups.call_args.kwargs['categories']
+        self.assertIn(ContentCategory.CONVERTIBLE, categories)
 
     def test_unsafe_member_and_hardlink_paths_fail(self):
         for name, link_target in (('../outside', None), ('alias', '../outside')):

@@ -311,7 +311,7 @@ class TestFormatConvertExtractionScan(unittest.TestCase):
                 'risc_os_filetype': 'fff',
             }
 
-            def fake_scan(worker, analysis, artefact, *, select_files):
+            def fake_scan(worker, analysis, artefact, *, select_files, file_ids=None):
                 self.assertTrue(select_files(file_data))
                 return BatchScanResult(
                     extraction_path='extract-root',
@@ -338,6 +338,47 @@ class TestFormatConvertExtractionScan(unittest.TestCase):
             self.assertIn('"source_file": "2F8B1A7A"', details)
         finally:
             shutil.rmtree(tmpdir, ignore_errors=True)
+
+    def test_large_text_scan_queues_bounded_jobs_and_converts_only_batch_ids(self):
+        import json
+        from arcology_shared.hints import HintKey
+        from worker.arcworker.analyses import images
+
+        files = [
+            {'id': fid, 'path': f'archive/note-{fid}', 'filename': f'note-{fid}',
+             'file_size': 200_000, 'unix_metadata': {'text_encoding': 'utf-8'}}
+            for fid in range(1, 13)
+        ]
+        worker = MagicMock()
+        worker.api.get_partition_files.return_value = files
+        worker._resolve_single_extraction_file.side_effect = lambda base, path, work, **kw: work / path
+        worker._convert_file_to_outputs.side_effect = lambda *args, **kw: ([{'type': 'text'}], None, [])
+        hints = {HintKey.PARTITION_UUID: 'partition', HintKey.PATH_PREFIX: 'archive',
+                 HintKey.EXTRACTION_PATH: 'extract-root'}
+        analysis = {'id': 1, 'uuid': 'parent', 'hints': json.dumps(hints)}
+        artefact = {'uuid': 'artefact', 'artefact_type': 'raw_sector'}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            images.process_format_convert(worker, analysis, artefact, work)
+            worker.api.update_analysis.assert_not_called()
+            worker._convert_file_to_outputs.assert_not_called()
+            worker.complete_analysis.assert_called_once()
+            batches = [call.kwargs['hints'] for call in worker.api.queue_analysis.call_args_list]
+            self.assertEqual([batch[HintKey.CONVERSION_FILE_IDS] for batch in batches],
+                             [list(range(1, 11)), [11, 12]])
+            self.assertTrue(all(batch[HintKey.CONVERSION_PARENT_UUID] == 'parent' for batch in batches))
+
+            worker.complete_analysis.reset_mock()
+            images.process_format_convert(
+                worker, {'id': 2, 'uuid': 'batch', 'hints': json.dumps(batches[1])}, artefact, work)
+            worker.api.update_analysis.assert_not_called()
+            worker.api.get_partition_files.assert_called_with(
+                'partition', show_known='true', path_prefix='archive', file_ids='11,12')
+            details = json.loads(worker.complete_analysis.call_args.kwargs['details'])
+            self.assertEqual([out['source_file'] for out in details['outputs']],
+                             ['archive/note-11', 'archive/note-12'])
+            self.assertEqual(worker.api.queue_analysis.call_count, 2)
 
 
 if __name__ == '__main__':

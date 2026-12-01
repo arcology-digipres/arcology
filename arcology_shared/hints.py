@@ -51,6 +51,10 @@ class HintKey:
     FILE_ID = 'file_id'
     ARCHIVE_TYPE = 'archive_type'
 
+    # Bounded FORMAT_CONVERT follow-ups for a scan of extracted files.
+    CONVERSION_FILE_IDS = 'conversion_file_ids'
+    CONVERSION_PARENT_UUID = 'conversion_parent_uuid'
+
     # --- Flux decode hints ---
     DFI_CLOCK_MHZ = 'dfi_clock_mhz'
     GW_FORMAT = 'gw_format'
@@ -100,5 +104,8 @@ UPLOAD_HINT_KEYS: tuple[str, ...] = (
 # Subset of UPLOAD_HINT_KEYS whose values must be coerced to ``int`` before
 # being sent to the server.
 UPLOAD_HINT_INT_KEYS: frozenset[str] = frozenset({HintKey.DFI_CLOCK_MHZ})
+
+MAX_CONVERSION_FILE_IDS = 32
+CONVERSION_BATCH_WORKER_HEADER = 'X-Arcology-Conversion-Batches'
 
 # vim: ts=4 sw=4 et

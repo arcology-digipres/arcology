@@ -6,7 +6,6 @@ Supports:
 - 7z - DOS/FAT, ISO, and many archive formats
 """
 
-import hashlib
 import logging
 import re
 from collections.abc import Callable
@@ -14,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from arcology_shared.fuzzyhash import compute_tlsh
 from ..utils.text import normalize_extracted_filenames
-from .base import exception_result, run_tool_with_output, tool_result
+from .base import compute_file_hashes_and_text, exception_result, run_tool_with_output, tool_result
 from .partition import read_fat_volume_label
 
 _log = logging.getLogger(__name__)
@@ -353,22 +352,17 @@ def enumerate_extracted_files(
         if default_filetype and 'risc_os_filetype' not in file_entry:
             file_entry['risc_os_filetype'] = default_filetype
 
-        # Compute hashes so they can be stored in the DB at registration time.
+        # Hash files and detect text for untyped files before registration.
         # This avoids needing to locate the file on disk later (e.g. for hash
         # database population) and correctly handles Acorn display-path vs
         # on-disk `,xxx` suffix mismatches.
         try:
-            md5_h = hashlib.md5()
-            sha1_h = hashlib.sha1()
-            sha256_h = hashlib.sha256()
-            with open(file_path, 'rb') as fh:
-                for chunk in iter(lambda: fh.read(65536), b''):
-                    md5_h.update(chunk)
-                    sha1_h.update(chunk)
-                    sha256_h.update(chunk)
-            file_entry['md5'] = md5_h.hexdigest()
-            file_entry['sha1'] = sha1_h.hexdigest()
-            file_entry['sha256'] = sha256_h.hexdigest()
+            (md5, sha1, sha256, size), encoding = compute_file_hashes_and_text(
+                file_path, probe_text='risc_os_filetype' not in file_entry and not file_path.is_symlink(),
+            )
+            file_entry.update(md5=md5, sha1=sha1, sha256=sha256, size=size)
+            if encoding:
+                file_entry['unix_metadata'] = {'text_encoding': encoding}
             # Optional fuzzy hash for near-duplicate detection (None if py-tlsh
             # is unavailable or the file is too small).  Leaf-file bytes only
             # exist here, so this is the one place to compute them.
@@ -378,7 +372,7 @@ def enumerate_extracted_files(
         except OSError as e:
             # The record is still registered, just without hashes — log it so
             # a transient I/O error is distinguishable from "never hashed".
-            _log.warning(f"Could not hash extracted file {file_path}: {e}")
+            _log.warning(f"Could not read extracted file {file_path}: {e}")
 
         # Drop fabricated / impossible timestamps (extraction-window "now",
         # future dates, corrupt decodes) so they read as unknown rather than

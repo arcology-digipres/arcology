@@ -49,8 +49,8 @@ from ..riscos_filetypes import lookup_filetype_hex
 from ..visibility import (
     artefact_visibility_clause,
     item_visibility_clause,
-    output_blocked_for,
 )
+from .restrictions import document_download_clause
 
 # =============================================================================
 # Query parser
@@ -1088,16 +1088,8 @@ def _search_documents(tokens, page=1, per_page=PER_PAGE):
       snippet.  Stricter (a phrase must be a literal substring), but SQLite has
       no FTS; production runs PostgreSQL.
 
-    Security — the indexed text is a rendering of the artefact's bytes, so a
-    content hit for an artefact whose outputs the user may not access
-    (:func:`output_blocked_for`) is withheld *entirely*: the row is dropped, not
-    merely its snippet, so the match itself isn't revealed.  Visibility is
-    enforced with ``artefact_visibility_clause`` like every other sub-search.
-
-    ``total`` is the visibility count; because the restriction gate is applied in
-    Python to the fetched page, a page may render fewer than ``per_page`` rows
-    (and the total slightly over-count) when restricted documents are present —
-    the same benign over-count other buckets already document.
+    Visibility and download permissions scope matches, counts, and snippets
+    to documents the user may read.
     """
     values = tokens.get('content', [])
     if not values:
@@ -1124,6 +1116,7 @@ def _search_documents(tokens, page=1, per_page=PER_PAGE):
         .join(Item, Artefact.item_id == Item.id)
         .filter(match_clause)
         .filter(artefact_visibility_clause(current_user))
+        .filter(document_download_clause(current_user))
     )
     total = _count_rows(q)
 
@@ -1143,7 +1136,6 @@ def _search_documents(tokens, page=1, per_page=PER_PAGE):
     allowed = [
         {'type': 'document', 'document': d, 'artefact': a, 'item': i}
         for d, a, i in fetched[:per_page]
-        if not output_blocked_for(current_user, a)
     ]
     if tsq is not None:
         _attach_snippets(

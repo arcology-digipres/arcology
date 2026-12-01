@@ -121,10 +121,12 @@ class TestEnumerateDefaultFiletype(unittest.TestCase):
             default_filetype='fff')
         self.assertEqual(by_path['readme']['risc_os_filetype'], 'fff')
         self.assertEqual(by_path['notes']['risc_os_filetype'], 'fff')
+        self.assertNotIn('unix_metadata', by_path['readme'])
 
-    def test_no_default_leaves_untyped(self):
+    def test_no_default_detects_text_without_assigning_an_acorn_filetype(self):
         by_path = self._enumerate({'readme': b'hello'})
         self.assertNotIn('risc_os_filetype', by_path['readme'])
+        self.assertEqual(by_path['readme']['unix_metadata'], {'text_encoding': 'utf-8'})
 
     def test_suffix_typed_files_keep_their_own_type(self):
         # A HostFS/NFS dump mixes ,xxx-suffixed (typed) and plain (untyped)
