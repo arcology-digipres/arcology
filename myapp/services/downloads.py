@@ -15,6 +15,7 @@ import json
 import mimetypes
 import os
 from flask import current_app, redirect, send_file
+from sqlalchemy import Text, literal
 # Imported for its import-time side effect: arcology_shared/storage.py is the
 # canonical spot (per CLAUDE.md) that registers media Content-Types via
 # mimetypes.add_type, and nothing else imports it eagerly (artefact_storage
@@ -220,8 +221,8 @@ def _output_file_restrictions(artefact, filenames):
     """Map requested outputs to their source-file and enclosing-archive restrictions."""
     sources = {}
     document_directories = {}
-    indexed_sources = db.session.execute(
-        db.select(ConversionOutputSource.filename, ConversionOutputSource.source_file)
+    indexed_sources = (
+        db.select(ConversionOutputSource.filename, ConversionOutputSource.source_file, literal(None, Text))
         .join(Analysis)
         .where(
             Analysis.artefact_id == artefact.id,
@@ -230,20 +231,20 @@ def _output_file_restrictions(artefact, filenames):
             ConversionOutputSource.filename.in_(filenames),
         )
     )
-    for filename, source in indexed_sources:
-        sources.setdefault(filename, set()).add(source)
-
-    # Results saved before the output index retain their original permission
-    # mapping until reanalysis or an index rebuild records their source paths.
-    details_rows = db.session.scalars(
-        db.select(Analysis.details).where(
+    # Both representations must share one statement snapshot. An index rebuild
+    # can change which representation owns an analysis while requests run.
+    legacy_sources = (
+        db.select(literal(None, Text), literal(None, Text), Analysis.details).where(
             Analysis.artefact_id == artefact.id,
             Analysis.analysis_type == AnalysisType.FORMAT_CONVERT,
             Analysis.output_sources_indexed.is_(False),
             Analysis.details.is_not(None),
         )
-    ).all()
-    for raw in details_rows:
+    )
+    for filename, source, raw in db.session.execute(indexed_sources.union_all(legacy_sources)):
+        if filename is not None:
+            sources.setdefault(filename, set()).add(source)
+            continue
         try:
             details = json.loads(raw or '{}')
         except (ValueError, TypeError):

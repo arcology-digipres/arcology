@@ -187,7 +187,7 @@
         <div class="d-flex justify-content-between align-items-center mb-1">
             {% if not group.source_file %}<span class="font-monospace small text-muted">{{ out.name }}</span>{% endif %}
             {% if out.preview_only and group.source_file %}
-            <a href="?{{ dict(file=group.source_file, path=request.args.get('path', '')) | urlencode }}"
+            <a href="?{{ dict(file=group.source_file, output=out.filename, path=request.args.get('path', '')) | urlencode }}"
                class="btn btn-sm btn-outline-secondary ms-auto">Open full text</a>
             {% else %}
             <a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=out.filename) }}"

@@ -556,6 +556,30 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
             detail = self.client.get(self.viewer_url + '?file=clean.txt')
             self.assertIn(b'FULL TEXT ONLY', detail.data)
 
+    def test_open_full_text_selects_one_output_when_source_paths_match(self):
+        from unittest.mock import patch
+        from myapp.database import Artefact
+
+        with self.app.app_context():
+            child = self.db.session.get(Artefact, self.clean_art_id)
+            child.parent_artefact_id = self.art_id
+            self.db.session.commit()
+        try:
+            self._login(self.admin_id)
+            listing = self.client.get(self.viewer_url, query_string={'file': 'secret.txt'})
+            self.assertIn(b'Open full text', listing.data)
+            self.assertIn(b'output=', listing.data)
+            with patch.object(self.app.storage, 'open_read', wraps=self.app.storage.open_read) as read:
+                selected = self.client.get(
+                    self.viewer_url, query_string={'file': 'secret.txt', 'output': self.unrelated_output})
+                read.assert_called_once()
+            self.assertIn(b'UNRELATED-CLEAN-CONTENT', selected.data)
+            self.assertNotIn(_SECRET, selected.data)
+        finally:
+            with self.app.app_context():
+                self.db.session.get(Artefact, self.clean_art_id).parent_artefact_id = None
+                self.db.session.commit()
+
     def test_legacy_two_line_preview_can_expand_without_reanalysis(self):
         from unittest.mock import patch
         from myapp.database import Analysis
@@ -582,6 +606,7 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
 
     def test_indexed_output_sources_enforce_file_and_archive_restrictions(self):
         from unittest.mock import patch
+        from sqlalchemy import event
         from myapp.database import Analysis, AnalysisType
         from myapp.services.conversion_outputs import replace_conversion_output_sources
 
@@ -601,6 +626,22 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
                     self.assertEqual(response.status_code, 403)
                 response = self.client.get(f'/api/outputs/{self.paths["clean.txt"]}', headers=headers)
                 self.assertEqual(response.status_code, 200)
+            statements = []
+            with self.app.app_context():
+                engine = self.db.engine
+
+            def capture(conn, cursor, statement, parameters, context, executemany):
+                if 'conversion_output_sources' in statement:
+                    statements.append(statement)
+
+            event.listen(engine, 'before_cursor_execute', capture)
+            try:
+                self.client.get(f'/api/outputs/{self.paths["secret.txt"]}', headers=headers)
+            finally:
+                event.remove(engine, 'before_cursor_execute', capture)
+            self.assertEqual(len(statements), 1)
+            self.assertIn('UNION ALL', statements[0])
+            self.assertIn('analyses.details', statements[0])
         finally:
             with self.app.app_context():
                 for ident in ids:

@@ -402,19 +402,19 @@ def handle_media_transcode(analysis: Analysis, details: dict,
         ))
 
 
-def _read_output_text(filename: str | None) -> tuple[str, bool]:
+def _read_output_text(filename: str | None) -> tuple[str | None, bool]:
     """Read a converted ``.txt`` output back from storage, capped for indexing.
 
     Fallback for FORMAT_CONVERT results that predate the inlined ``text`` payload
     (added with document full-text search): their details carry only the saved
     output ``filename``, so ``rebuild-search-index`` reads the text from storage
     rather than silently skipping the document.  Returns ``(content, truncated)``;
-    ``('', False)`` when the output is absent/unreadable, in which case the row is
-    simply not indexed. The read is bounded by the maximum UTF-8 width of the
+    ``(None, False)`` when the output is absent or unreadable. The read is bounded
+    by the maximum UTF-8 width of the
     capped text and one extra character to detect truncation.
     """
     if not filename:
-        return '', False
+        return None, False
     try:
         storage = current_app.storage
         key = storage.storage_key(StorageDirectory.OUTPUTS.value, filename)
@@ -423,7 +423,7 @@ def _read_output_text(filename: str | None) -> tuple[str, bool]:
         current_app.logger.warning(
             f"Could not read converted text output {filename!r} from storage "
             "for search indexing", exc_info=True)
-        return '', False
+        return None, False
     content = raw.decode('utf-8', errors='replace')
     return content[:_INDEX_TEXT_CAP], len(content) > _INDEX_TEXT_CAP
 
@@ -440,11 +440,15 @@ def _sanitize_index_text(content: str) -> str:
     return content.replace('\x00', '\ufffd')
 
 
-def compact_conversion_details(details: dict) -> bool:
+def compact_conversion_details(details: dict, *, verify_storage=False) -> bool:
     """Keep viewer metadata and a preview after the full excerpt is indexed."""
     changed = False
     for output in details.get('outputs', []):
-        if output.get('type') != 'text' or 'text' not in output:
+        if output.get('type') != 'text' or 'text' not in output or not output.get('filename'):
+            continue
+        if verify_storage and _read_output_text(output['filename']) != (
+            output['text'], bool(output.get('text_truncated')),
+        ):
             continue
         excerpt = output.pop('text')
         if isinstance(excerpt, str):
@@ -471,7 +475,7 @@ def handle_search_documents(analysis: Analysis, details: dict,
     (top-level + nested archives) — each replaces only its own documents rather
     than clobbering the others.  ``full_rebuild`` is accepted for signature
     parity with the other handlers but is intentionally *not* a delete-all here
-    (the rebuild CLI clears the whole table once up front instead).
+    (the rebuild CLI removes rows for retired outputs after processing).
     """
     art_id = analysis.artefact_id
     if art_id is None:
@@ -486,12 +490,12 @@ def handle_search_documents(analysis: Analysis, details: dict,
         if out.get('type') != 'text':
             continue
         content = out.get('text')
-        if content:
+        if isinstance(content, str):
             resolved.append(
                 (out.get('source_file'), content, bool(out.get('text_truncated'))))
             continue
         content, truncated = _read_output_text(out.get('filename'))
-        if content:
+        if content is not None:
             resolved.append((out.get('source_file'), content, truncated))
 
     if not resolved:
@@ -513,6 +517,8 @@ def handle_search_documents(analysis: Analysis, details: dict,
         ).delete(synchronize_session=False)
 
     for source_file, content, truncated in resolved:
+        if not content:
+            continue
         db.session.add(SearchDocument(
             artefact_id=art_id,
             file_path=source_file,
@@ -637,24 +643,23 @@ def rebuild_all(echo=None) -> dict:
     if echo is None:
         echo = lambda _: None  # noqa: E731
 
-    # FORMAT_CONVERT uses per-path (not delete-all-per-artefact) scoping so
-    # multiple analyses touching one artefact don't clobber each other, which
-    # means it can't clear stale rows on its own.  Wipe the whole document index
-    # once so this full rebuild starts clean, then let each analysis reinsert.
-    SearchDocument.query.delete()
+    # Keep rows for current outputs that are temporarily unavailable. Only
+    # sweep rows present when this rebuild started so later completions survive.
+    initial_document_ids = set(db.session.scalars(db.select(SearchDocument.id)))
+    last_existing_document = max(initial_document_ids, default=0)
+    active_documents = set()
     DocumentFont.query.delete()
 
     counts = {}
     for analysis_type, handler in _HANDLER_MAP.items():
-        analyses = (
-            Analysis.query
-            .filter_by(
-                analysis_type=analysis_type,
-                status=AnalysisStatus.COMPLETED,
-                success=True,
-            )
-            .all()
+        query = Analysis.query.filter_by(
+            analysis_type=analysis_type,
+            status=AnalysisStatus.COMPLETED,
+            success=True,
         )
+        if analysis_type == AnalysisType.FORMAT_CONVERT:
+            query = query.order_by(Analysis.completed_at.desc().nulls_last(), Analysis.id.desc())
+        analyses = query.all()
         echo(f"Processing {len(analyses)} {analysis_type.name} analyses...")
         count = 0
         for analysis in analyses:
@@ -665,21 +670,55 @@ def rebuild_all(echo=None) -> dict:
             except (ValueError, TypeError):
                 echo(f"  WARNING: could not parse details for analysis {analysis.uuid}")
                 continue
+            if analysis_type == AnalysisType.FORMAT_CONVERT:
+                outputs = []
+                for output in details.get('outputs', []):
+                    if output.get('type') == 'text':
+                        key = (analysis.artefact_id, output.get('source_file'))
+                        if key not in active_documents:
+                            active_documents.add(key)
+                            outputs.append(output)
+
+                # A retry may have changed this result since the catalogue
+                # scan. Lock only the version whose metadata we will publish.
+                unchanged = db.session.scalar(
+                    db.select(Analysis.id)
+                    .where(Analysis.id == analysis.id, Analysis.details == analysis.details,
+                           Analysis.status == AnalysisStatus.COMPLETED, Analysis.success.is_(True))
+                    .with_for_update(skip_locked=True)
+                )
+                if unchanged is None:
+                    continue
+                handler(analysis, {'outputs': outputs}, full_rebuild=True)
+                if not analysis.output_sources_indexed:
+                    replace_conversion_output_sources(analysis, details)
+                if compact_conversion_details(details, verify_storage=True):
+                    analysis.details = json.dumps(details)
             # full_rebuild=True for the per-file handlers so the CLI's batch
             # pass doesn't need path-prefix logic (it rebuilds from scratch).
-            if analysis_type in (AnalysisType.RISCOS_MODULE_PARSE,
-                                 AnalysisType.REPLAY_PROCESS,
-                                 AnalysisType.MEDIA_TRANSCODE):
+            elif analysis_type in (AnalysisType.RISCOS_MODULE_PARSE,
+                                   AnalysisType.REPLAY_PROCESS,
+                                   AnalysisType.MEDIA_TRANSCODE):
                 handler(analysis, details, full_rebuild=True)
             else:
                 handler(analysis, details)
-            if analysis_type == AnalysisType.FORMAT_CONVERT:
-                if not analysis.output_sources_indexed:
-                    replace_conversion_output_sources(analysis, details)
-                if compact_conversion_details(details):
-                    analysis.details = json.dumps(details)
             count += 1
         counts[analysis_type.name] = count
+
+    last_id = 0
+    while last_id < last_existing_document:
+        batch = db.session.execute(
+            db.select(SearchDocument.id, SearchDocument.artefact_id, SearchDocument.file_path)
+            .where(SearchDocument.id > last_id, SearchDocument.id <= last_existing_document)
+            .order_by(SearchDocument.id).limit(500)
+        ).all()
+        if not batch:
+            break
+        obsolete = [ident for ident, artefact_id, path in batch
+                    if ident in initial_document_ids and (artefact_id, path) not in active_documents]
+        if obsolete:
+            db.session.execute(db.delete(SearchDocument).where(SearchDocument.id.in_(obsolete)))
+        last_id = batch[-1].id
 
     return counts
 

@@ -18,6 +18,7 @@ Run:
         python -m unittest ci.test_document_search -v
 """
 
+import json
 import os
 import sys
 import unittest
@@ -286,6 +287,38 @@ class TestStorageFallbackIndexing(_Base):
         self.db.session.commit()
         doc = SearchDocument.query.filter_by(artefact_id=a.id).one()
         self.assertEqual(doc.content, 'previously indexed')
+
+    def test_repeated_rebuilds_preserve_current_text_when_storage_is_unavailable(self):
+        from myapp.database import SearchDocument
+        from myapp.services.search_index import rebuild_all
+
+        artefact = self._artefact(self._item())
+        historical = _mk_analysis(self.db, artefact.id)
+        historical.details = json.dumps({'outputs': [
+            {'type': 'text', 'filename': 'missing.txt', 'source_file': 'README', 'text': 'Historical copy'},
+        ]})
+        earlier = _mk_analysis(self.db, artefact.id)
+        earlier.details = json.dumps({'outputs': [
+            {'type': 'text', 'filename': 'older.txt', 'source_file': 'NOTES', 'text': 'Stale version'},
+        ]})
+        latest = _mk_analysis(self.db, artefact.id)
+        latest.details = json.dumps({'outputs': [
+            {'type': 'text', 'filename': 'temporarily-unavailable.txt', 'source_file': 'NOTES'},
+            {'type': 'text', 'filename': 'empty.txt', 'source_file': 'EMPTY'},
+        ]})
+        self._put_output('empty.txt', b'')
+        self.db.session.add_all([
+            SearchDocument(artefact_id=artefact.id, file_path='NOTES', content='Current copy'),
+            SearchDocument(artefact_id=artefact.id, file_path='retired', content='Retired copy'),
+            SearchDocument(artefact_id=artefact.id, file_path='EMPTY', content='Old non-empty copy'),
+        ])
+        self.db.session.commit()
+        for _ in range(2):
+            rebuild_all()
+            self.db.session.commit()
+            documents = {row.file_path: row.content for row in SearchDocument.query.all()}
+            self.assertEqual(documents, {'README': 'Historical copy', 'NOTES': 'Current copy'})
+            self.assertEqual(json.loads(historical.details)['outputs'][0]['text'], 'Historical copy')
 
 
 class TestContentSearch(_Base):

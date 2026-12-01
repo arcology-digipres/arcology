@@ -22,7 +22,8 @@ def rebuild_search_index():
     Existing conversion records retain a bounded preview after their text
     is indexed. The full converted file remains in output storage.
 
-    The command is idempotent: existing rows are replaced on each run.
+    The command is idempotent. It retains search text for current outputs
+    that cannot be read from storage.
     Run this after applying the 20260309_000000 migration, or any time
     the search index needs to be rebuilt from scratch:
 

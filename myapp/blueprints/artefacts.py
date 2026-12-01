@@ -772,7 +772,7 @@ def _viewer_make_output_helpers():
     return _output_blocked, _enrich_outputs, _prepare_output_checks
 
 
-def _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path):
+def _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path, output_filter=None):
     """Output groups for the viewer grid (Mode 1 own outputs / Mode 2 aggregate)."""
 
     _viewable_types = VIEWER_ARTEFACT_TYPES
@@ -859,6 +859,8 @@ def _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path
             for out in details.get('outputs', []):
                 source = out.get('source_file', '')
                 if file_filter and source != file_filter:
+                    continue
+                if output_filter and (out.get('filename') != output_filter or groups[source]):
                     continue
                 groups[source].append(out)
 
@@ -1062,7 +1064,7 @@ def _viewer_paginate(output_groups, use_pagination, _enrich_outputs, _prepare_ou
     # ?file= filter, so following the breadcrumb clears the single-file view.
     # (Computed here rather than in the template — Jinja2 has no dict
     # comprehension, so {k: v for ...} is a syntax error there.)
-    file_dir_args = {k: v for k, v in pagination_args.items() if k != 'file'}
+    file_dir_args = {k: v for k, v in pagination_args.items() if k not in ('file', 'output')}
     pagination = None
     view_all = False
     allow_view_all = not any(out.get('type') == 'text'
@@ -1078,8 +1080,12 @@ def _viewer_paginate(output_groups, use_pagination, _enrich_outputs, _prepare_ou
         output_groups = pagination.items
 
     _prepare_output_checks(output_groups)
+    preview_only = use_pagination or (
+        bool(request.args.get('file')) and sum(
+            out.get('type') == 'text' for group in output_groups for out in group['outputs']) > 1
+    )
     for group in output_groups:
-        _enrich_outputs(group['outputs'], preview_only=use_pagination)
+        _enrich_outputs(group['outputs'], preview_only=preview_only)
 
     return output_groups, dict(
         pagination=pagination,
@@ -1644,6 +1650,7 @@ def _render_viewer(artefact):
     _output_blocked, _enrich_outputs, _prepare_output_checks = _viewer_make_output_helpers()
 
     file_filter = request.args.get('file')
+    output_filter = request.args.get('output') if file_filter else None
     # Subdirectory browse filter — matches the File Viewer's ?path=<dir>/ scheme
     # so selecting a subdirectory there carries through to the Viewer.
     current_path = request.args.get('path', '').strip()
@@ -1661,7 +1668,7 @@ def _render_viewer(artefact):
     ]
 
     output_groups, viewer_status, failed_conversion_list, use_pagination = \
-        _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path)
+        _viewer_collect_groups(artefact, all_artefact_ids, file_filter, current_path, output_filter)
 
     # Fold Replay (ARMovie) movies into the unified grid so they interleave with
     # the converted outputs by filename — sharing the same sort, subdirectory
@@ -1710,20 +1717,19 @@ def _render_viewer(artefact):
             group['label'] = file_display_paths.get(group['label'], group['label'])
     prefs_dirty = prefs_dirty or thumb_dirty
 
-    module_detail = _viewer_module_detail(file_filter, all_artefact_ids)
+    module_detail = None if output_filter else _viewer_module_detail(file_filter, all_artefact_ids)
     # Replay player/poster are renderings of the same content as the MP4/poster
     # outputs, so suppress them when the artefact's outputs are restricted —
     # matching how image/Draw outputs are hidden (the bytes are independently
     # gated by get_output_file, but we must not show a broken player either).
     # The interleaved poster thumbnails were already folded into output_groups
     # above; replay_detail covers the single-movie (?file=) player card.
-    _outputs_restricted = viewer_status == 'restricted'
-    replay_detail = None if _outputs_restricted else _viewer_replay_detail(file_filter, all_artefact_ids)
+    show_source_details = not output_filter and viewer_status != 'restricted'
+    replay_detail = _viewer_replay_detail(file_filter, all_artefact_ids) if show_source_details else None
     # Generic media player/metadata card (?file= drill-in, or the artefact's own
     # media for a direct upload).  Suppressed when outputs are restricted, like
     # replay_detail — the player is a rendering of the same gated bytes.
-    media_detail = None if _outputs_restricted else _viewer_media_detail(
-        file_filter, all_artefact_ids, artefact)
+    media_detail = _viewer_media_detail(file_filter, all_artefact_ids, artefact) if show_source_details else None
     for detail in (replay_detail, media_detail):
         if detail and detail.get('file_path') in file_display_paths:
             path = detail['file_path']
