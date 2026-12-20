@@ -48,6 +48,10 @@ def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str)
             and decision.selected and decision.selected.level >= EvidenceLevel.SIGNATURE
             and decision.status == 'identified'):
         partition.pop('extraction_skip_reason', None)
+    if (declared_type.get('scheme') == 'torch' and decision.status == 'unknown'
+            and not partition.get('extraction_skip_reason')):
+        partition['extraction_skip_reason'] = (
+            'Torch partition contents were not identified as a supported filesystem.')
     # A declaration's old filesystem caption must not outlive contradictory
     # byte evidence. Prefer the probed format (including its ADFS subformat).
     if decision.filesystem != previous_fs or (decision.selected and decision.selected.container_format):
@@ -306,6 +310,8 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
         if first_start > 0:
             if acorn_result.get('scheme') == 'nexus':
                 pre_label = 'Nexus firmware'
+            elif acorn_result.get('scheme') == 'torch':
+                pre_label = 'Torch partition header'
             else:
                 pre_label = 'Pre-partition space'
             gaps.append({'start': 0, 'size': first_start, 'label': pre_label})
@@ -441,8 +447,12 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
 
     # Recovery runs independently at low priority; ordinary extraction need not
     # wait for a whole-image scan. Preserve the normal views for deduplication.
+    # Torch handles a distinct Unix layout and shares the Acorn probe registry
+    # only for dispatch; its partitions are already identified directly.
+    acorn_layout = (acorn_result.get('detected')
+                    and acorn_result.get('scheme') != 'torch')
     if input_path.stat().st_size >= 4 * 1024 * 1024 and (
-        acorn_result.get('detected') or adfs_result.get('adfs_detected')
+        acorn_layout or adfs_result.get('adfs_detected')
         or any(p.get('filesystem') == 'ufs' for p in detected_partitions)
     ):
         self.api.queue_analysis(

@@ -152,6 +152,7 @@ FILESYSTEMS = {
     **{fs: FilesystemCapability(('fat_bpb',), '7z') for fs in ('fat12', 'fat16', 'fat32')},
     'ntfs': FilesystemCapability(('ntfs_boot',), '7z'),
     'ufs': FilesystemCapability(('ufs1_superblock',), 'ufsreader'),
+    'sysv': FilesystemCapability(('sysv_superblock',), 'sysv'),
     'iso9660': FilesystemCapability(('iso_descriptor',), '7z'),
     'adfs': FilesystemCapability(('filecore', 'acorn_volumes'), 'acornfsextract'),
     'afs': FilesystemCapability(('acorn_volumes',), 'acornfsextract'),
@@ -203,6 +204,22 @@ def partition_type_metadata(scheme: str, value: str, *, source: str = 'type_fiel
         kind = 'swap' if code == 'swap' else 'filesystem'
         description = {'adfs': 'ADFS volume', 'unix': 'RISC iX Unix', 'swap': 'Swap'}.get(code, value)
         hints = ('adfs',) if code == 'adfs' else ()
+    elif scheme == 'torch':
+        try:
+            permissions = int(code, 16)
+        except ValueError:
+            permissions = None
+        kind = 'unknown'
+        if permissions is None:
+            description = value
+        elif permissions & 0x80 and permissions & 0x40:
+            description = 'Torch Unix read/write'
+        elif permissions & 0x80:
+            description = 'Torch Unix read-only'
+        elif permissions == 0:
+            description = 'Torch partition (no Unix access)'
+        else:
+            description = f'Torch permissions 0x{permissions:02x}'
     elif (scheme == 'dos' and code == '82') or (
         scheme == 'gpt' and code == '0657fd6d-a4ab-43c4-84e5-0933c84b4f4f'
     ):
@@ -294,6 +311,58 @@ def _ufs1_status(stream: BinaryIO, header: bytes, size: int, require_volume: boo
     return 'match'
 
 
+def _sysv_status(stream: BinaryIO, header: bytes, size: int, require_volume: bool) -> str:
+    """Validate a System V filesystem superblock at offset 0x200.
+
+    Only the primary superblock is authoritative.  The old-format superblock
+    is 512 bytes and ends with magic 0xfd187e20 and version 2.  Filesystem
+    block 0 contains the boot/reserved area and the superblock; inode block 2
+    starts at offset 0x800, with 64-byte inodes numbered from 1.
+    """
+    if len(header) != 512:
+        return 'no_match'
+    if header[0x1f8:0x1fc] != bytes.fromhex('fd187e20'):
+        return 'no_match'
+    if int.from_bytes(header[0x1fc:0x200], 'big') != 2:
+        return 'invalid'
+    isize = int.from_bytes(header[0:2], 'big')
+    fsize = int.from_bytes(header[2:6], 'big')
+    length = fsize * 1024
+    if not (3 <= isize < fsize and length >= 16384):
+        return 'invalid'
+    if length > size:
+        return 'incomplete' if require_volume else 'invalid'
+    # Root inode 2 must be a directory with a readable first data block.
+    inode_offset = 0x800 + 64
+    if inode_offset + 64 > isize * 1024:
+        return 'invalid'
+    stream.seek(inode_offset)
+    inode = stream.read(64)
+    if len(inode) != 64:
+        return 'incomplete' if require_volume else 'invalid'
+    mode = int.from_bytes(inode[0:2], 'big')
+    file_size = int.from_bytes(inode[8:12], 'big')
+    root_block = int.from_bytes(inode[12:15], 'big')
+    if (mode & 0o170000 != 0o040000 or file_size < 32 or file_size % 16
+            or not isize <= root_block < fsize):
+        return 'invalid'
+    if require_volume:
+        stream.seek(root_block * 1024)
+        root_data = stream.read(min(1024, file_size))
+        if len(root_data) < 32:
+            return 'incomplete'
+        # A real root directory begins with its '.' and '..' entries; a zeroed
+        # or unrelated block is not a complete volume.
+        dot_number = int.from_bytes(root_data[0:2], 'big')
+        dot_name = root_data[2:16].split(b'\x00', 1)[0]
+        dotdot_number = int.from_bytes(root_data[16:18], 'big')
+        dotdot_name = root_data[18:32].split(b'\x00', 1)[0]
+        if (not dot_number or dot_name != b'.'
+                or not dotdot_number or dotdot_name != b'..'):
+            return 'incomplete'
+    return 'match'
+
+
 def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[list[Candidate], list[dict]]:
     """Read bounded signatures, with additional structure checks for unknown uploads."""
     candidates, outcomes = [], []
@@ -311,6 +380,14 @@ def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[l
                 candidates.append(Candidate(('ufs',), EvidenceLevel.SIGNATURE, 'ufs1_superblock',
                                             ('UFS1 magic and consistent superblock geometry',),
                                             container_format='UFS1/FFS'))
+            stream.seek(0x200)
+            sysv_status = _sysv_status(stream, stream.read(512), size, require_volume)
+            if sysv_status != 'no_match':
+                outcomes.append({'probe': 'sysv_superblock', 'status': sysv_status})
+            if sysv_status == 'match':
+                candidates.append(Candidate(('sysv',), EvidenceLevel.SIGNATURE, 'sysv_superblock',
+                                            ('System V superblock magic, geometry and root inode',),
+                                            container_format='System V'))
             for probe in SIGNATURE_PROBES:
                 fs = probe.inspect(boot, iso[:7])
                 if not fs:

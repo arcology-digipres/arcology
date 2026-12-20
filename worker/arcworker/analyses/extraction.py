@@ -48,6 +48,7 @@ from ..tools.acorn import acorn_volume_format
 from ..tools.extraction import convert_fcfs_to_raw
 from ..tools.filesystems import Candidate, EvidenceLevel, identify_filesystem, resolve
 from ..tools.iso9660 import parse_iso9660_pvd
+from ..tools.sysv import extract_sysv
 from ..tools.ufs import extract_ufs
 from ._common import analysis_handler, find_extraction_path, resolve_extraction_file
 
@@ -782,6 +783,9 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
                 ('ufs',), EvidenceLevel.VALIDATED, 'ufsreader_recovered_view',
                 ('Checked traversal and content extraction of the selected historical view',),
             )])
+    elif identification.backend == 'sysv':
+        result = extract_sysv(input_path, extract_dir)
+        all_results['sysv'] = result
     else:
         result = extract_dos_7z(input_path, extract_dir)
         all_results['7z'] = result
@@ -896,6 +900,7 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         _iso_and_fat_labels = {
             'iso9660': 'ISO 9660',
             'ufs': 'UFS1/FFS (RISC iX)',
+            'sysv': 'System V (Torch Unix)',
             'fat12': 'DOS FAT12',
             'fat16': 'DOS FAT16',
             'fat32': 'DOS FAT32',
