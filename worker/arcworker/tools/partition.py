@@ -947,23 +947,143 @@ def _detect_riscix_partitions(input_path: Path) -> dict:
 
 
 # =========================================================================
-# Top-level Acorn partition scheme dispatcher
+# Torch partition table constants
+# =========================================================================
+# Torch's kernel stores partition boundaries and per-partition permission
+# bytes in the first 256 bytes of the disc, in ``struct dsc_frmt``.
+# The magic is HEADER_PATTERN from the kernel source (``\352\014XpArTiTiOnS``).
+
+TORCH_HEADER_MAGIC = b'\xea\x0cXpArTiTiOnS\x00'
+TORCH_HEADER_PATTERN_SIZE = 14
+TORCH_MAX_PARTITIONS = 32
+TORCH_BOUNDS_OFFSET = TORCH_HEADER_PATTERN_SIZE
+TORCH_BOUNDS_COUNT = TORCH_MAX_PARTITIONS + 1
+TORCH_PERMS_OFFSET = TORCH_BOUNDS_OFFSET + TORCH_BOUNDS_COUNT * 4
+TORCH_CONFIG_OFFSET = TORCH_PERMS_OFFSET + TORCH_MAX_PARTITIONS
+TORCH_HEADER_SIZE = 256
+TORCH_SECTOR_SIZE = 512
+TORCH_UNIX_RD_PERM = 0x80
+TORCH_UNIX_WR_PERM = 0x40
+
+
+def _detect_torch_partitions(input_path: Path) -> dict:
+    """Detect Torch (Torch Unix) XpArTiTiOnS partition tables.
+
+    ``struct dsc_frmt`` lives at disc offset 0: a 14-byte signature, 33
+    big-endian sector bounds (partition i is ``bounds[i]..bounds[i+1]``),
+    then 32 per-partition Unix permission bytes.  Repeated trailing bounds
+    are the normal sentinel for unused partition slots (there is no count
+    field).  The structure is padded to 256 bytes and also carries controller
+    configuration bytes.
+    """
+    try:
+        file_size = input_path.stat().st_size
+        with input_path.open('rb') as stream:
+            header = stream.read(TORCH_HEADER_SIZE)
+    except OSError as exc:
+        return {'detected': False, 'error': str(exc)}
+
+    if len(header) < TORCH_HEADER_PATTERN_SIZE or header[:TORCH_HEADER_PATTERN_SIZE] != TORCH_HEADER_MAGIC:
+        return {'detected': False}
+
+    result = {
+        'detected': True,
+        'scheme': 'torch',
+        'description': 'Torch partition table (XpArTiTiOnS header)',
+        'sector_size': TORCH_SECTOR_SIZE,
+        'partitions': [],
+        'warnings': [],
+    }
+    if len(header) < TORCH_CONFIG_OFFSET:
+        result['warnings'].append(
+            'Torch partition header is truncated; partition bounds are unavailable.')
+        return result
+
+    bounds = struct.unpack_from('>33I', header, TORCH_BOUNDS_OFFSET)
+    permissions = header[TORCH_PERMS_OFFSET:TORCH_CONFIG_OFFSET]
+    config = header[TORCH_CONFIG_OFFSET:]
+    result['config'] = {
+        'req_config': config[0] if len(config) >= 1 else None,
+        'controller_type': config[1] if len(config) >= 2 else None,
+        'command_byte': config[2] if len(config) >= 3 else None,
+        'config_command_hex': config[3:13].hex(),
+        'raw_hex': config.hex(),
+    }
+    if len(header) < TORCH_HEADER_SIZE:
+        result['warnings'].append(
+            'Torch partition header is shorter than 256 bytes; configuration data is incomplete.')
+
+    from .filesystems import partition_type_metadata
+
+    image_sectors = file_size // TORCH_SECTOR_SIZE
+    for slot in range(TORCH_MAX_PARTITIONS):
+        start_sector = bounds[slot]
+        end_sector = bounds[slot + 1]
+        if start_sector == end_sector:
+            continue
+        if end_sector < start_sector:
+            result['warnings'].append(
+                f'Torch partition {slot} has non-monotonic bounds '
+                f'({start_sector} > {end_sector} sectors); ignored.')
+            continue
+
+        start_byte = start_sector * TORCH_SECTOR_SIZE
+        declared_size = (end_sector - start_sector) * TORCH_SECTOR_SIZE
+        if start_byte >= file_size:
+            result['warnings'].append(
+                f'Torch partition {slot} starts beyond the end of the image '
+                f'(sector {start_sector}); ignored.')
+            continue
+        size_bytes = declared_size
+        if start_byte + size_bytes > file_size:
+            size_bytes = file_size - start_byte
+            result['warnings'].append(
+                f'Torch partition {slot} extends past the end of the image '
+                f'(declared end sector {end_sector}, image has {image_sectors} sectors); '
+                'partition truncated.')
+        permission = permissions[slot]
+        entry = {
+            'index': slot,
+            'start_byte': start_byte,
+            'size_bytes': size_bytes,
+            'filesystem': 'unknown',
+            'unix_permissions': permission,
+            'read_only': not bool(permission & TORCH_UNIX_WR_PERM),
+            'partition_type': partition_type_metadata(
+                'torch', f'{permission:02x}', source='permissions_byte'),
+        }
+        if size_bytes != declared_size:
+            entry['declared_size_bytes'] = declared_size
+        result['partitions'].append(entry)
+
+    if not result['partitions']:
+        result['warnings'].append('Torch partition table contains no usable partitions.')
+    return result
+
+
+# =========================================================================
+# Top-level sector-zero partition scheme dispatcher
 # =========================================================================
 
-# Priority-ordered registry of Acorn partition scheme probes.
+# Priority-ordered registry of sector-zero partition probes.  It is shared
+# with the Acorn schemes only because they all key off sector 0; Torch Unix
+# is a separate, non-Acorn platform.
 # Each entry is (scheme_name, probe_fn).  To add a new scheme, write a
 # _detect_<scheme> function and append (or insert) it here.
 #
 # Priority rationale:
-#  1. nexus  — 'Net1' magic at 0x20000 (unambiguous, fast; checked first so
+#  1. torch  — 'XpArTiTiOnS' magic at sector 0 (unambiguous, fast; Torch
+#              Unix, a non-Acorn platform dispatched here for convenience)
+#  2. nexus  — 'Net1' magic at 0x20000 (unambiguous, fast; checked first so
 #              HCCS doesn't waste time on Nexus discs whose 0xC00 area holds
 #              sharer firmware rather than the 'Andy' Filecore boot block)
-#  2. ics    — strong "Part" checksum at sector 0 gives unambiguous ID
+#  3. ics    — strong "Part" checksum at sector 0 gives unambiguous ID
 #              without touching the 0xC00 area, so checked before HCCS
-#  3. hccs   — most common Acorn hard-disc partitioning
-#  4. riscix — checksummed FileCore descriptor and bounded foreign region
-#  5. simtec — signature only; documentation incomplete
+#  4. hccs   — most common Acorn hard-disc partitioning
+#  5. riscix — checksummed FileCore descriptor and bounded foreign region
+#  6. simtec — signature only; documentation incomplete
 _ACORN_SCHEMES = [
+    ('torch',  _detect_torch_partitions),   # Torch Unix (XpArTiTiOnS header)
     ('nexus',  _detect_nexus_partitions),   # SJ Research Nexus Disc Sharer
     ('ics',    _detect_ics_partitions),     # ICS / Baildon Electronics IDEFS
     ('hccs',   _detect_hccs_partitions),    # HCCS

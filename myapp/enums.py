@@ -61,6 +61,7 @@ class FilesystemType(enum.Enum):
     ADFS = "adfs"
     AFS = "afs"
     UFS = "ufs"
+    SYSV = "sysv"
     DFS = "dfs"
     AMIGA_OFS = "amiga_ofs"
     AMIGA_FFS = "amiga_ffs"

@@ -16,6 +16,8 @@ volume adapters supply structural and heuristic candidates alongside them.
 | FAT12, FAT16, FAT32 | BPB geometry, boot trailer and variant checks | 7z |
 | NTFS | Identifier, sector/cluster geometry and boot trailer | 7z |
 | ISO9660 | Primary volume descriptor identifier at sector 16 | 7z |
+| UFS1/FFS | Superblock magic, geometry and root inode | ufsreader |
+| System V | Primary superblock at `0x200` with magic, geometry and root inode | sysv |
 | ADFS | FileCore structures and/or Acorn volume identification | acornfsextract |
 | AFS | Acorn volume identification | acornfsextract |
 | DFS | Plausible catalogue within DFS addressable capacity | acornfsextract |
@@ -66,6 +68,11 @@ Layout probes determine boundaries separately from filesystem identification:
 
 - Decoded Nexus, ICS, HCCS and Simtec layouts retain their scheme-specific
   handling. A Simtec signature without decoded boundaries does not assert ADFS.
+- Torch `XpArTiTiOnS` headers provide 512-byte-sector slot bounds and
+  per-slot permission bytes; inactive or invalid slots are skipped with
+  warnings and extents past the image are clipped. Each slot is probed
+  independently, see [System V/Torch extraction](SYSV_EXTRACTION.md) and the
+  [Torch partition format note](format_info/torch/partition_torch.md).
 - Strong whole-volume filesystem evidence takes priority over a possible stale
   PC table. Otherwise an accepted MBR/GPT layout takes priority over a whole-image
   DFS heuristic or damaged-checksum recovery candidate.
@@ -92,5 +99,7 @@ a defined meaning; broad declarations should remain candidate sets.
 Add anonymous synthetic regressions for recognition, conflicts and extraction
 routing. Keep staging images and their contents outside the repository. The
 current regressions are in `ci/test_filesystem_identification.py`, with Acorn
-layout, hybrid-volume and dispatch coverage in `ci/test_acorn_extraction.py` and
-FileCore structure checks in `ci/test_adfs_detection.py`.
+layout, hybrid-volume and dispatch coverage in `ci/test_acorn_extraction.py`,
+FileCore structure checks in `ci/test_adfs_detection.py`, Torch partition
+coverage in `ci/test_torch_partition.py` and System V extraction in
+`ci/test_sysv_extraction.py`.
