@@ -205,11 +205,17 @@
         try { return new Set(JSON.parse(sessionStorage.getItem(SS_KEY) || '[]')); } catch (e) { return new Set(); }
     }
 
+    // Include the partition in the key: different partitions can contain
+    // same-named directories (e.g. tmp/) which must expand independently.
+    function treeNodeKey(link) {
+        return (link.dataset.partition || '') + ':' + link.dataset.path;
+    }
+
     function saveExpandedState() {
         var expanded = [];
         panel.querySelectorAll('.dir-tree-expand.expanded').forEach(function (btn) {
             var link = btn.closest('li') && btn.closest('li').querySelector('.dir-tree-link[data-path]');
-            if (link) { expanded.push(link.dataset.path); }
+            if (link) { expanded.push(treeNodeKey(link)); }
         });
         try { sessionStorage.setItem(SS_KEY, JSON.stringify(expanded)); } catch (e) {}
     }
@@ -233,21 +239,25 @@
     function restoreExpandedState(expandedPaths) {
         panel.querySelectorAll('.dir-tree-expand').forEach(function (btn) {
             var link = btn.closest('li') && btn.closest('li').querySelector('.dir-tree-link[data-path]');
-            if (link && expandedPaths.has(link.dataset.path)) {
+            if (link && expandedPaths.has(treeNodeKey(link))) {
                 expandNode(btn);
             }
         });
     }
 
     // Expand all tree nodes that are ancestors of targetPath so that the
-    // target node (and its parent folder) is visible in the tree.
-    function expandToPath(targetPath) {
+    // target node (and its parent folder) is visible in the tree.  When a
+    // partition filter is active, only expand that partition's nodes.
+    function expandToPath(targetPath, partitionUuid) {
         if (!targetPath) { return; }
         var parts = targetPath.replace(/\/$/, '').split('/').filter(Boolean);
         for (var i = 0; i < parts.length; i++) {
             var ancestorPath = parts.slice(0, i + 1).join('/') + '/';
             var links = Array.from(panel.querySelectorAll('.dir-tree-link[data-path]'));
-            var matchLink = links.find(function (el) { return el.dataset.path === ancestorPath; });
+            var matchLink = links.find(function (el) {
+                if (el.dataset.path !== ancestorPath) { return false; }
+                return !partitionUuid || el.dataset.partition === partitionUuid;
+            });
             if (matchLink) {
                 var li = matchLink.closest('li');
                 var btn = li && li.querySelector('.dir-tree-expand');
@@ -266,7 +276,7 @@
         // Restore saved expand/collapse state, then ensure ancestors of the
         // current path are expanded (overrides any collapsed ancestors).
         restoreExpandedState(getExpandedPaths());
-        expandToPath(path);
+        expandToPath(path, partitionUuid);
 
         // Clear existing highlights.
         panel.querySelectorAll('.dir-tree-link.active').forEach(function (el) {
@@ -277,14 +287,17 @@
         // active and we are at the root of that partition (no path set).
         var node = null;
         if (partitionUuid && !path) {
-            node = Array.from(panel.querySelectorAll('.dir-tree-link[data-partition]')).find(function (el) {
+            node = Array.from(panel.querySelectorAll('.dir-tree-link.dir-tree-partition-root')).find(function (el) {
                 return el.dataset.partition === partitionUuid;
             }) || null;
         }
         if (!node) {
             // Use dataset equality — avoids CSS SyntaxError for paths with '"'.
+            // Match the partition too, so a path shared by multiple partitions
+            // (e.g. tmp/) highlights the selected partition's node only.
             node = Array.from(panel.querySelectorAll('.dir-tree-link')).find(function (el) {
-                return el.dataset.path === path;
+                if (el.dataset.path !== path) { return false; }
+                return !partitionUuid || el.dataset.partition === partitionUuid;
             }) || null;
         }
         if (node) {
@@ -317,13 +330,15 @@
         params.delete('page');
         if ('partition' in link.dataset) {
             params.set('partition_uuid', link.dataset.partition);
-            params.delete('path');
-        } else {
+        } else if (link.dataset.path === '') {
+            // "All files" root link — clear the partition filter.
+            params.delete('partition_uuid');
+        }
+        if ('path' in link.dataset && link.dataset.path !== '') {
             params.set('path', link.dataset.path);
-            // "All files" root link — also clear the partition filter.
-            if (link.dataset.path === '') {
-                params.delete('partition_uuid');
-            }
+        } else {
+            // Partition root link (or "All files") — clear the path filter.
+            params.delete('path');
         }
         window.location.search = params.toString();
     }

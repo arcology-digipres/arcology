@@ -362,6 +362,34 @@ class TestRecoveryAPI(unittest.TestCase):
                 self.assertIn('dir-tree-partition-root', tree_html)
                 self.assertIn('href="?" data-path=""', tree_html)
 
+    def test_directory_tree_links_identify_their_partition(self):
+        from myapp.database import ExtractedFile, FilesystemType, Partition
+        from myapp.extensions import db
+        first = Partition(artefact_id=self.art.id, partition_index=0,
+                          filesystem=FilesystemType.ADFS, label='Boot')
+        second = Partition(artefact_id=self.art.id, partition_index=2,
+                           filesystem=FilesystemType.UFS, label='Unix')
+        db.session.add_all([first, second])
+        db.session.flush()
+        db.session.add_all([
+            ExtractedFile(partition_id=first.id, path='tmp/boot-file', filename='boot-file'),
+            ExtractedFile(partition_id=second.id, path='tmp/unix-file', filename='unix-file'),
+        ])
+        db.session.commit()
+        response = self.client.get(f'/artefacts/{self.art.uuid}/dirtree.html')
+        self.assertEqual(response.status_code, 200)
+        tree_html = response.get_data(as_text=True)
+        for partition in (first, second):
+            self.assertIn(
+                f'href="?partition_uuid={partition.uuid}&amp;path=tmp/"',
+                tree_html,
+            )
+            self.assertIn(
+                f'data-partition="{partition.uuid}"',
+                tree_html,
+            )
+        self.assertEqual(tree_html.count('data-path="tmp/"'), 2)
+
     def test_partition_banner_shortens_existing_scsi_description(self):
         from myapp.database import Analysis, AnalysisStatus, AnalysisType, FilesystemType, Partition
         from myapp.extensions import db

@@ -104,7 +104,8 @@
                 {%- else %}
                 <span class="flex-shrink-0" style="width:1rem;"></span>
                 {%- endif %}
-                <a href="?path={{ node.path | urlencode }}"
+                <a href="?partition_uuid={{ p.uuid }}&amp;path={{ node.path | urlencode }}"
+                   data-partition="{{ p.uuid }}"
                    data-path="{{ node.path }}"
                    class="dir-tree-link flex-grow-1"
                    title="{{ node.path }}">
