@@ -36,7 +36,10 @@ def _partition_download_filename(artefact_label: str, index: int, suffix: str) -
     base = base or 'partition'
     if suffix and not suffix.startswith('.'):
         suffix = '.' + suffix
-    return f'{base}_partition_{index}{suffix}'
+    tail = f'_partition_{index}{suffix}'
+    max_base = max(1, 255 - len(tail))
+    base = base[:max_base].rstrip('._') or 'partition'[:max_base]
+    return f'{base}{tail}'
 
 
 def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str) -> None:

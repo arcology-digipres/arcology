@@ -272,6 +272,9 @@ class TestCpioExtraction(unittest.TestCase):
         self.assertEqual(partition['download_suffix'], '.cpio')
         self.assertEqual(_partition_download_filename('Disk Image', 1, '.cpio'),
                          'Disk_Image_partition_1.cpio')
+        long_name = _partition_download_filename('very long label ' * 30, 12, '.cpio.Z')
+        self.assertLessEqual(len(long_name), 255)
+        self.assertTrue(long_name.endswith('_partition_12.cpio.Z'))
 
         compressed = self.root / 'compressed.bin'
         compressed.write_bytes(_compress_lzw(
