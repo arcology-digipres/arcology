@@ -706,6 +706,38 @@ def get_artefact(uuid):
     return jsonify(artefact_to_dict(artefact, include_partitions=True))
 
 
+@blueprint.route('/artefacts/<string:uuid>/sidecars', methods=['GET'])
+@require_auth('read_only')
+def get_artefact_sidecars(uuid):
+    """List sidecar artefacts attached to this artefact or its ancestors.
+
+    Worker-only: the response includes storage locations so the worker can
+    fetch a bundled ddrescue mapfile alongside a disk image or derived
+    partition.
+    """
+    if not _is_worker_request():
+        return error_response('Only the worker may list artefact sidecars', 403)
+    artefact = _get_artefact_or_404(uuid)
+    ancestor_ids = [artefact.id]
+    node = artefact
+    while node.parent_artefact_id is not None:
+        node = node.parent_artefact
+        ancestor_ids.append(node.id)
+    sidecars = (
+        Artefact.query
+        .filter(
+            Artefact.artefact_type == ArtefactType.SIDECAR,
+            Artefact.parent_artefact_id.in_(ancestor_ids),
+            Artefact.pending_deletion.is_(False),
+        )
+        .order_by(Artefact.id)
+        .all()
+    )
+    return jsonify({
+        'sidecars': [artefact_to_dict(sidecar, include_storage=True) for sidecar in sidecars],
+    })
+
+
 @blueprint.route('/artefacts/<string:uuid>', methods=['DELETE'])
 @require_auth('read_write')
 def delete_artefact(uuid):

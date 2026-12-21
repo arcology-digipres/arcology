@@ -363,6 +363,48 @@ def _sysv_status(stream: BinaryIO, header: bytes, size: int, require_volume: boo
     return 'match'
 
 
+def _sysv_backup_candidate(stream: BinaryIO, size: int, require_volume: bool):
+    """Find an alternate superblock when the primary magic is absent.
+
+    The documented stale 0x400 copy is excluded by scan_superblocks; an
+    alternate copy is recovery evidence, never stronger than a valid primary.
+    """
+    from .sysv import IDENTIFICATION_SCAN_BYTES, scan_superblocks, validate_root_inode
+    outcome = None
+    for candidate in scan_superblocks(stream, size, max_bytes=IDENTIFICATION_SCAN_BYTES):
+        status = validate_root_inode(stream, size, candidate, require_volume=require_volume)
+        if status == 'match':
+            return (
+                Candidate(('sysv',), EvidenceLevel.RECOVERY, 'sysv_backup_superblock',
+                          (f'Alternate System V superblock at {candidate["offset"]:#x} '
+                           'with valid geometry and root inode',),
+                          container_format='System V'),
+                {'probe': 'sysv_backup_superblock', 'status': 'match'},
+            )
+        if status != 'no_match':
+            outcome = {'probe': 'sysv_backup_superblock', 'status': status}
+    return None, outcome
+
+
+def _sysv_carved_candidate(path: Path, require_volume: bool):
+    """Recognise a System V inode table whose superblock is completely gone."""
+    from .sysv import infer_sysv_geometry, validate_root_inode
+    try:
+        size = path.stat().st_size
+        with path.open('rb') as stream:
+            geometry = infer_sysv_geometry(stream, size, max_blocks=4096)
+            if validate_root_inode(stream, size, geometry, require_volume=require_volume) != 'match':
+                return None, None
+    except (OSError, ValueError):
+        return None, None
+    return (
+        Candidate(('sysv',), EvidenceLevel.RECOVERY, 'sysv_carved',
+                  ('System V inode table geometry recovered without a superblock',),
+                  container_format='System V'),
+        {'probe': 'sysv_carved', 'status': 'match'},
+    )
+
+
 def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[list[Candidate], list[dict]]:
     """Read bounded signatures, with additional structure checks for unknown uploads."""
     candidates, outcomes = [], []
@@ -388,6 +430,12 @@ def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[l
                 candidates.append(Candidate(('sysv',), EvidenceLevel.SIGNATURE, 'sysv_superblock',
                                             ('System V superblock magic, geometry and root inode',),
                                             container_format='System V'))
+            elif sysv_status == 'no_match':
+                backup, outcome = _sysv_backup_candidate(stream, size, require_volume)
+                if outcome:
+                    outcomes.append(outcome)
+                if backup:
+                    candidates.append(backup)
             for probe in SIGNATURE_PROBES:
                 fs = probe.inspect(boot, iso[:7])
                 if not fs:
@@ -406,7 +454,8 @@ def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[l
 def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
                         adfs_result: dict | None = None,
                         volume_result: dict | None = None,
-                        signatures: tuple[list[Candidate], list[dict]] | None = None) -> Identification:
+                        signatures: tuple[list[Candidate], list[dict]] | None = None,
+                        require_volume: bool = False) -> Identification:
     """Collect evidence from all filesystem families, then resolve once.
 
     Optional adapter results let the partition handler reuse metadata probes.
@@ -416,6 +465,12 @@ def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
     from .acorn import acorn_volume_format, probe_acorn_volumes
 
     candidates, outcomes = signature_candidates(path) if signatures is None else signatures
+    if not any(c.filesystems == ('sysv',) for c in candidates):
+        carved, outcome = _sysv_carved_candidate(path, require_volume)
+        if outcome:
+            outcomes.append(outcome)
+        if carved:
+            candidates.append(carved)
     adfs = detect_acorn_adfs(path) if adfs_result is None else adfs_result
     outcomes.append({'probe': 'filecore', 'status': (
         'error' if adfs.get('error') else 'match' if adfs.get('adfs_detected') else 'no_match'

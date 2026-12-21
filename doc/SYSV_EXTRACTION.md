@@ -46,8 +46,12 @@ schemes) because the `XpArTiTiOnS` magic is unambiguous at sector zero.
 - `cdc-torch4src` (78,721,024 bytes, SHA-256
   `0010472f7ff841a244ff434f0f4461badc1ddc117dab66254febe154144d4717`)
   declares slot 3 through sector 158,450, beyond the truncated image. The slot
-  is clipped with a warning; its filesystem is not extracted. Slot 1 has valid
-  System V metadata but a zeroed root directory and extraction fails cleanly.
+  is clipped with a warning; its filesystem is not extracted. Slot 1 has a valid
+  primary superblock and inode table, but its root directory block falls in a
+  ddrescue-damaged region. Salvage extraction recovers the surviving directory
+  tree and orphaned inodes under `lost+found/` rather than failing the whole
+  partition. Slot 3 has scattered damaged directory blocks; salvage skips those
+  blocks and recovers the rest of the filesystem.
 
 ## System V filesystem layout
 
@@ -59,8 +63,9 @@ blocks, big-endian integers:
   data block; `s_fsize` (big-endian `u32`) at `+2` is the total number of blocks.
   Magic `0xfd187e20` is at superblock offset `0x1f8` and version/type `2` at
   `0x1fc`.
-- Only the `0x200` superblock is authoritative. Some images also contain an
-  unrelated older superblock at `0x400`; it is ignored.
+- The `0x200` superblock is authoritative. Some images also contain an
+  unrelated older superblock at `0x400`; it is deliberately ignored and never
+  used as a backup.
 - Inodes are 64 bytes in the table starting at block 2 (`0x800`). Inode `n` is
   at `0x800 + (n - 1) * 64`; inode 2 is the root directory. The mode and link
   count are big-endian `u16` at `+0`/`+2`, UID/GID at `+4`/`+6`, size `u32` at
@@ -81,13 +86,55 @@ the root directory block must begin with its `.` and `..` entries; a truncated
 or zeroed root is reported as incomplete rather than promoted as a complete
 volume.
 
+When the primary magic is absent, identification also accepts recovery
+evidence: a validated alternate superblock copy (scanned in a bounded prefix,
+excluding the stale `0x400` slot) or geometry carved from a plausible inode
+table starting at block 2. Both are recorded at `RECOVERY` evidence level so a
+real signature or validated filesystem still wins a conflict.
+
 ## Extraction and metadata
 
 `worker/arcworker/tools/sysv.py` reads only within the filesystem extent and
-fails without publishing a partial tree if geometry, inode pointers, directory
-entries or file sizes are inconsistent. It materialises regular files and
-directories; symbolic links, block/character devices, FIFOs and sockets are
-catalogue metadata only and never become host nodes or links.
+materialises regular files and directories; symbolic links, block/character
+devices, FIFOs and sockets are catalogue metadata only and never become host
+nodes or links.
+
+A healthy filesystem is extracted strictly and publishes no partial tree on
+inconsistency. If strict extraction fails, salvage recovery is attempted unless
+disabled by the caller:
+
+- The reader tries the primary superblock, then validated alternate copies
+  found by scanning the image, then geometry carved from the inode table.
+  Recognised-but-truncated superblocks still fail rather than being treated as
+  absent.
+- The root directory is traversed when readable. Damaged directory blocks are
+  skipped with warnings, and their unreferenced child inodes are recovered from
+  the inode table.
+- Inodes whose names were lost (for example because the root or parent
+  directory block was zeroed) are published under `lost+found/inode_<n>`, with
+  their original relative subtree names preserved where those directory blocks
+  survive. Directory entries whose parent could not be read are placed at the
+  top of this synthetic directory.
+- Files whose data blocks are known damaged are relocated under
+  `lost+found/<original path>` (for example `bin/foo` becomes
+  `lost+found/bin/foo`) so they cannot be mistaken for healthy originals;
+  synthetic parent directories are created as needed and `unix_metadata`
+  records `original_path`.
+- Unreadable block pointers and damaged data blocks are filled with a
+  conspicuous repeating marker (`<<<ARCOLOGY DAMAGED DATA>>>`) rather than
+  nulls, and marked in `unix_metadata` (`damaged_blocks`, plus `recovered` for
+  orphaned or damaged entries) instead of aborting the whole filesystem. Set
+  the `damaged_block_fill` analysis/upload hint to `null` (or `zeros`) to
+  request null fill instead. True filesystem holes remain zero-filled.
+- If a ddrescue `.map` file was bundled alongside the image as a sidecar
+  artefact, extraction retrieves it and treats every run not marked `+` as
+  damaged. Map offsets are translated through the partition start-byte hint
+  for carved partitions. Malformed or non-map sidecars are ignored with an
+  error recorded in `sysv_ddrescue_map`; they never fail extraction.
+- The result carries a `recovery` object recording the superblock source
+  (`primary`, `backup` or `carved`), offset, orphaned-inode and relocated-file
+  counts, map summary and bounded warnings; the extraction analysis records it
+  as `sysv_recovery` in details.
 
 The catalogue uses the same Unix byte-name mapping and `unix_metadata` schema as
 UFS extraction: original path bytes (`path_hex`), inode, mode, link count, UID,

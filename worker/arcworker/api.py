@@ -159,6 +159,13 @@ class ArcologyAPI:
         """
         return self._request('patch', endpoint, data=data)
 
+    def get_sidecars(self, artefact_uuid: str) -> list[dict]:
+        """List sidecar artefacts attached to an artefact or its ancestors."""
+        resp = self.get(f"/artefacts/{artefact_uuid}/sidecars")
+        if not resp or not isinstance(resp.get('sidecars'), list):
+            return []
+        return resp['sidecars']
+
     def get_partition_files(self, partition_uuid: str, per_page: int = 10000,
                             **params) -> list[dict]:
         """Fetch all file records in a partition, handling pagination.

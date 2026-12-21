@@ -41,6 +41,12 @@ class HintKey:
     UFS_READER_FORMAT = 'ufs_reader_format'
     RECOVERY_VIEW = 'recovery_view'
     NORMAL_VIEWS = 'normal_views'
+    # Fill mode for unreadable/damaged data blocks during salvage extraction:
+    # 'pattern' (default, visible marker) or 'null' (zero bytes).
+    DAMAGED_BLOCK_FILL = 'damaged_block_fill'
+    # Byte offset of a carved partition inside its source image; lets derived
+    # partition extraction translate a whole-image ddrescue mapfile.
+    PARTITION_START_BYTE = 'partition_start_byte'
 
     # --- Archive / nested-extraction context ---
     # Threaded through ARCHIVE_EXTRACT and the follow-on analyses queued after
@@ -99,6 +105,7 @@ UPLOAD_HINT_KEYS: tuple[str, ...] = (
     HintKey.PLATFORM,
     HintKey.FILESYSTEM,
     HintKey.ACORN_DEFAULT_FILETYPE,
+    HintKey.DAMAGED_BLOCK_FILL,
 )
 
 # Subset of UPLOAD_HINT_KEYS whose values must be coerced to ``int`` before

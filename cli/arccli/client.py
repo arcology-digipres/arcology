@@ -187,6 +187,8 @@ class ArcologyClient:
 		    acorn_default_filetype (str)  — RISC OS filetype for untyped files in a
 		                                    top-level ZIP/TAR of a HostFS/NFS directory
 		                                    (name or hex, e.g. 'Text' or 'fff')
+		    damaged_block_fill     (str)  — fill unreadable salvaged blocks with
+		                                    'pattern' (default marker) or 'null'
 		"""
 		if os.path.getsize(filepath) > CHUNKED_THRESHOLD:
 			return self.upload_artefact_chunked(

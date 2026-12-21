@@ -225,6 +225,29 @@ class AnalysisWorker:
 
         return result
 
+    def get_sidecar_path(self, artefact: dict, work_dir: Path) -> Path:
+        """Resolve a sidecar artefact's stored bytes to a local path.
+
+        Unlike get_input_path(), this does not run decompression or touch
+        self._decompression_info (sidecars are companion text files).
+        """
+        storage_path = artefact['storage_path']
+        storage_directory = artefact.get('storage_directory', 'outputs')
+        key = self.storage.storage_key(storage_directory, storage_path)
+        from arcology_shared.storage import LocalStorage
+        if isinstance(self.storage, LocalStorage):
+            path = self.storage.local_path(key)
+        else:
+            sidecar_dir = work_dir / 'sidecars'
+            sidecar_dir.mkdir(parents=True, exist_ok=True)
+            filename = Path(artefact.get('original_filename') or storage_path).name
+            path = sidecar_dir / f"{artefact.get('uuid', 'sidecar')}_{filename}"
+            if not path.exists():
+                self.storage.get(key, path)
+        if not path.exists():
+            raise FileNotFoundError(f"Sidecar not found: {path}")
+        return path
+
     def save_output_file(self, source_path: Path, filename: str, subdir: str | None = None) -> str:
         """
         Save an output file (like a visualisation) to storage.
@@ -366,6 +389,8 @@ class AnalysisWorker:
         *,
         partition_image_path: str | None = None,
         container_format: str | None = None,
+        partition_start_byte: int | None = None,
+        damaged_fill: str | None = None,
     ):
         """Queue FILE_EXTRACTION with the standard hint structure."""
         from arcology_shared.enums import AnalysisType
@@ -377,6 +402,10 @@ class AnalysisWorker:
             hints[HintKey.PARTITION_IMAGE_PATH] = partition_image_path
         if container_format:
             hints[HintKey.CONTAINER_FORMAT] = container_format
+        if partition_start_byte is not None:
+            hints[HintKey.PARTITION_START_BYTE] = partition_start_byte
+        if damaged_fill:
+            hints[HintKey.DAMAGED_BLOCK_FILL] = damaged_fill
         self.api.queue_analysis(
             artefact_uuid,
             AnalysisType.FILE_EXTRACTION.value,
