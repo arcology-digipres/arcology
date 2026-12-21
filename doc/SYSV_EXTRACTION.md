@@ -101,9 +101,12 @@ big-, little- or PDP-11 middle-endian integers:
   The 1024-byte UCB_NKB profile has 7 inode address slots (4 direct); the 512-
   and 2048-byte profiles have 13 slots (10 direct). System V dialect images
   keep 13 slots (10 direct) at all supported block sizes.
-- The `0x200` superblock is authoritative for System V images. Some Torch
-  images also contain an unrelated older superblock at `0x400`; it is
-  deliberately ignored and never used as a backup.
+- The `0x200` superblock is authoritative for Torch/UNIX PC System V images.
+  S5FS-generated 2048-byte SysV (`Fs4b`) images place the superblock in block 1
+  at `0x800`; that primary layout is also recognised. Some Torch images contain
+  an unrelated older superblock at `0x400`; it is deliberately ignored and
+  never used as a backup (which also keeps the ambiguous 1024-byte block-1
+  offset excluded).
 - Superblock metadata is decoded into the analysis details: V7 `s_fsmnt` or
   SysV `s_fname`/`s_fpack` volume labels, SysV clean-state marker `s_state`,
   free totals `s_tfree`/`s_tinode`, `s_time` and interleave `s_dinfo`.
@@ -146,7 +149,10 @@ temporary scratch file so file contents are read without holding the whole tape
 in RAM. Metadata (mode, UID/GID, link count, timestamps, device numbers),
 directory contents and files are extracted through the same catalogue path as
 disk images; record checksums are verified. The `TS_CLRI`/`TS_BITS` inode maps
-are skipped rather than applied.
+are skipped rather than applied. Because a dump tape has no filesystem-size
+field, declared inode sizes are bounded by the tape's actual data size (with a
+small floor for sparse files) so a tiny malformed tape cannot expand into
+gigabytes of zero-filled output.
 
 ## Extraction and metadata
 

@@ -153,7 +153,8 @@ FILESYSTEMS = {
     **{fs: FilesystemCapability(('fat_bpb',), '7z') for fs in ('fat12', 'fat16', 'fat32')},
     'ntfs': FilesystemCapability(('ntfs_boot',), '7z'),
     'ufs': FilesystemCapability(('ufs1_superblock',), 'ufsreader'),
-    'sysv': FilesystemCapability(('sysv_superblock', 'v7_superblock', 'sysv_dump'), 'sysv'),
+    'sysv': FilesystemCapability((
+        'sysv_superblock', 'sysv_block1_superblock', 'v7_superblock', 'sysv_dump'), 'sysv'),
     'iso9660': FilesystemCapability(('iso_descriptor',), '7z'),
     'archive': FilesystemCapability(('cpio_archive',), 'cpio'),
     'adfs': FilesystemCapability(('filecore', 'acorn_volumes'), 'acornfsextract'),
@@ -354,6 +355,24 @@ def _sysv_container_format(stream: BinaryIO, size: int) -> str:
     return sysv_container_format(layout)
 
 
+def _sysv_block1_candidate(stream: BinaryIO, size: int, require_volume: bool):
+    """Detect an S5FS SysV block-1 superblock at 0x800 (2048-byte Fs4b)."""
+    from .sysv import probe_sysv_block1, sysv_container_format
+    geometry, status = probe_sysv_block1(
+        stream, size, require_volume=require_volume)
+    if status == 'no_match':
+        return None, None
+    outcome = {'probe': 'sysv_block1_superblock', 'status': status}
+    if geometry is None:
+        return None, outcome
+    return (
+        Candidate(('sysv',), EvidenceLevel.SIGNATURE, 'sysv_block1_superblock',
+                  ('System V block-1 superblock magic, 2048-byte geometry and root inode',),
+                  container_format=sysv_container_format(geometry)),
+        outcome,
+    )
+
+
 def _v7_candidate(stream: BinaryIO, size: int, require_volume: bool):
     """Detect a magic-less V7/2.xBSD superblock at block 1."""
     from .sysv import detect_v7_superblock, sysv_container_format, validate_root_inode
@@ -462,16 +481,23 @@ def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[l
                     container_format=_sysv_container_format(stream, size),
                 ))
             else:
-                v7, v7_outcome = _v7_candidate(stream, size, require_volume)
-                outcomes.append(v7_outcome)
-                if v7:
-                    candidates.append(v7)
+                block1, block1_outcome = _sysv_block1_candidate(
+                    stream, size, require_volume)
+                if block1_outcome:
+                    outcomes.append(block1_outcome)
+                if block1:
+                    candidates.append(block1)
                 else:
-                    backup, outcome = _sysv_backup_candidate(stream, size, require_volume)
-                    if outcome:
-                        outcomes.append(outcome)
-                    if backup:
-                        candidates.append(backup)
+                    v7, v7_outcome = _v7_candidate(stream, size, require_volume)
+                    outcomes.append(v7_outcome)
+                    if v7:
+                        candidates.append(v7)
+                    else:
+                        backup, outcome = _sysv_backup_candidate(stream, size, require_volume)
+                        if outcome:
+                            outcomes.append(outcome)
+                        if backup:
+                            candidates.append(backup)
             dump, dump_outcome = _dump_candidate(path)
             outcomes.append(dump_outcome)
             if dump:

@@ -219,12 +219,16 @@ def _parse_inode(number: int, raw: bytes, byteorder: str = 'big') -> dict:
     }
 
 
-def parse_superblock(header: bytes, image_size: int) -> dict:
+def parse_superblock(header: bytes, image_size: int, *,
+                     offset: int = SUPERBLOCK_OFFSET) -> dict:
     """Parse the 512-byte old-format System V superblock, validated to fit.
 
     Supports both the traditional layout (magic at +0x1f8) and the AT&T UNIX PC
     layout (magic at +0x1f0), in big-, little- or PDP-11 middle-endian byte
     order.  ``s_type`` 1 is 512-byte blocks, 2 is 1024 and 3 is 2048 (SysV Fs4b).
+    *offset* records where the superblock was read from (the oldest Torch/UNIX PC
+    images place it at 0x200; S5FS-generated 2048-byte SysV images place it in
+    block 1 at 0x800).
     """
     if len(header) != SUPERBLOCK_SIZE:
         raise ValueError('System V image is too small for a superblock')
@@ -263,7 +267,7 @@ def parse_superblock(header: bytes, image_size: int) -> dict:
             'variant': variant, 'magic_offset': magic_offset,
             'type_offset': type_offset, 'type': type_value,
             'flavor': 'sysv', 'naddr': naddr, 'laddr': laddr,
-            'superblock_offset': SUPERBLOCK_OFFSET,
+            'superblock_offset': offset,
             **metadata,
         }
     if truncated is not None:
@@ -330,10 +334,55 @@ def detect_v7_superblock(stream, image_size: int, *, require_volume: bool = Fals
             except ValueError:
                 continue
             if validate_root_inode(stream, image_size, geometry,
-                                   require_volume=True) != 'match':
+                                   require_volume=require_volume) != 'match':
                 continue
             return geometry
     return None
+
+
+def probe_sysv_block1(stream, image_size: int, *,
+                      require_volume: bool = False) -> tuple[dict | None, str]:
+    """Probe the S5FS SysV block-1 superblock at offset 0x800 (Fs4b).
+
+    The 1024-byte offset 0x400 is deliberately not accepted: Torch images can
+    carry an unrelated stale superblock copy there (see STALE_SUPERBLOCK_OFFSET).
+    """
+    block_size = 2048
+    offset = block_size
+    if offset + SUPERBLOCK_SIZE > image_size:
+        return None, 'no_match'
+    position = stream.tell()
+    try:
+        stream.seek(offset)
+        header = stream.read(SUPERBLOCK_SIZE)
+    finally:
+        stream.seek(position)
+    if len(header) != SUPERBLOCK_SIZE or not _superblock_magic_candidates(header):
+        return None, 'no_match'
+    try:
+        geometry = parse_superblock(header, image_size, offset=offset)
+    except ValueError as exc:
+        if 'truncated' in str(exc):
+            return None, 'incomplete' if require_volume else 'invalid'
+        return None, 'invalid'
+    if geometry.get('block_size') != block_size:
+        return None, 'no_match'
+    status = validate_root_inode(stream, image_size, geometry,
+                                 require_volume=require_volume)
+    if status == 'match':
+        return geometry, 'match'
+    if status == 'incomplete' and require_volume:
+        return None, 'incomplete'
+    return None, 'invalid'
+
+
+def _is_primary_superblock(geometry: dict) -> bool:
+    offset = geometry.get('superblock_offset')
+    if geometry.get('flavor') == 'v7':
+        return offset == geometry.get('block_size')
+    if offset == SUPERBLOCK_OFFSET:
+        return True
+    return geometry.get('block_size') == 2048 and offset == geometry.get('block_size')
 
 
 def sysv_container_format(geometry: dict | None) -> str:
@@ -556,18 +605,17 @@ class _SysVVolume:
             offset = SUPERBLOCK_OFFSET if superblock is None else superblock['offset']
             stream.seek(offset)
             header = stream.read(SUPERBLOCK_SIZE)
-            geometry = parse_superblock(header, image_size)
+            geometry = parse_superblock(header, image_size, offset=offset)
             self.superblock_offset = offset
-            self.superblock_source = 'primary' if offset == SUPERBLOCK_OFFSET else 'backup'
+            self.superblock_source = (
+                'primary' if _is_primary_superblock(geometry) else 'backup')
         else:
             self.superblock_offset = geometry.get('superblock_offset')
             if geometry.get('carved'):
                 self.superblock_source = 'carved'
             elif self.superblock_offset is not None:
-                expected = (geometry.get('block_size', BLOCK_SIZE)
-                            if geometry.get('flavor') == 'v7' else SUPERBLOCK_OFFSET)
                 self.superblock_source = (
-                    'primary' if self.superblock_offset == expected else 'backup')
+                    'primary' if _is_primary_superblock(geometry) else 'backup')
             else:
                 self.superblock_source = 'backup'
         self.block_size, self.byteorder = _geometry_layout(geometry)
@@ -1079,6 +1127,9 @@ def _open_primary_volume(stream, image_size: int) -> _SysVVolume:
     try:
         return _SysVVolume(stream, image_size)
     except ValueError as sysv_error:
+        block1_geometry, _status = probe_sysv_block1(stream, image_size)
+        if block1_geometry is not None:
+            return _SysVVolume(stream, image_size, geometry=block1_geometry)
         geometry = detect_v7_superblock(stream, image_size)
         if geometry is None:
             raise sysv_error
@@ -1478,6 +1529,10 @@ C_INUM, C_MAGIC, C_CHECKSUM, C_DINODE = 16, 18, 20, 22
 C_COUNT, C_ADDR = 86, 88
 D_MODE, D_NLINK, D_UID, D_GID, D_SIZE = 22, 24, 26, 28, 30
 D_ADDR, D_ATIME, D_MTIME, D_CTIME = 34, 74, 78, 82
+# A dump tape carries no filesystem-size field.  Bound declared inode sizes by
+# the actual data records on the tape (with a small floor for sparse files) so
+# a tiny hostile tape cannot make extraction expand gigabytes of zero holes.
+DUMP_MIN_FILESYSTEM_BYTES = 16 * 1024 * 1024
 
 
 def _dump_header_valid(record: bytes, block_size: int, byteorder: str) -> bool:
@@ -1658,8 +1713,12 @@ class _DumpVolume:
         self.naddr = 13
         self.laddr = 10
         self.max_inodes = max(inodes, default=0)
-        self.fs_size = max(
-            [self.block_size] + [max(0, inode.get('size', 0)) for inode in inodes.values()])
+        current = scratch_stream.tell()
+        scratch_stream.seek(0, 2)
+        data_bytes = scratch_stream.tell()
+        scratch_stream.seek(current)
+        self.data_bytes = data_bytes
+        self.fs_size = max(self.block_size, data_bytes, DUMP_MIN_FILESYSTEM_BYTES)
         self.fsize = max(1, (self.fs_size + self.block_size - 1) // self.block_size)
         self.superblock_offset = None
         self.superblock_source = 'dump'
@@ -1689,6 +1748,8 @@ class _DumpVolume:
 
     def iter_file_blocks(self, inode: dict, *, allow_holes: bool = True):
         size = inode['size']
+        if size > self.fs_size:
+            raise ValueError('System V file size exceeds filesystem extent')
         offsets = inode.get('block_offsets', [])
         remaining, logical = size, 0
         while remaining > 0:
@@ -1709,6 +1770,8 @@ class _DumpVolume:
 
     def iter_file_blocks_salvage(self, inode: dict):
         size = inode['size']
+        if size > self.fs_size:
+            raise ValueError('System V file size exceeds filesystem extent')
         offsets = inode.get('block_offsets', [])
         remaining, logical = size, 0
         while remaining > 0:

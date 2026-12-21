@@ -234,6 +234,24 @@ class TestS5FSFormats(unittest.TestCase):
         self.assertEqual((self.root / 'out2048' / 'large').read_bytes(), content)
         self.assertEqual(records['large']['size'], 3000)
 
+    def test_2048_sysv_superblock_in_block1_offset(self):
+        from worker.arcworker.tools.filesystems import signature_candidates
+        from worker.arcworker.tools.sysv import extract_sysv
+        data, content = make_sysv_2048_image()
+        data[0x800:0xa00] = data[0x200:0x400]
+        data[0x200:0x400] = bytes(0x200)
+        image = self.root / 'sysv2048-block1.img'
+        image.write_bytes(data)
+        candidates, probes = signature_candidates(image)
+        self.assertEqual([c.filesystems for c in candidates], [('sysv',)])
+        self.assertEqual(candidates[0].probe, 'sysv_block1_superblock')
+        self.assertIn({'probe': 'sysv_block1_superblock', 'status': 'match'}, probes)
+        result = extract_sysv(image, self.root / 'out2048-block1', salvage=False)
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['superblock']['superblock_offset'], 2048)
+        self.assertEqual(result['superblock']['superblock_source'], 'primary')
+        self.assertEqual((self.root / 'out2048-block1' / 'large').read_bytes(), content)
+
     def test_v7_pdp11_magicless_detection_and_ucb_nkb_profile(self):
         from worker.arcworker.tools.filesystems import signature_candidates
         from worker.arcworker.tools.sysv import extract_sysv
@@ -256,6 +274,23 @@ class TestS5FSFormats(unittest.TestCase):
         self.assertEqual((self.root / 'v7out' / 'bigfile').read_bytes(), expected)
         records = {row['path']: row for row in result['files']}
         self.assertEqual(records['bigfile']['unix_metadata']['inode'], 3)
+
+    def test_v7_damaged_root_salvages_with_ucb_nkb_profile(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        data = make_v7_pdp11_image()
+        data[4 * 1024:5 * 1024] = bytes(1024)
+        image = self.root / 'v7-damaged-root.img'
+        image.write_bytes(data)
+        result = extract_sysv(image, self.root / 'v7-damaged-out')
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['recovery']['mode'], 'salvage')
+        self.assertEqual(result['recovery']['layout']['flavor'], 'v7')
+        self.assertEqual(result['recovery']['layout']['direct_blocks'], 4)
+        expected = (b'A' * 1024 + b'B' * 1024 + b'C' * 1024
+                    + b'D' * 1024 + b'E' * 1024)
+        self.assertEqual(
+            (self.root / 'v7-damaged-out' / 'lost+found' / 'inode_3').read_bytes(),
+            expected)
 
     def test_integrity_audit_reports_dangling_orphan_links_and_deleted_names(self):
         from worker.arcworker.tools.sysv import extract_sysv
@@ -362,6 +397,58 @@ class TestS5FSFormats(unittest.TestCase):
         self.assertTrue(result['success'], result)
         expected = b''.join(bytes([65 + index]) * block_size for index in range(5))
         self.assertEqual((self.root / 'out-multi' / 'multi').read_bytes(), expected)
+
+    def test_dump_tape_rejects_huge_sparse_inode_size(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        block_size = 1024
+        byteorder = 'pdp11'
+        huge_size = 100 * 1024 * 1024
+        root_dinode = make_dinode(byteorder, 0o40755, 2, 0, 0, 4 * 16, (4,))
+        file_dinode = make_dinode(
+            byteorder, 0o100644, 1, 1000, 100, huge_size, ())
+        small_dinode = make_dinode(byteorder, 0o100644, 1, 1000, 100, 2, (5,))
+        root_block = bytearray(block_size)
+        put16(root_block, 0, 2, byteorder)
+        root_block[2:16] = b'.'.ljust(14, b'\0')
+        put16(root_block, 16, 2, byteorder)
+        root_block[18:32] = b'..'.ljust(14, b'\0')
+        put16(root_block, 32, 3, byteorder)
+        root_block[34:48] = b'huge'.ljust(14, b'\0')
+        put16(root_block, 48, 5, byteorder)
+        root_block[50:64] = b'small'.ljust(14, b'\0')
+        records = [
+            dump_header(block_size, byteorder, 1, inum=5, count=0),
+            dump_header(block_size, byteorder, 6, count=1),
+            bytes(block_size),
+            dump_header(block_size, byteorder, 3, count=1),
+            bytes(block_size),
+            dump_header(block_size, byteorder, 2, inum=2,
+                        dinode=root_dinode, count=4,
+                        flags=(True, False, False, False)),
+            bytes(root_block),
+            dump_header(block_size, byteorder, 2, inum=3,
+                        dinode=file_dinode, count=4,
+                        flags=(False, False, False, False)),
+            dump_header(block_size, byteorder, 2, inum=5,
+                        dinode=small_dinode, count=4,
+                        flags=(True, False, False, False)),
+            b'ok' + bytes(block_size - 2),
+            dump_header(block_size, byteorder, 5, inum=5, count=0),
+        ]
+        image = self.root / 'dump-huge.tape'
+        image.write_bytes(b''.join(records))
+        strict_out = self.root / 'out-huge-strict'
+        strict = extract_sysv(image, strict_out, salvage=False)
+        self.assertFalse(strict['success'])
+        self.assertIn('size exceeds filesystem extent', strict['error'])
+        self.assertFalse(strict_out.exists())
+
+        salvage_out = self.root / 'out-huge-salvage'
+        salvaged = extract_sysv(image, salvage_out)
+        self.assertTrue(salvaged['success'], salvaged)
+        self.assertEqual((salvage_out / 'small').read_bytes(), b'ok')
+        self.assertFalse((salvage_out / 'huge').exists())
+        self.assertFalse((salvage_out / 'lost+found' / 'huge').exists())
 
     def test_dump_tape_device_metadata_and_bad_checksum_rejected(self):
         from worker.arcworker.tools.filesystems import signature_candidates
