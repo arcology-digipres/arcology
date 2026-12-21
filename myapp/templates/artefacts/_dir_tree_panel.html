@@ -54,6 +54,17 @@
     width: 1rem;
 }
 #dir-tree-panel .dir-tree-expand:hover { color: var(--bs-body-color); }
+#dir-tree-panel .dir-tree-bulk-btn {
+    background: none;
+    border: none;
+    color: var(--bs-secondary);
+    cursor: pointer;
+    flex-shrink: 0;
+    font-size: 0.8rem;
+    line-height: 1;
+    padding: 2px;
+}
+#dir-tree-panel .dir-tree-bulk-btn:hover { color: var(--bs-body-color); }
 #dir-tree-panel .dir-tree-chevron {
     display: inline-block;
     transition: transform 0.15s ease;
@@ -72,26 +83,50 @@
 {# "All files" root link — clears both path and partition_uuid filters.
    href="?" clears all query params in the no-JS / keyboard / right-click path.
    The JS click handler (handleTreeClick) mirrors this by deleting both params. #}
-<a href="?" data-path=""
-   class="dir-tree-link dir-tree-root fw-semibold mb-1">
-    <i class="bi bi-hdd text-secondary"></i> All files
-</a>
+<div class="d-flex align-items-center gap-1 mb-1">
+    <a href="?" data-path=""
+       class="dir-tree-link dir-tree-root fw-semibold flex-grow-1">
+        <i class="bi bi-hdd text-secondary"></i> All files
+    </a>
+    <button type="button" class="dir-tree-bulk-btn dir-tree-expand-all"
+            title="Expand all partitions and directories"
+            aria-label="Expand all partitions and directories">
+        <i class="bi bi-arrows-expand"></i>
+    </button>
+    <button type="button" class="dir-tree-bulk-btn dir-tree-collapse-all"
+            title="Collapse all except the selected branch"
+            aria-label="Collapse all except the selected branch">
+        <i class="bi bi-arrows-collapse"></i>
+    </button>
+</div>
 
 {% for entry in tree %}
 {%- set p = entry.partition %}
 <div class="dir-tree-partition-block">
     {#
-      Partition header — clicking it filters the file listing to this partition.
-      The data-partition attribute tells the JS click handler to set partition_uuid.
+      Partition header — clicking the link filters the file listing to this
+      partition; the chevron collapses/expands the partition's directories.
+      The data-partition attribute tells the JS click handler to set
+      partition_uuid.
     #}
-    <a href="?partition_uuid={{ p.uuid }}&amp;path="
-       data-partition="{{ p.uuid }}"
-       class="dir-tree-link dir-tree-partition-root fw-semibold"
-       title="Filter to this partition">
-        <i class="bi bi-layers-fill text-primary"></i>
-        Partition {{ p.partition_index }}{% if p.label %}: {{ p.label }}{% endif %}
-        <small class="text-muted">({{ p.filesystem.value }})</small>
-    </a>
+    <div class="d-flex align-items-center">
+        {%- if entry.children %}
+        <button type="button" class="dir-tree-expand expanded"
+                aria-label="Collapse partition {{ p.partition_index }}">
+            <i class="bi bi-chevron-right dir-tree-chevron"></i>
+        </button>
+        {%- else %}
+        <span class="flex-shrink-0" style="width:1rem;"></span>
+        {%- endif %}
+        <a href="?partition_uuid={{ p.uuid }}&amp;path="
+           data-partition="{{ p.uuid }}"
+           class="dir-tree-link dir-tree-partition-root fw-semibold"
+           title="Filter to this partition">
+            <i class="bi bi-layers-fill text-primary"></i>
+            Partition {{ p.partition_index }}{% if p.label %}: {{ p.label }}{% endif %}
+            <small class="text-muted">({{ p.filesystem.value }})</small>
+        </a>
+    </div>
     {%- if entry.children %}
     <ul class="dir-tree-children list-unstyled mb-0 mt-0">
         {% for node in entry.children recursive %}

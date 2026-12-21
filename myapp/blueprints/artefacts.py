@@ -515,9 +515,10 @@ def analysis_status_json(uuid):
 def dirtree_html(uuid):
     """AJAX endpoint: returns an HTML fragment containing the full directory tree.
 
-    Called by the "Tree" toggle button in the file listing panel.  Accepts an
-    optional ``?partition_uuid=`` query param to restrict the tree to one
-    partition (used when the user has already selected a partition filter).
+    Called by the "Tree" toggle button in the file listing panel.  The tree
+    always covers every visible partition: the listing's ``partition_uuid``
+    filter is only used client-side to highlight/expand the selected branch,
+    never to hide the sibling partitions in the tree.
     """
     artefact = _get_artefact_or_404(uuid=uuid)
     all_ids = visible_derived_artefact_ids(artefact, current_user)
@@ -531,25 +532,15 @@ def dirtree_html(uuid):
     if not all_partitions:
         return ('', 204)
 
-    # Optional single-partition filter (mirrors the main file listing filter)
-    partition_uuid_filter = request.args.get('partition_uuid') or None
-    if partition_uuid_filter == 'None':
-        partition_uuid_filter = None
-
-    visible_partitions = (
-        [p for p in all_partitions if p.uuid == partition_uuid_filter]
-        if partition_uuid_filter else all_partitions
-    )
-
+    # Always build the tree across every visible partition.  Filtering by the
+    # listing's partition_uuid here would make sibling partitions vanish as
+    # soon as the user navigates into a directory.
     def _base_file_q():
-        q = (
+        return (
             db.session.query(ExtractedFile.path, Partition.uuid)
             .join(Partition)
             .filter(Partition.artefact_id.in_(all_ids))
         )
-        if partition_uuid_filter:
-            q = q.filter(Partition.uuid == partition_uuid_filter)
-        return q
 
     # Safety cap: directory trees with more paths than this are truncated.
     # Large disk images can have hundreds of thousands of files; loading every
@@ -569,7 +560,6 @@ def dirtree_html(uuid):
         dir_rows = dir_rows[:_TREE_PATH_LIMIT]
 
     # Archive paths (for folder-vs-zip icons in the tree).
-    # Apply the same partition filter so cross-partition paths don't bleed in.
     arc_base = (
         db.session.query(ExtractedFile.path)
         .join(Partition)
@@ -578,8 +568,6 @@ def dirtree_html(uuid):
             ExtractedFile.is_archive == True,  # noqa: E712
         )
     )
-    if partition_uuid_filter:
-        arc_base = arc_base.filter(Partition.uuid == partition_uuid_filter)
     archive_paths = {row[0] for row in arc_base.limit(_TREE_PATH_LIMIT).all()}
 
     # is_directory rows store the directory path itself (e.g. "dir1").
@@ -589,7 +577,7 @@ def dirtree_html(uuid):
 
     tree_data = build_directory_tree(
         list(path_rows) + synthetic_dir_rows,
-        visible_partitions,
+        all_partitions,
         archive_paths=archive_paths,
     )
 
