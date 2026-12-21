@@ -153,7 +153,8 @@ FILESYSTEMS = {
     **{fs: FilesystemCapability(('fat_bpb',), '7z') for fs in ('fat12', 'fat16', 'fat32')},
     'ntfs': FilesystemCapability(('ntfs_boot',), '7z'),
     'ufs': FilesystemCapability(('ufs1_superblock',), 'ufsreader'),
-    'sysv': FilesystemCapability(('sysv_superblock',), 'sysv'),
+    'sysv': FilesystemCapability((
+        'sysv_superblock', 'sysv_block1_superblock', 'v7_superblock', 'sysv_dump'), 'sysv'),
     'iso9660': FilesystemCapability(('iso_descriptor',), '7z'),
     'archive': FilesystemCapability(('cpio_archive',), 'cpio'),
     'adfs': FilesystemCapability(('filecore', 'acorn_volumes'), 'acornfsextract'),
@@ -320,7 +321,7 @@ def _sysv_status(stream: BinaryIO, header: bytes, size: int, require_volume: boo
     """Validate a System V filesystem superblock at offset 0x200.
 
     Supports the traditional layout (magic +0x1f8) and the AT&T UNIX PC layout
-    (magic +0x1f0), either byte order, and 512/1024-byte blocks.
+    (magic +0x1f0), big/little/PDP-11 byte order, and 512/1024/2048-byte blocks.
     """
     from .sysv import _superblock_magic_candidates, parse_superblock, validate_root_inode
     if len(header) != 512:
@@ -342,7 +343,7 @@ def _sysv_status(stream: BinaryIO, header: bytes, size: int, require_volume: boo
 
 
 def _sysv_container_format(stream: BinaryIO, size: int) -> str:
-    from .sysv import SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE, parse_superblock
+    from .sysv import SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE, parse_superblock, sysv_container_format
     try:
         position = stream.tell()
         stream.seek(SUPERBLOCK_OFFSET)
@@ -351,7 +352,60 @@ def _sysv_container_format(stream: BinaryIO, size: int) -> str:
         layout = parse_superblock(header, size)
     except (OSError, ValueError):
         return 'System V'
-    return 'System V (AT&T UNIX PC)' if layout.get('variant') == 'unixpc' else 'System V'
+    return sysv_container_format(layout)
+
+
+def _sysv_block1_candidate(stream: BinaryIO, size: int, require_volume: bool):
+    """Detect an S5FS SysV block-1 superblock at 0x800 (2048-byte Fs4b)."""
+    from .sysv import probe_sysv_block1, sysv_container_format
+    geometry, status = probe_sysv_block1(
+        stream, size, require_volume=require_volume)
+    if status == 'no_match':
+        return None, None
+    outcome = {'probe': 'sysv_block1_superblock', 'status': status}
+    if geometry is None:
+        return None, outcome
+    return (
+        Candidate(('sysv',), EvidenceLevel.SIGNATURE, 'sysv_block1_superblock',
+                  ('System V block-1 superblock magic, 2048-byte geometry and root inode',),
+                  container_format=sysv_container_format(geometry)),
+        outcome,
+    )
+
+
+def _v7_candidate(stream: BinaryIO, size: int, require_volume: bool):
+    """Detect a magic-less V7/2.xBSD superblock at block 1."""
+    from .sysv import detect_v7_superblock, sysv_container_format, validate_root_inode
+    geometry = detect_v7_superblock(stream, size, require_volume=require_volume)
+    if geometry is None:
+        return None, {'probe': 'v7_superblock', 'status': 'no_match'}
+    status = validate_root_inode(stream, size, geometry, require_volume=require_volume)
+    if status != 'match':
+        return None, {'probe': 'v7_superblock', 'status': status}
+    byteorder = geometry.get('byteorder')
+    return (
+        Candidate(('sysv',), EvidenceLevel.SIGNATURE, 'v7_superblock',
+                  (f'V7/2.xBSD superblock ({geometry["block_size"]}-byte blocks, '
+                   f'{byteorder} byte order) with valid root inode',),
+                  container_format=sysv_container_format(geometry)),
+        {'probe': 'v7_superblock', 'status': 'match'},
+    )
+
+
+def _dump_candidate(path: Path):
+    """Detect a flat or SIMH .tap 2.9BSD dump(8) tape."""
+    from .sysv import sniff_sysv_dump
+    info = sniff_sysv_dump(path)
+    if info is None:
+        return None, {'probe': 'sysv_dump', 'status': 'no_match'}
+    container = '2.9BSD dump tape (SIMH .tap)' if info['container'] == 'simh-tap' else '2.9BSD dump tape'
+    return (
+        Candidate(('sysv',), EvidenceLevel.SIGNATURE, 'sysv_dump',
+                  (f'2.9BSD dump tape header ({info["block_size"]}-byte records, '
+                   f'{info["byteorder"]} byte order)',),
+                  container_format=container),
+        {'probe': 'sysv_dump', 'status': 'match'},
+    )
 
 
 def _sysv_backup_candidate(stream: BinaryIO, size: int, require_volume: bool):
@@ -427,11 +481,27 @@ def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[l
                     container_format=_sysv_container_format(stream, size),
                 ))
             else:
-                backup, outcome = _sysv_backup_candidate(stream, size, require_volume)
-                if outcome:
-                    outcomes.append(outcome)
-                if backup:
-                    candidates.append(backup)
+                block1, block1_outcome = _sysv_block1_candidate(
+                    stream, size, require_volume)
+                if block1_outcome:
+                    outcomes.append(block1_outcome)
+                if block1:
+                    candidates.append(block1)
+                else:
+                    v7, v7_outcome = _v7_candidate(stream, size, require_volume)
+                    outcomes.append(v7_outcome)
+                    if v7:
+                        candidates.append(v7)
+                    else:
+                        backup, outcome = _sysv_backup_candidate(stream, size, require_volume)
+                        if outcome:
+                            outcomes.append(outcome)
+                        if backup:
+                            candidates.append(backup)
+            dump, dump_outcome = _dump_candidate(path)
+            outcomes.append(dump_outcome)
+            if dump:
+                candidates.append(dump)
             from .cpio_extract import sniff_cpio
             cpio_suffix = sniff_cpio(path)
             outcomes.append({

@@ -1,10 +1,12 @@
-# Torch Unix, AT&T UNIX PC and System V filesystem extraction
+# Torch Unix, AT&T UNIX PC, System V and V7/2.xBSD filesystem extraction
 
 Arcology recognises the Torch `XpArTiTiOnS` partition header and the AT&T UNIX PC
 (3B1) Volume Header Block (VHB), and extracts their System V filesystems with a
 built-in, read-only reader. No host mount or external filesystem tool is used.
-The same reader supports traditional big- or little-endian System V layouts,
-512- or 1024-byte blocks, and filesystems embedded in UNIX PC logical slices.
+The same reader supports traditional big-, little- and PDP-11 middle-endian
+layouts, 512-, 1024- and 2048-byte blocks (SysV `Fs4b`), magic-less V7 / 2.xBSD /
+3BSD / 4.x superblocks, filesystems embedded in UNIX PC logical slices, and
+2.9BSD `dump(8)` tapes (flat or SIMH `.tap`).
 
 ## Torch partition header
 
@@ -81,46 +83,76 @@ Key points for extraction:
   (`070707` both byte orders), new ASCII (`070701`/`070702`) and `.Z` LZW
   streams.
 
-## System V filesystem layout
+## System V / V7 filesystem layout
 
-The System V filesystem uses 512- or 1024-byte blocks and big- or little-endian
-integers:
+The traditional Unix (s5fs) filesystem uses 512-, 1024- or 2048-byte blocks and
+big-, little- or PDP-11 middle-endian integers:
 
-- The primary superblock is 512 bytes at filesystem offset `0x200`.
+- The primary System V superblock is 512 bytes at filesystem offset `0x200`.
   `s_isize` (`u16`) at `+0` is the absolute index of the first data block;
   `s_fsize` (`u32`) at `+2` is the total number of blocks. The traditional
   layout has magic `0xfd187e20` at `+0x1f8` and type/version at `+0x1fc`; the
   AT&T UNIX PC `struct filsys` places magic at `+0x1f0` and type at `+0x1f4`.
-  Type `1` selects 512-byte blocks and type `2` selects 1024-byte blocks.
-- The `0x200` superblock is authoritative. Some Torch images also contain an
-  unrelated older superblock at `0x400`; it is deliberately ignored and never
-  used as a backup.
+  Type `1` selects 512-byte blocks, `2` selects 1024 and `3` selects 2048
+  (SysV `Fs4b`).
+- Magic-less V7 / 2.xBSD / 3BSD / 4.x images place their superblock in block 1
+  (offset `block_size`). They are identified by self-consistent geometry
+  against the image length, a valid root inode and readable `.`/`..` entries.
+  The 1024-byte UCB_NKB profile has 7 inode address slots (4 direct); the 512-
+  and 2048-byte profiles have 13 slots (10 direct). System V dialect images
+  keep 13 slots (10 direct) at all supported block sizes.
+- The `0x200` superblock is authoritative for Torch/UNIX PC System V images.
+  S5FS-generated 2048-byte SysV (`Fs4b`) images place the superblock in block 1
+  at `0x800`; that primary layout is also recognised. Some Torch images contain
+  an unrelated older superblock at `0x400`; it is deliberately ignored and
+  never used as a backup (which also keeps the ambiguous 1024-byte block-1
+  offset excluded).
+- Superblock metadata is decoded into the analysis details: V7 `s_fsmnt` or
+  SysV `s_fname`/`s_fpack` volume labels, SysV clean-state marker `s_state`,
+  free totals `s_tfree`/`s_tinode`, `s_time` and interleave `s_dinfo`.
 - Inodes are 64 bytes in the table starting at block 2 (`2 * block_size`).
   Inode `n` is at `2 * block_size + (n - 1) * 64`; inode 2 is the root
   directory. The mode and link count are `u16` at `+0`/`+2`, UID/GID at
-  `+4`/`+6`, size `u32` at `+8`, and thirteen 3-byte block pointers at
-  `+0x0c..+0x32`. Timestamps are `u32` at `+0x34`, `+0x38` and `+0x3c`.
-- Each inode has ten direct pointers followed by single, double and triple
-  indirect blocks. Indirect blocks contain 4-byte block numbers; all integer
-  and pointer fields follow the detected byte order. All block numbers are
-  absolute filesystem block indexes (`block * block_size`), not offsets
-  relative to `s_isize`.
+  `+4`/`+6`, size `u32` at `+8`, and 3-byte block pointers at `+0x0c`.
+  Timestamps are `u32` at `+0x34`, `+0x38` and `+0x3c`.
+- The inode has direct pointers followed by single, double and triple indirect
+  blocks. Indirect blocks contain 4-byte block numbers; all integer and pointer
+  fields follow the detected byte order. PDP-11 32-bit fields are word-swapped
+  middle-endian and its 3-byte block addresses use the `l3` `hi lo mid` order.
+  All block numbers are absolute filesystem block indexes
+  (`block * block_size`), not offsets relative to `s_isize`.
 - Directories contain 16-byte records: an inode number and a 14-byte NUL-padded
   name. Symbolic links are block-stored, unlike later Unix filesystems with
   inline targets. Device inodes use the RISC iX/Torch encoding
   `major = (device_word >> 8) & 0xff`, `minor = device_word & 0xff`.
 
-Identification requires the magic, version 2, valid `s_isize`/`s_fsize`
-geometry and a readable root directory inode. For unknown whole-image uploads
-the root directory block must begin with its `.` and `..` entries; a truncated
-or zeroed root is reported as incomplete rather than promoted as a complete
-volume.
+Identification of System V images requires the magic, a valid block-size type,
+valid `s_isize`/`s_fsize` geometry and a readable root directory inode. For
+unknown whole-image uploads the root directory block must begin with its `.`
+and `..` entries; a truncated or zeroed root is reported as incomplete rather
+than promoted as a complete volume.
 
-When the primary magic is absent, identification also accepts recovery
-evidence: a validated alternate superblock copy (scanned in a bounded prefix,
-excluding the stale `0x400` slot) or geometry carved from a plausible inode
-table starting at block 2. Both are recorded at `RECOVERY` evidence level so a
-real signature or validated filesystem still wins a conflict.
+When the primary magic is absent, identification also accepts magic-less V7 /
+2.xBSD superblocks, a validated alternate System V superblock copy (scanned in
+a bounded prefix, excluding the stale `0x400` slot) or geometry carved from a
+plausible inode table starting at block 2. The latter two are recorded at
+`RECOVERY` evidence level so a real signature or validated filesystem still
+wins a conflict.
+
+## 2.9BSD dump tapes
+
+Flat `dump(8)` tapes and SIMH `.tap`-framed tapes are recognised from the
+record header (MAGIC 60011, checksum 84446) in PDP-11, little- or big-endian
+byte order. Extraction parses `TS_TAPE`, `TS_CLRI`, `TS_BITS`, `TS_INODE`,
+`TS_ADDR` continuation records and `TS_END`, rebuilding inodes and data into a
+temporary scratch file so file contents are read without holding the whole tape
+in RAM. Metadata (mode, UID/GID, link count, timestamps, device numbers),
+directory contents and files are extracted through the same catalogue path as
+disk images; record checksums are verified. The `TS_CLRI`/`TS_BITS` inode maps
+are skipped rather than applied. Because a dump tape has no filesystem-size
+field, declared inode sizes are bounded by the tape's actual data size (with a
+small floor for sparse files) so a tiny malformed tape cannot expand into
+gigabytes of zero-filled output.
 
 ## Extraction and metadata
 
@@ -165,6 +197,16 @@ disabled by the caller:
   (`primary`, `backup` or `carved`), offset, orphaned-inode and relocated-file
   counts, map summary and bounded warnings; the extraction analysis records it
   as `sysv_recovery` in details.
+- Every extraction runs a read-only fsck-style integrity audit and records it as
+  `sysv_integrity`: block ownership (out-of-range, multiply referenced), the
+  chained free list (loops, free-and-used, lost blocks, superblock totals),
+  directory references (dangling/out-of-range inodes, `.` self-reference),
+  link-count mismatches, connectivity orphans (inode 1 is the bad-block list and
+  is exempt) and surviving deleted directory names (zeroed inode slot with a
+  retained 14-byte name). Findings are reported without failing extraction.
+  Superblock metadata is recorded as `sysv_superblock`; dump tapes add
+  `sysv_dump`. A decoded volume label is used as the partition label when no
+  hint supplies one.
 
 The catalogue uses the same Unix byte-name mapping and `unix_metadata` schema as
 UFS extraction: original path bytes (`path_hex`), inode, mode, link count, UID,
@@ -175,5 +217,5 @@ appear as separate catalogue paths sharing the same inode metadata. The
 the PostgreSQL `filesystemtype` enum and remaps it to `UNKNOWN` on downgrade.
 
 Synthetic coverage lives in `ci/test_torch_partition.py`,
-`ci/test_sysv_extraction.py`, `ci/test_unixpc.py` and `ci/test_cpio.py`;
-historical images are not stored in the repository.
+`ci/test_sysv_extraction.py`, `ci/test_sysv_s5fs.py`, `ci/test_unixpc.py` and
+`ci/test_cpio.py`; historical images are not stored in the repository.
