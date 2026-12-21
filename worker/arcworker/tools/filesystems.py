@@ -430,7 +430,7 @@ def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[l
                 candidates.append(Candidate(('sysv',), EvidenceLevel.SIGNATURE, 'sysv_superblock',
                                             ('System V superblock magic, geometry and root inode',),
                                             container_format='System V'))
-            elif sysv_status == 'no_match':
+            else:
                 backup, outcome = _sysv_backup_candidate(stream, size, require_volume)
                 if outcome:
                     outcomes.append(outcome)

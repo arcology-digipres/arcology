@@ -169,6 +169,22 @@ class TestSysVIdentification(unittest.TestCase):
         self.assertEqual(decision.filesystem, 'sysv')
         self.assertEqual(decision.selected.probe, 'sysv_carved')
 
+    def test_valid_backup_superblock_recovers_from_invalid_primary(self):
+        from worker.arcworker.tools.filesystems import identify_filesystem, signature_candidates
+        data = make_sysv_image()
+        data[30 * BLOCK:30 * BLOCK + 0x200] = data[0x200:0x400]
+        # Keep the primary magic/version, but make its geometry invalid.
+        struct.pack_into('>HI', data, 0x200, 2, FSIZE)
+        self.image.write_bytes(data)
+        candidates, probes = signature_candidates(self.image)
+        self.assertEqual([c.filesystems for c in candidates], [('sysv',)])
+        self.assertEqual(candidates[0].probe, 'sysv_backup_superblock')
+        self.assertIn({'probe': 'sysv_superblock', 'status': 'invalid'}, probes)
+        self.assertIn({'probe': 'sysv_backup_superblock', 'status': 'match'}, probes)
+        decision = identify_filesystem(self.image)
+        self.assertEqual(decision.filesystem, 'sysv')
+        self.assertEqual(decision.selected.probe, 'sysv_backup_superblock')
+
 
 class TestSysVExtraction(unittest.TestCase):
     def setUp(self):
