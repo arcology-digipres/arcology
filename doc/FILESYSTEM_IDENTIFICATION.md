@@ -17,7 +17,7 @@ volume adapters supply structural and heuristic candidates alongside them.
 | NTFS | Identifier, sector/cluster geometry and boot trailer | 7z |
 | ISO9660 | Primary volume descriptor identifier at sector 16 | 7z |
 | UFS1/FFS | Superblock magic, geometry and root inode | ufsreader |
-| System V | Primary superblock at `0x200` with magic, geometry and root inode | sysv |
+| System V | Primary superblock at `0x200`, or recovery evidence from an alternate superblock copy / carved inode table, with magic, geometry and root inode | sysv |
 | ADFS | FileCore structures and/or Acorn volume identification | acornfsextract |
 | AFS | Acorn volume identification | acornfsextract |
 | DFS | Plausible catalogue within DFS addressable capacity | acornfsextract |

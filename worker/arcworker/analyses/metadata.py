@@ -152,6 +152,15 @@ def process_format_identify(self, analysis: dict, artefact: dict, work_dir: Path
     analysis_id = analysis['id']
     input_path = self.get_input_path(artefact, work_dir)
     artefact_label = artefact.get('label', 'image')
+    try:
+        upload_hints = json.loads(analysis.get('hints') or '{}')
+    except (ValueError, TypeError):
+        upload_hints = {}
+    partition_hints = {
+        key: upload_hints[key]
+        for key in (HintKey.FILESYSTEM, HintKey.DAMAGED_BLOCK_FILL)
+        if upload_hints.get(key)
+    }
 
     # -------------------------------------------------------------------
     # FCFS detection: 4-byte magic "FCFS" at offset file_size - 256.
@@ -252,7 +261,14 @@ def process_format_identify(self, analysis: dict, artefact: dict, work_dir: Path
         if updated['artefact_type'] == artefact_type.value:
             if artefact_type is ArtefactType.ISO:
                 self.api.queue_analysis(artefact['uuid'], AnalysisType.METADATA_EXTRACT.value)
-            self.api.queue_analysis(artefact['uuid'], AnalysisType.PARTITION_DETECT.value)
+            if partition_hints:
+                self.api.queue_analysis(
+                    artefact['uuid'], AnalysisType.PARTITION_DETECT.value,
+                    hints=partition_hints,
+                )
+            else:
+                self.api.queue_analysis(
+                    artefact['uuid'], AnalysisType.PARTITION_DETECT.value)
             summary += '. Queued partition detection.'
         else:
             summary += '. The artefact type override is active.'

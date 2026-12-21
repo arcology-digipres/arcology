@@ -102,6 +102,7 @@ def probe_disk_layout(input_path: Path, filesystem_hint: str = '', *,
         identification = identify_filesystem(
             input_path, hints=(filesystem_hint,), adfs_result=adfs_result,
             volume_result=volume_result, signatures=signatures,
+            require_volume=unknown_upload,
         )
         results['identification'] = identification.details()
 
@@ -177,6 +178,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
     decompression_info = self._decompression_info  # Capture before it's overwritten
     hints = json.loads(analysis.get('hints') or '{}')
     filesystem_hint = hints.get(HintKey.FILESYSTEM, '').lower()
+    damaged_fill = hints.get(HintKey.DAMAGED_BLOCK_FILL)
 
     detected_partitions, identification, results = probe_disk_layout(input_path, filesystem_hint)
     acorn_result = results['acorn_partitions']
@@ -293,6 +295,8 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                     queue_extraction_or_protection_remove(
                         self, derived_uuid, partition_path, fs, idx,
                         container_format=part_cf,
+                        partition_start_byte=start_byte,
+                        damaged_fill=damaged_fill,
                     )
             else:
                 log.error(f"Failed to register partition {idx} as derived artefact")
@@ -395,6 +399,8 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 self, artefact['uuid'], image_path, fs, idx,
                 container_format=part_cf,
                 partition_image_path=cached,
+                partition_start_byte=partition.get('start_byte', 0),
+                damaged_fill=damaged_fill,
             )
 
     # -----------------------------------------------------------------

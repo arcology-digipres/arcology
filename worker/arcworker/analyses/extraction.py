@@ -53,6 +53,29 @@ from ..tools.ufs import extract_ufs
 from ._common import analysis_handler, find_extraction_path, resolve_extraction_file
 
 
+def _resolve_ddrescue_map(worker, artefact: dict, work_dir: Path) -> Path | None:
+    """Find a bundled ddrescue mapfile sidecar for this artefact's image."""
+    try:
+        sidecars = worker.api.get_sidecars(artefact['uuid'])
+    except Exception as exc:
+        log.warning(f"Could not query sidecars for {artefact.get('uuid')}: {exc}")
+        return None
+    if not isinstance(sidecars, list):
+        return None
+    for sidecar in sidecars:
+        if not isinstance(sidecar, dict):
+            continue
+        name = str(sidecar.get('original_filename') or sidecar.get('label') or '')
+        if not name.lower().endswith(('.map', '.ddrescue', '.mapfile')):
+            continue
+        try:
+            return worker.get_sidecar_path(sidecar, work_dir)
+        except Exception as exc:
+            log.warning(f"Could not fetch ddrescue map sidecar {name}: {exc}")
+            continue
+    return None
+
+
 def _register_acorn_volumes(worker, analysis_id, artefact, result, extract_dir,
                             partition_index, started_at, build_details):
     """Keep file paths and follow-ups scoped to each logical volume."""
@@ -784,7 +807,17 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
                 ('Checked traversal and content extraction of the selected historical view',),
             )])
     elif identification.backend == 'sysv':
-        result = extract_sysv(input_path, extract_dir)
+        ddrescue_map = _resolve_ddrescue_map(self, artefact, work_dir)
+        try:
+            map_offset = int(hints.get(HintKey.PARTITION_START_BYTE, 0) or 0)
+        except (TypeError, ValueError):
+            map_offset = 0
+        result = extract_sysv(
+            input_path, extract_dir,
+            ddrescue_map=ddrescue_map,
+            map_offset=map_offset,
+            damaged_fill=hints.get(HintKey.DAMAGED_BLOCK_FILL),
+        )
         all_results['sysv'] = result
     else:
         result = extract_dos_7z(input_path, extract_dir)
@@ -801,6 +834,10 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
             po = tool_result.get('process_output')
             if po:
                 d[tool_key] = {'process_output': po}
+            if tool_result.get('recovery'):
+                d[f'{tool_key}_recovery'] = tool_result['recovery']
+            if tool_result.get('ddrescue_map'):
+                d[f'{tool_key}_ddrescue_map'] = tool_result['ddrescue_map']
         return json.dumps(d)
 
     if not result['success']:

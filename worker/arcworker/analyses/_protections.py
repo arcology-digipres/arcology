@@ -47,6 +47,8 @@ def queue_extraction_or_protection_remove(
     *,
     container_format: str | None = None,
     partition_image_path: str | None = None,
+    partition_start_byte: int | None = None,
+    damaged_fill: str | None = None,
 ) -> None:
     """Probe ``image_path`` against every registered protection scheme.
 
@@ -68,6 +70,10 @@ def queue_extraction_or_protection_remove(
             hints[HintKey.CONTAINER_FORMAT] = container_format
         if partition_image_path:
             hints[HintKey.PARTITION_IMAGE_PATH] = partition_image_path
+        if partition_start_byte is not None:
+            hints[HintKey.PARTITION_START_BYTE] = partition_start_byte
+        if damaged_fill:
+            hints[HintKey.DAMAGED_BLOCK_FILL] = damaged_fill
         worker.api.queue_analysis(
             target_uuid,
             scheme.analysis_type.value,
@@ -81,5 +87,7 @@ def queue_extraction_or_protection_remove(
         partition_index,
         partition_image_path=partition_image_path,
         container_format=container_format,
+        partition_start_byte=partition_start_byte,
+        damaged_fill=damaged_fill,
     )
 # vim: ts=4 sw=4 et
