@@ -112,6 +112,8 @@ pipeline {
 
         stage('Docker Build') {
             steps {
+                // The worker image copies the shared riscos-free-fonts submodule.
+                sh 'git submodule update --init --recursive'
                 sh 'docker build -t arcology-web:test .'
                 sshagent(credentials: ['Github']) {
                     sh 'docker build --ssh default -t arcology-worker:test -f worker/Dockerfile .'

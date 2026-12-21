@@ -82,6 +82,7 @@ ANALYSIS_MAP = {
     ArtefactType.ACORN_SPRITE: [AnalysisType.FORMAT_CONVERT],
     ArtefactType.ACORN_DRAW:   [AnalysisType.FORMAT_CONVERT],
     ArtefactType.ACORN_TEXT:   [AnalysisType.FORMAT_CONVERT],
+    ArtefactType.ACORN_IMPRESSION: [AnalysisType.FORMAT_CONVERT],
 
     # Word-processor / DTP documents — convert to plain text (search + view)
     ArtefactType.MS_WORD:      [AnalysisType.FORMAT_CONVERT],

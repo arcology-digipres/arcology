@@ -340,6 +340,211 @@ class TestIlbmWiring(unittest.TestCase):
         self.assertEqual(ANALYSIS_MAP[ArtefactType.ILBM], [AnalysisType.FORMAT_CONVERT])
 
 
+class TestImpressionWiring(unittest.TestCase):
+    """RISC OS Impression detection + conversion wiring."""
+
+    def test_detection_and_queue_wiring(self):
+        from arcology_shared.artefact_types import (
+            detect_artefact_type,
+            viewable_artefact_type,
+        )
+        from arcology_shared.content_categories import ContentCategory, classify_content
+        from arcology_shared.enums import AnalysisType, ArtefactType
+        from myapp.services.artefact_types import ANALYSIS_MAP
+
+        self.assertEqual(detect_artefact_type('manual.imp'), ArtefactType.ACORN_IMPRESSION)
+        self.assertEqual(detect_artefact_type('DOCUMENT.BC5'), ArtefactType.ACORN_IMPRESSION)
+        self.assertEqual(detect_artefact_type('DOCUMENT,BC5'), ArtefactType.ACORN_IMPRESSION)
+        self.assertEqual(
+            viewable_artefact_type('Doc,bc5', None), ArtefactType.ACORN_IMPRESSION)
+        self.assertEqual(
+            viewable_artefact_type('!DocData,d87', 'd87'), ArtefactType.ACORN_IMPRESSION)
+        self.assertIn(
+            ContentCategory.CONVERTIBLE,
+            classify_content('!DocData,d87', None),
+        )
+        self.assertEqual(
+            ANALYSIS_MAP[ArtefactType.ACORN_IMPRESSION], [AnalysisType.FORMAT_CONVERT])
+
+    def test_converter_graceful_on_invalid_input(self):
+        from worker.arcworker.tools.documents import riscos_impression_to_text
+        p = _write_tmp(b'not an impression document', '.imp')
+        try:
+            res = riscos_impression_to_text(p)
+            self.assertFalse(res['success'])
+            self.assertIsInstance(res.get('error'), str)
+        finally:
+            p.unlink(missing_ok=True)
+
+    def test_docdata_entry_resolves_to_parent_directory(self):
+        from worker.arcworker.tools.documents import _impression_source_path
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = root / 'Docs'
+            (doc / 'Chapter1').mkdir(parents=True)
+            header = doc / '!DocData,D87'
+            header.write_bytes(b'header')
+            self.assertEqual(_impression_source_path(header), doc)
+            # A standalone uploaded header must not expose its enclosing dir.
+            loose = root / '!DocData,D87'
+            loose.write_bytes(b'header')
+            self.assertEqual(_impression_source_path(loose), loose)
+            single = root / 'MyDoc,bc5'
+            single.write_bytes(b'doc')
+            self.assertEqual(_impression_source_path(single), single)
+
+    def test_impression_companion_files_are_skipped(self):
+        from worker.arcworker.analyses.images import _is_impression_companion
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = root / 'Doc'
+            chapter = doc / 'Chapter1'
+            chapter.mkdir(parents=True)
+            (doc / '!DocData,D87').write_bytes(b'header')
+            text_file = chapter / 'Text,D88'
+            text_file.write_bytes(b'chunk')
+            story_file = chapter / 'Story1,AFF'
+            story_file.write_bytes(b'draw')
+            other = root / 'Other' / 'Story1,AFF'
+            other.parent.mkdir()
+            other.write_bytes(b'draw')
+            self.assertTrue(_is_impression_companion(text_file))
+            self.assertTrue(_is_impression_companion(story_file))
+            self.assertFalse(_is_impression_companion(other))
+            # Path-string check holds for S3 db paths too.
+            self.assertTrue(_is_impression_companion(Path('Doc/Chapter1/Story2,AFF')))
+            self.assertFalse(_is_impression_companion(Path('Doc/Story2,AFF')))
+
+    def test_unrelated_chapter_story_is_not_skipped(self):
+        from types import SimpleNamespace
+        from worker.arcworker.analyses.images import (
+            _impression_companion_root,
+            _impression_root_has_header,
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            doc = root / 'Book'
+            chapter = doc / 'Chapter1'
+            chapter.mkdir(parents=True)
+            story = chapter / 'Story1,AFF'
+            story.write_bytes(b'draw')
+            scan = SimpleNamespace(partition_uuid=None)
+            worker = SimpleNamespace()
+            root_db, depth = _impression_companion_root(Path('Book/Chapter1/Story1'))
+            self.assertEqual((root_db, depth), ('Book', 2))
+            self.assertFalse(_impression_root_has_header(
+                worker, scan, root_db, story, depth, {}))
+            # Adding a sibling !DocData marks it as a real Impression tree.
+            (doc / '!DocData,D87').write_bytes(b'header')
+            self.assertTrue(_impression_root_has_header(
+                worker, scan, root_db, story, depth, {}))
+            # An S3-flattened file must not be matched against an unrelated
+            # Chapter1 tree that happens to be its work-dir parent.
+            flat_parent = root / 'WorkParent'
+            (flat_parent / 'Chapter1').mkdir(parents=True)
+            (flat_parent / '!DocData,D87').write_bytes(b'header')
+            flat_work = flat_parent / 'work'
+            flat_work.mkdir()
+            flat_file = flat_work / 'Story1,AFF'
+            flat_file.write_bytes(b'draw')
+            self.assertFalse(_impression_root_has_header(
+                worker, scan, 'Book', flat_file, 2, {}))
+
+    def test_prefetch_directory_mode_tree_from_object_storage(self):
+        from types import SimpleNamespace
+        from worker.arcworker.analyses.images import _prepare_impression_input
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            extracted = root / 'stored'
+            chapter = extracted / 'Chapter1'
+            chapter.mkdir(parents=True)
+            (extracted / '!DocData,D87').write_bytes(b'header')
+            (chapter / 'Text,D88').write_bytes(b'chunk')
+            (chapter / 'Story1,AFF').write_bytes(b'draw')
+
+            class FakeStorage:
+                def get_tree(self, prefix, dest):
+                    self.prefix = prefix
+                    dest.mkdir(parents=True, exist_ok=True)
+                    for src in extracted.rglob('*'):
+                        if src.is_file():
+                            target = dest / src.relative_to(extracted)
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_bytes(src.read_bytes())
+                    return 3
+
+            worker = SimpleNamespace(storage=FakeStorage())
+            work = root / 'work'
+            work.mkdir()
+            flat_header = work / '!DocData,D87'
+            flat_header.write_bytes(b'header')
+            result = _prepare_impression_input(
+                worker, flat_header, 'Doc/!DocData', 'extract1', '',
+                work, 0,
+            )
+            self.assertEqual(result.parent.name, 'Doc')
+            self.assertEqual(result.parent.parent.parent, work)
+            self.assertEqual(worker.storage.prefix, 'outputs/extract1/Doc')
+            self.assertTrue((result.parent / 'Chapter1' / 'Text,D88').exists())
+
+    def test_prefetch_resolves_compacted_s3_keys(self):
+        from types import SimpleNamespace
+        from arcology_shared.storage import compact_storage_key
+        from worker.arcworker.analyses.images import _prepare_impression_input
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            long_root = f'{"A" * 240}/{"B" * 240}'
+            stored = {
+                compact_storage_key('outputs/extract1',
+                                    f'{long_root}/!DocData,D87'): b'header',
+                compact_storage_key('outputs/extract1',
+                                    f'{long_root}/Chapter1/TEXT,D88'): b'chunk',
+                compact_storage_key('outputs/extract1',
+                                    f'{long_root}/Chapter1/STORY7,AFF'): b'draw',
+            }
+            self.assertTrue(all('__arcology_longpaths__' in key for key in stored))
+
+            class FakeAPI:
+                def __init__(self):
+                    self.params = None
+
+                def get_partition_files(self, partition_uuid, **params):
+                    self.params = params
+                    return [
+                        {'path': f'{long_root}/!DocData', 'filename': '!DocData',
+                         'risc_os_filetype': 'd87'},
+                        {'path': f'{long_root}/Chapter1/TEXT', 'filename': 'TEXT',
+                         'risc_os_filetype': 'd88'},
+                        {'path': f'{long_root}/Chapter1/STORY7', 'filename': 'STORY7',
+                         'risc_os_filetype': 'aff'},
+                        {'path': f'{long_root}/Other.txt', 'filename': 'Other.txt'},
+                    ]
+
+            class FakeStorage:
+                def get(self, key, dest):
+                    if key not in stored:
+                        raise FileNotFoundError(key)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    dest.write_bytes(stored[key])
+
+            worker = SimpleNamespace(storage=FakeStorage(), api=FakeAPI())
+            work = root / 'work'
+            work.mkdir()
+            flat_header = work / '!DocData,D87'
+            flat_header.write_bytes(b'header')
+            result = _prepare_impression_input(
+                worker, flat_header, f'{long_root}/!DocData', 'extract1', '',
+                work, 0, partition_uuid='partition-1',
+            )
+            self.assertEqual(result.parent.name, 'B' * 240)
+            self.assertEqual(worker.api.params.get('path_prefix'), long_root)
+            self.assertTrue((result.parent / 'Chapter1' / 'TEXT').is_file())
+            self.assertTrue((result.parent / 'Chapter1' / 'STORY7').is_file())
+            self.assertFalse((result.parent / 'Other.txt').exists())
+
 if __name__ == '__main__':
     unittest.main()
 

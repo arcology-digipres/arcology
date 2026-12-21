@@ -13,6 +13,7 @@ Renders RISC OS Sprite, DrawFile and Text artefacts, documents (MS Word, PDF,
 """
 
 import json
+import re
 import signal
 from contextlib import contextmanager
 from pathlib import Path
@@ -23,6 +24,7 @@ from arcology_shared.artefact_types import (
 )
 from arcology_shared.enums import AnalysisType, ArtefactType
 from arcology_shared.hints import MAX_CONVERSION_FILE_IDS, HintKey
+from arcology_shared.storage import compact_storage_key
 from ..config import log
 from ..tools import (
     convert_draw,
@@ -32,10 +34,12 @@ from ..tools import (
     pdf_to_text,
     ppt_to_text,
     read_file_capped,
+    riscos_impression_to_text,
     rtf_to_text,
     word_to_text,
     xls_to_text,
 )
+from ..tools.documents import _impression_source_path, _riscos_base
 from ..utils.paths import artefact_output_subdir
 from ._common import analysis_handler, iter_resolved_files, scan_partition_files
 
@@ -62,6 +66,7 @@ _INDEX_MAX_ENCODED_BYTES = 14 * _INDEX_TEXT_CAP
 _DOCUMENT_TEXT_CONVERTERS = {
     ArtefactType.MS_WORD: word_to_text,
     ArtefactType.PDF: pdf_to_text,
+    ArtefactType.ACORN_IMPRESSION: riscos_impression_to_text,
     ArtefactType.MS_EXCEL: xls_to_text,
     ArtefactType.MS_POWERPOINT: ppt_to_text,
     ArtefactType.RTF: rtf_to_text,
@@ -263,6 +268,9 @@ def _convert_file_to_outputs_inner(
 
     elif artefact_type in _DOCUMENT_TEXT_CONVERTERS:
         true_name, _ = parse_acorn_filename(input_path.name)
+        if (artefact_type == ArtefactType.ACORN_IMPRESSION
+                and true_name.casefold() == '!docdata'):
+            true_name = input_path.parent.name
         converter = _DOCUMENT_TEXT_CONVERTERS[artefact_type]
         with _conversion_timeout(_PER_FILE_CONVERT_TIMEOUT, input_path.name):
             result = converter(input_path)
@@ -326,6 +334,272 @@ def _convert_file_to_outputs_inner(
         })
 
     return outputs, None, warnings
+
+
+# Directory-mode Impression chapter subdirectories.  Companion files live at
+# <doc>/<ChapterN|MasterChap>/Text and .../StoryN (RISC OS filetype suffixes
+# optional); the chapter directory is opened through its !DocData header.
+_IMPRESSION_CHAPTER_DIR_RE = re.compile(r'^(?:masterchap|chapter\d+)$', re.IGNORECASE)
+_IMPRESSION_COMPANION_RE = re.compile(r'^(?:text|story\d+)$', re.IGNORECASE)
+
+
+def _is_impression_header(name: str) -> bool:
+    return _riscos_base(name).casefold() == '!docdata'
+
+
+def _impression_companion_root(path: Path) -> tuple[str, int] | None:
+    """Return ``(document_root_db_path, depth)`` for an Impression companion.
+
+    The companion must be a Text/StoryN file beneath a ChapterN/MasterChap
+    directory.  *depth* is the number of path components below the document
+    root (used to locate the corresponding local directory in local mode).  A
+    shape match alone does not prove the tree is an Impression document; the
+    caller checks for the ``!DocData`` header before skipping the file.
+    """
+    parts = Path(path).parts
+    if not parts or not _IMPRESSION_COMPANION_RE.match(_riscos_base(parts[-1])):
+        return None
+    for index in range(len(parts) - 2, -1, -1):
+        if _IMPRESSION_CHAPTER_DIR_RE.match(_riscos_base(parts[index])):
+            root_parts = parts[:index]
+            root = Path(*root_parts).as_posix() if root_parts else ''
+            return root, len(parts) - index
+    return None
+
+
+def _is_impression_companion(path: Path) -> bool:
+    """True if *path* has the path shape of a directory-mode Impression
+    ChapterN/Text or StoryN companion (see :func:`_impression_companion_root`)."""
+    return _impression_companion_root(path) is not None
+
+
+def _local_impression_root_has_header(file_path: Path, depth: int) -> bool | None:
+    """Check a local extracted tree for ``!DocData`` at the document root.
+
+    Returns None when *file_path* is not a materialised extraction tree (the
+    S3 batch path flattens downloads into work_dir), asking the caller to fall
+    back to partition metadata.
+    """
+    try:
+        root = file_path.parents[depth - 1]
+        relative = file_path.relative_to(root)
+        if len(relative.parts) != depth:
+            return None
+        chapter_dir = root / relative.parts[0]
+        if not (_IMPRESSION_CHAPTER_DIR_RE.match(_riscos_base(relative.parts[0]))
+                and chapter_dir.is_dir()):
+            return None
+        entries = list(root.iterdir())
+    except (IndexError, OSError, ValueError):
+        return None
+    return any(entry.is_file() and _is_impression_header(entry.name) for entry in entries)
+
+
+def _api_impression_root_has_header(worker, scan, root_db_path: str) -> bool:
+    """Check partition metadata for a !DocData header at *root_db_path*."""
+    partition_uuid = getattr(scan, 'partition_uuid', None)
+    if not partition_uuid:
+        return False
+    params = {'show_known': 'true'}
+    if root_db_path:
+        params['path_prefix'] = root_db_path
+    else:
+        params['extraction_depth'] = 0
+    try:
+        files = worker.api.get_partition_files(partition_uuid, **params)
+    except RuntimeError as exc:
+        # Never silently suppress a DrawFile because the header lookup failed.
+        log.warning("Could not check Impression document root %r: %s", root_db_path, exc)
+        return False
+    root_parent = root_db_path or ''
+    for file_data in files:
+        if file_data.get('is_directory'):
+            continue
+        name = file_data.get('filename') or Path(file_data.get('path', '')).name
+        if not _is_impression_header(name):
+            continue
+        parent = Path(file_data.get('path', '')).parent.as_posix()
+        if parent == '.':
+            parent = ''
+        if parent == root_parent:
+            return True
+    return False
+
+
+def _impression_root_has_header(worker, scan, root_db_path: str,
+                                file_path: Path, depth: int,
+                                cache: dict[str, bool]) -> bool:
+    if root_db_path in cache:
+        return cache[root_db_path]
+    local = _local_impression_root_has_header(file_path, depth)
+    if local is not None:
+        result = local
+    else:
+        result = _api_impression_root_has_header(worker, scan, root_db_path)
+    cache[root_db_path] = result
+    return result
+
+
+def _strip_extraction_prefix(db_path: str, path_prefix: str) -> str:
+    if path_prefix and db_path.startswith(path_prefix + '/'):
+        return db_path[len(path_prefix) + 1:]
+    return db_path
+
+
+def _impression_tree_entry_in_scope(relative: Path) -> bool:
+    """Only the !DocData header and files under ChapterN/MasterChap belong to
+    a directory-mode Impression document; skip unrelated siblings."""
+    parts = relative.parts
+    if not parts:
+        return False
+    if len(parts) == 1:
+        return _is_impression_header(parts[0])
+    return _IMPRESSION_CHAPTER_DIR_RE.match(_riscos_base(parts[0])) is not None
+
+
+def _download_impression_file(worker, base_prefix: str, relative_paths: list[str],
+                              risc_os_filetype: str | None, target: Path) -> bool:
+    """Download one extracted Impression file into *target*.
+
+    Try RISC OS comma-suffix variants (and the path-prefix fallback) through
+    ``compact_storage_key`` so long/compacted object keys resolve exactly as
+    the single-file extraction resolver does.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    for relative in relative_paths:
+        rel = relative.lstrip('/')
+        names = []
+        ft = (risc_os_filetype or '').lower()
+        if ft:
+            names.append(f'{rel},{ft}')
+            names.append(f'{rel},{ft.upper()}')
+        names.append(rel)
+        for name in names:
+            key = compact_storage_key(base_prefix, name)
+            try:
+                worker.storage.get(key, target)
+                return True
+            except FileNotFoundError:
+                target.unlink(missing_ok=True)
+    return False
+
+
+def _fetch_impression_tree_from_api(worker, file_path: Path, db_path: str,
+                                    extraction_path: str, path_prefix: str,
+                                    partition_uuid: str | None, dest: Path) -> Path | None:
+    """Download a directory-mode document tree from partition metadata + storage.
+
+    Unlike ``get_tree(doc_prefix)`` this resolves each file through
+    ``compact_storage_key``, so paths compacted to ``__arcology_longpaths__``
+    are still fetched into their logical layout.
+    """
+    api = getattr(worker, 'api', None)
+    if not api or not partition_uuid:
+        return None
+    root_db_path = Path(db_path).parent.as_posix()
+    if root_db_path == '.':
+        root_db_path = ''
+    params = {'show_known': 'true'}
+    if root_db_path:
+        params['path_prefix'] = root_db_path
+    else:
+        params['extraction_depth'] = 0
+    try:
+        files = api.get_partition_files(partition_uuid, **params)
+    except RuntimeError as exc:
+        log.warning("Could not list Impression document tree %r: %s", root_db_path, exc)
+        return None
+    if not files:
+        return None
+
+    base_prefix = 'outputs/' + extraction_path.strip('/')
+    found_header = False
+    for file_data in files:
+        if file_data.get('is_directory'):
+            continue
+        full_path = file_data.get('path') or ''
+        try:
+            relative = (Path(full_path).relative_to(root_db_path)
+                        if root_db_path else Path(full_path))
+        except ValueError:
+            continue
+        if relative.is_absolute() or '..' in relative.parts:
+            continue
+        if not _impression_tree_entry_in_scope(relative):
+            continue
+        disk_path = _strip_extraction_prefix(full_path, path_prefix)
+        relative_paths = [disk_path]
+        if disk_path != full_path:
+            relative_paths.append(full_path)
+        target = dest / relative
+        if _download_impression_file(
+                worker, base_prefix, relative_paths,
+                file_data.get('risc_os_filetype'), target):
+            if len(relative.parts) == 1 and _is_impression_header(relative.name):
+                found_header = True
+        else:
+            log.warning("Could not fetch Impression file %s from storage", full_path)
+    if not found_header:
+        return None
+    for entry in dest.iterdir():
+        if entry.is_file() and _is_impression_header(entry.name):
+            return entry
+    return None
+
+
+def _prepare_impression_input(worker, file_path: Path, db_path: str,
+                              extraction_path: str | None, path_prefix: str,
+                              work_dir: Path, file_index: int,
+                              *, partition_uuid: str | None = None) -> Path:
+    """Materialise a directory-mode Impression document for conversion.
+
+    Local storage already has the extracted tree on disk next to the
+    ``!DocData`` header.  In S3 mode the batch scaffold downloads only the
+    matched files (flattened into ``work_dir``), so the chapter/story companions
+    are absent; fetch the document's directory subtree from storage and point
+    the converter at the downloaded header.  Single-file documents and
+    already-complete local trees pass through unchanged.
+    """
+    if not _is_impression_header(file_path.name):
+        return file_path
+    if _impression_source_path(file_path) != file_path:
+        return file_path
+    if not extraction_path:
+        return file_path
+    from arcology_shared.storage import LocalStorage
+    if isinstance(worker.storage, LocalStorage):
+        return file_path
+
+    disk_path = _strip_extraction_prefix(db_path, path_prefix)
+    rel_dir = Path(disk_path).parent.as_posix()
+    if rel_dir == '.':
+        rel_dir = ''
+    doc_name = Path(disk_path).parent.name or 'impression'
+    dest = work_dir / f'impression_tree_{file_index}' / doc_name
+
+    fetched = _fetch_impression_tree_from_api(
+        worker, file_path, db_path, extraction_path, path_prefix,
+        partition_uuid, dest,
+    )
+    if fetched is not None:
+        return fetched
+
+    base_prefix = 'outputs/' + extraction_path.strip('/')
+    prefixes = [base_prefix + ('/' + rel_dir if rel_dir else '')]
+    if disk_path != db_path:
+        full_dir = Path(db_path).parent.as_posix()
+        if full_dir and full_dir != '.' and full_dir != rel_dir:
+            prefixes.append(base_prefix + '/' + full_dir)
+
+    for prefix in prefixes:
+        try:
+            if worker.storage.get_tree(prefix, dest):
+                for entry in dest.iterdir():
+                    if entry.is_file() and _is_impression_header(entry.name):
+                        return entry
+        except OSError as exc:
+            log.warning("Could not fetch Impression document tree at %s: %s", prefix, exc)
+    return file_path
 
 
 def _detect_viewable_type(self, path: Path) -> 'ArtefactType | None':
@@ -454,6 +728,15 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
     failed_conversions = []
     file_index = 0
 
+    # Seed header lookup from the current batch, then lazily query partition
+    # metadata for later conversion batches that contain only companions.
+    impression_roots: dict[str, bool] = {}
+    for file_data in scan.files:
+        name = file_data.get('filename') or Path(file_data.get('path', '')).name
+        if _is_impression_header(name):
+            root = Path(file_data.get('path', '')).parent.as_posix()
+            impression_roots['' if root == '.' else root] = True
+
     def _missing(file_data, db_path):
         log.warning(f"Viewable file not found: {db_path}")
 
@@ -465,11 +748,31 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
             log.warning(f"Skipping {db_path} — no viewable type in metadata")
             continue
 
+        # Directory-mode Impression companion files (ChapterN/Text, StoryN)
+        # are opened via their !DocData parent; don't convert them separately,
+        # but only when the tree really is an Impression document (a plain
+        # archive with ChapterN/StoryN DrawFiles must still convert them).
+        if viewable_type != ArtefactType.ACORN_IMPRESSION:
+            companion = _impression_companion_root(db_path)
+            if companion is not None:
+                root_db_path, depth = companion
+                if _impression_root_has_header(
+                        self, scan, root_db_path, file_path, depth, impression_roots):
+                    continue
+
+        conversion_path = file_path
+        if viewable_type == ArtefactType.ACORN_IMPRESSION:
+            conversion_path = _prepare_impression_input(
+                self, file_path, db_path, scan.extraction_path,
+                scan.path_prefix, work_dir, file_index,
+                partition_uuid=scan.partition_uuid,
+            )
+
         # display_path is the DB path (already matches ExtractedFile.path)
         display_path = db_path
 
         file_outputs, file_error, file_warnings = self._convert_file_to_outputs(
-            file_path, viewable_type, work_dir, output_subdir, analysis_uuid, file_index,
+            conversion_path, viewable_type, work_dir, output_subdir, analysis_uuid, file_index,
             text_encoding=(file_data.get('unix_metadata') or {}).get('text_encoding'),
         )
         file_index += 1

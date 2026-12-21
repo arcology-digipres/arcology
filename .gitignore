@@ -37,3 +37,11 @@ instance/
 # Swagger UI static assets (downloaded at Docker build time or via
 # devtools/fetch_swagger_ui.sh for local dev — not committed to the repo)
 myapp/static/swagger-ui/
+
+# RISC OS build-time fonts and RISC OS-name mappings, shared by the DrawFile
+# and Impression converters.  Local licensed fonts and font-mapping.json are
+# supplied at build time (not committed); the redistributable standard fonts
+# live in the riscos-free-fonts submodule.
+/worker/build/fonts/*
+!/worker/build/fonts/.gitkeep
+!/worker/build/fonts/riscos-free-fonts
