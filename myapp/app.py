@@ -386,6 +386,10 @@ def create_app(config_name=None):
     from .utils.enum_display import enum_value
     app.jinja_env.filters['enum_value'] = enum_value
 
+    # Hex dump for mastering sector payloads (xxd-style offset / hex / ASCII)
+    from .utils.hexdump import format_hexdump
+    app.jinja_env.filters['hexdump'] = format_hexdump
+
     # RISC OS filetype formatting
     from .riscos_filetypes import format_filetype, get_filetype_name
     app.jinja_env.filters['format_filetype'] = format_filetype

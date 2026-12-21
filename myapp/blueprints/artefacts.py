@@ -2309,7 +2309,8 @@ def _view_analysis_detail_cards(all_artefact_ids):
             except (json.JSONDecodeError, TypeError):
                 pass
         if a.status == AnalysisStatus.COMPLETED and a.details:
-            if mastering_analysis is None and a.analysis_type == AnalysisType.DISC_MASTERING_DETECT:
+            if (mastering_analysis is None and a.analysis_type == AnalysisType.DISC_MASTERING_DETECT
+                    and not analysis_details_blocked_for(current_user, a)):
                 try:
                     mastering_analysis = json.loads(a.details)
                     mastering_analysis['_analysis_uuid'] = a.uuid

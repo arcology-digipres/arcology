@@ -4,10 +4,11 @@ Arcology - Analysis Blueprint
 View and manage analysis jobs.
 """
 
+import io
 import json
 import re
 from datetime import datetime, timedelta, timezone
-from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, jsonify, redirect, render_template, request, send_file, url_for
 from flask_login import current_user, login_required
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import joinedload
@@ -290,6 +291,50 @@ def view(uuid):
     return render_template('analysis/view.html', analysis=analysis, details=details,
                            image_previews=image_previews,
                            reprioritise_choices=REPRIORITISE_CHOICES)
+
+
+@blueprint.route('/<string:uuid>/sector/<int:idx>/download')
+@login_required
+def download_sector(uuid, idx):
+    """Download raw sector bytes for a mastering indicator."""
+    analysis = _get_analysis_or_404(uuid)
+    if analysis.analysis_type != AnalysisType.DISC_MASTERING_DETECT:
+        abort(404)
+    if analysis_details_blocked_for(current_user, analysis):
+        abort(403)
+    try:
+        details = json.loads(analysis.details or '{}')
+    except (ValueError, TypeError):
+        abort(404)
+    indicators = details.get('indicators') if isinstance(details, dict) else None
+    if not isinstance(indicators, list) or not 0 <= idx < len(indicators):
+        abort(404)
+    ind = indicators[idx]
+    if not isinstance(ind, dict):
+        abort(404)
+    data_hex = ind.get('data_hex')
+    if not isinstance(data_hex, str) or not data_hex:
+        abort(404)
+    try:
+        data = bytes.fromhex(data_hex)
+    except ValueError:
+        abort(404)
+
+    ind_type = re.sub(
+        r'[^a-z0-9_]+', '_', str(ind.get('type') or 'sector').lower()
+    ).strip('_') or 'sector'
+    try:
+        track = int(ind.get('track', 0))
+        side = int(ind.get('side', 0))
+    except (TypeError, ValueError):
+        track = side = 0
+    filename = f"{ind_type}_track{track:02d}_side{side:02d}.bin"
+    return send_file(
+        io.BytesIO(data),
+        as_attachment=True,
+        download_name=filename,
+        mimetype='application/octet-stream',
+    )
 
 
 @blueprint.route('/<string:uuid>/discovery')
