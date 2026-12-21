@@ -8,6 +8,7 @@ extractor's safety policy.
 
 from __future__ import annotations
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -30,13 +31,113 @@ class CPIOError(ValueError):
     pass
 
 
-def is_cpio_magic(header: bytes) -> bool:
-    """Return True if *header* begins with a supported CPIO magic."""
-    if len(header) >= 6 and header[:6] in (b'070707', b'070701', b'070702'):
-        return True
-    if len(header) >= 2 and header[:2] in (b'\xc7\x71', b'\x71\xc7'):
-        return True
-    return False
+_ASCII_OLD = b'070707'
+_ASCII_NEW = (b'070701', b'070702')
+_BINARY_MAGIC = (b'\xc7\x71', b'\x71\xc7')
+_ASCII_OLD_HEADER_SIZE = 76
+_ASCII_NEW_HEADER_SIZE = 110
+_BINARY_HEADER_SIZE = 26
+_KNOWN_FILE_TYPES = frozenset({
+    0o010000,  # FIFO
+    0o020000,  # character device
+    0o040000,  # directory
+    0o060000,  # block device
+    0o100000,  # regular
+    0o120000,  # symlink
+    0o140000,  # socket
+})
+
+
+def _parse_header_fields(header: bytes, magic: bytes) -> dict:
+    """Parse the numeric fields of one fixed-size CPIO header."""
+    if magic == _ASCII_OLD:
+        if len(header) != _ASCII_OLD_HEADER_SIZE or header[:6] != magic:
+            raise CPIOError('Out-of-phase old ASCII CPIO header')
+        dev = _parse_octal(header[6:12], 'dev')
+        ino = _parse_octal(header[12:18], 'ino')
+        mode = _parse_octal(header[18:24], 'mode')
+        uid = _parse_octal(header[24:30], 'uid')
+        gid = _parse_octal(header[30:36], 'gid')
+        nlink = _parse_octal(header[36:42], 'nlink')
+        rdev = _parse_octal(header[42:48], 'rdev')
+        mtime = _parse_octal(header[48:59], 'mtime')
+        namesize = _parse_octal(header[59:65], 'namesize')
+        filesize = _parse_octal(header[65:76], 'filesize')
+        padding = 0
+    elif magic in _ASCII_NEW:
+        if len(header) != _ASCII_NEW_HEADER_SIZE or header[:6] != magic:
+            raise CPIOError('Out-of-phase new ASCII CPIO header')
+        values = [_parse_hex(header[6 + index * 8:14 + index * 8], f'field{index}')
+                  for index in range(13)]
+        (ino, mode, uid, gid, nlink, mtime, filesize, dev_major,
+         dev_minor, rdev_major, rdev_minor, namesize, _check) = values
+        dev = (dev_major << 8) | dev_minor
+        rdev = (rdev_major << 8) | rdev_minor
+        padding = 4
+    elif magic in _BINARY_MAGIC:
+        if len(header) != _BINARY_HEADER_SIZE or header[:2] != magic:
+            raise CPIOError('Out-of-phase binary CPIO header')
+        byteorder = 'big' if magic == b'\x71\xc7' else 'little'
+
+        def word(offset):
+            return int.from_bytes(header[offset:offset + 2], byteorder)
+
+        def longword(offset):
+            return (word(offset) << 16) | word(offset + 2)
+
+        dev = word(2)
+        ino = word(4)
+        mode = word(6)
+        uid = word(8)
+        gid = word(10)
+        nlink = word(12)
+        rdev = word(14)
+        mtime = longword(16)
+        namesize = word(20)
+        filesize = longword(22)
+        padding = 2
+    else:
+        raise CPIOError('Unsupported CPIO magic')
+    return {
+        'dev': dev, 'ino': ino, 'mode': mode, 'uid': uid, 'gid': gid,
+        'nlink': nlink, 'rdev': rdev, 'mtime': mtime,
+        'namesize': namesize, 'filesize': filesize, 'padding': padding,
+    }
+
+
+def _valid_header_fields(fields: dict) -> bool:
+    if not 1 <= fields['namesize'] <= _MAX_NAME_SIZE:
+        return False
+    if not 0 <= fields['filesize'] <= _MAX_FILE_SIZE:
+        return False
+    file_type = fields['mode'] & _S_IFMT
+    if fields['mode'] != 0 and file_type not in _KNOWN_FILE_TYPES:
+        return False
+    return True
+
+
+def _plausible_cpio_header(header: bytes) -> str | None:
+    """Validate a CPIO header prefix and return its expected suffix, if valid."""
+    if len(header) >= 6 and header[:6] == _ASCII_OLD:
+        magic = _ASCII_OLD
+        size = _ASCII_OLD_HEADER_SIZE
+    elif len(header) >= 6 and header[:6] in _ASCII_NEW:
+        magic = header[:6]
+        size = _ASCII_NEW_HEADER_SIZE
+    elif len(header) >= 2 and header[:2] in _BINARY_MAGIC:
+        magic = header[:2]
+        size = _BINARY_HEADER_SIZE
+    else:
+        return None
+    if len(header) < size:
+        return None
+    try:
+        fields = _parse_header_fields(header[:size], magic)
+    except CPIOError:
+        return None
+    if not _valid_header_fields(fields):
+        return None
+    return '.cpio'
 
 
 class _UnixCompressDecoder:
@@ -271,73 +372,26 @@ def _remove_existing(path: Path) -> None:
 
 
 def _read_entry(reader: _Reader, magic: bytes):
-    if magic == b'070707':
-        header = reader.read_exact(76)
-        if header[:6] != b'070707':
-            raise CPIOError('Out-of-phase old ASCII CPIO header')
-        dev = _parse_octal(header[6:12], 'dev')
-        ino = _parse_octal(header[12:18], 'ino')
-        mode = _parse_octal(header[18:24], 'mode')
-        uid = _parse_octal(header[24:30], 'uid')
-        gid = _parse_octal(header[30:36], 'gid')
-        nlink = _parse_octal(header[36:42], 'nlink')
-        rdev = _parse_octal(header[42:48], 'rdev')
-        mtime = _parse_octal(header[48:59], 'mtime')
-        namesize = _parse_octal(header[59:65], 'namesize')
-        filesize = _parse_octal(header[65:76], 'filesize')
-        padding = 0
-    elif magic in (b'070701', b'070702'):
-        header = reader.read_exact(110)
-        if header[:6] != magic:
-            raise CPIOError('Out-of-phase new ASCII CPIO header')
-        values = [_parse_hex(header[6 + index * 8:14 + index * 8], f'field{index}')
-                  for index in range(13)]
-        (ino, mode, uid, gid, nlink, mtime, filesize, dev_major,
-         dev_minor, rdev_major, rdev_minor, namesize, _check) = values
-        dev = (dev_major << 8) | dev_minor
-        rdev = (rdev_major << 8) | rdev_minor
-        padding = 4
-    elif magic in (b'\xc7\x71', b'\x71\xc7'):
-        header = reader.read_exact(26)
-        if header[:2] != magic:
-            raise CPIOError('Out-of-phase binary CPIO header')
-        byteorder = 'big' if magic == b'\x71\xc7' else 'little'
-
-        def word(offset):
-            return int.from_bytes(header[offset:offset + 2], byteorder)
-
-        def longword(offset):
-            return (word(offset) << 16) | word(offset + 2)
-
-        dev = word(2)
-        ino = word(4)
-        mode = word(6)
-        uid = word(8)
-        gid = word(10)
-        nlink = word(12)
-        rdev = word(14)
-        mtime = longword(16)
-        namesize = word(20)
-        filesize = longword(22)
-        padding = 2
+    if magic == _ASCII_OLD:
+        header = reader.read_exact(_ASCII_OLD_HEADER_SIZE)
+    elif magic in _ASCII_NEW:
+        header = reader.read_exact(_ASCII_NEW_HEADER_SIZE)
+    elif magic in _BINARY_MAGIC:
+        header = reader.read_exact(_BINARY_HEADER_SIZE)
     else:
         raise CPIOError('Unsupported CPIO magic')
-
-    if not 1 <= namesize <= _MAX_NAME_SIZE:
-        raise CPIOError(f'Invalid CPIO name size: {namesize}')
-    if filesize < 0 or filesize > _MAX_FILE_SIZE:
-        raise CPIOError(f'Invalid CPIO file size: {filesize}')
-    name_raw = reader.read_exact(namesize)
+    fields = _parse_header_fields(header, magic)
+    if not _valid_header_fields(fields):
+        raise CPIOError(
+            f'Invalid CPIO header (name size {fields["namesize"]}, '
+            f'file size {fields["filesize"]})')
+    name_raw = reader.read_exact(fields['namesize'])
     name = _name_from_bytes(name_raw)
-    if padding:
-        remainder = (len(header) + namesize) % padding
+    if fields['padding']:
+        remainder = (len(header) + fields['namesize']) % fields['padding']
         if remainder:
-            reader.skip(padding - remainder)
-    return {
-        'name': name, 'dev': dev, 'ino': ino, 'mode': mode, 'uid': uid,
-        'gid': gid, 'nlink': nlink, 'rdev': rdev, 'mtime': mtime,
-        'filesize': filesize, 'padding': padding,
-    }
+            reader.skip(fields['padding'] - remainder)
+    return {**fields, 'name': name}
 
 
 def extract_cpio(input_path: Path, output_dir: Path) -> int:
@@ -388,9 +442,46 @@ class _PrependReader(_Reader):
             self._inner.skip(size)
 
 
+def _apply_file_metadata(path: Path, mode: int, mtime: int) -> None:
+    try:
+        path.chmod((mode & 0o755) | 0o600)
+    except OSError:
+        pass
+    if mtime > 0:
+        try:
+            os.utime(path, (mtime, mtime))
+        except (OSError, OverflowError, ValueError):
+            pass
+
+
+def _link_or_copy(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    _remove_existing(target)
+    try:
+        os.link(source, target, follow_symlinks=False)
+    except OSError:
+        shutil.copyfile(source, target)
+
+
 def _extract_entries(reader: _Reader, output_dir: Path, magic: bytes) -> int:
     entries = 0
     skipped = 0
+    hardlink_targets: dict[tuple[int, int], Path] = {}
+    pending_hardlinks: dict[tuple[int, int], list[tuple[Path, int, int]]] = {}
+
+    def resolve_pending() -> None:
+        for group, members in pending_hardlinks.items():
+            source = hardlink_targets.get(group)
+            for path, mode, mtime in members:
+                if source is not None and source.exists():
+                    _link_or_copy(source, path)
+                    _apply_file_metadata(path, mode, mtime)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    _remove_existing(path)
+                    path.touch()
+                    _apply_file_metadata(path, mode, mtime)
+
     while True:
         entry = _read_entry(reader, magic)
         entries += 1
@@ -398,6 +489,7 @@ def _extract_entries(reader: _Reader, output_dir: Path, magic: bytes) -> int:
             raise CPIOError('CPIO archive exceeds entry limit')
         name = entry['name']
         if name == 'TRAILER!!!':
+            resolve_pending()
             return skipped
         mode = entry['mode']
         file_type = mode & _S_IFMT
@@ -407,19 +499,24 @@ def _extract_entries(reader: _Reader, output_dir: Path, magic: bytes) -> int:
             if path.exists() and not path.is_dir():
                 _remove_existing(path)
             path.mkdir(parents=True, exist_ok=True)
+            if entry['filesize']:
+                reader.skip(entry['filesize'])
         elif file_type == _S_IFREG:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            _remove_existing(path)
-            reader.copy_to(path, entry['filesize'])
-            try:
-                path.chmod((mode & 0o755) | 0o600)
-            except OSError:
-                pass
-            if entry['mtime'] > 0:
-                try:
-                    os.utime(path, (entry['mtime'], entry['mtime']))
-                except (OSError, OverflowError, ValueError):
-                    pass
+            group = ((entry['dev'], entry['ino'])
+                     if entry['nlink'] > 1 else None)
+            if group is not None and entry['filesize'] == 0:
+                # CPIO hard-link members without data are resolved after the
+                # archive has been scanned, when any data-bearing member is
+                # known (order is archive-dependent).
+                pending_hardlinks.setdefault(group, []).append(
+                    (path, mode, entry['mtime']))
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                _remove_existing(path)
+                reader.copy_to(path, entry['filesize'])
+                _apply_file_metadata(path, mode, entry['mtime'])
+                if group is not None:
+                    hardlink_targets.setdefault(group, path)
         else:
             reader.skip(entry['filesize'])
             skipped += 1
@@ -433,23 +530,20 @@ def sniff_cpio(path: Path) -> str | None:
     """Return '.cpio' or '.cpio.Z' if *path* is a CPIO archive/wrapped CPIO."""
     try:
         with path.open('rb') as stream:
-            head = stream.read(6)
+            head = stream.read(2)
             stream.seek(0)
-            if head[:2] == b'\x1f\x9d':
+            if head == b'\x1f\x9d':
                 decoder = _UnixCompressDecoder(stream)
-                chunks = decoder.chunks()
                 prefix = bytearray()
-                for chunk in chunks:
+                for chunk in decoder.chunks():
                     prefix.extend(chunk)
-                    if len(prefix) >= 6:
+                    if len(prefix) >= _ASCII_NEW_HEADER_SIZE:
                         break
-                    if len(prefix) > 1024:
-                        break
-                if is_cpio_magic(bytes(prefix)[:6]):
+                if _plausible_cpio_header(bytes(prefix)):
                     return '.cpio.Z'
                 return None
-            if is_cpio_magic(head):
-                return '.cpio'
+            raw = stream.read(_ASCII_NEW_HEADER_SIZE)
+            return _plausible_cpio_header(raw)
     except (OSError, CPIOError):
         return None
     return None

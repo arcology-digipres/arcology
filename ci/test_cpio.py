@@ -13,11 +13,11 @@ from worker.arcworker.tools.filesystems import (
 )
 
 
-def _old_ascii_entry(name, mode, data=b'', ino=1, mtime=123456):
+def _old_ascii_entry(name, mode, data=b'', ino=1, mtime=123456, *, dev=0, nlink=1):
     name_bytes = name.encode() + b'\0'
     header = (
-        f'{0o070707:06o}{0:06o}{ino:06o}{mode:06o}{0:06o}{0:06o}'
-        f'{1:06o}{0:06o}{mtime:011o}{len(name_bytes):06o}{len(data):011o}'
+        f'{0o070707:06o}{dev:06o}{ino:06o}{mode:06o}{0:06o}{0:06o}'
+        f'{nlink:06o}{0:06o}{mtime:011o}{len(name_bytes):06o}{len(data):011o}'
     ).encode()
     return header + name_bytes + data
 
@@ -160,6 +160,51 @@ class TestCpioExtraction(unittest.TestCase):
         path, out, _ = self._write_and_extract(compressed, name='archive.cpio.Z')
         self.assertEqual(sniff_cpio(path), '.cpio.Z')
         self.assertEqual((out / 'dir/file.txt').read_bytes(), body)
+
+    def test_hard_links_share_content_in_either_entry_order(self):
+        payload = b'hardlink payload'
+        for data_first in (False, True):
+            with self.subTest(data_first=data_first):
+                data_entry = _old_ascii_entry(
+                    'linked/data', 0o100644, payload, ino=42, dev=2, nlink=2)
+                zero_entry = _old_ascii_entry(
+                    'linked/alias', 0o100644, b'', ino=42, dev=2, nlink=2)
+                archive = (data_entry + zero_entry if data_first
+                           else zero_entry + data_entry)
+                archive += _old_ascii_entry('TRAILER!!!', 0, b'', 0)
+                path, out, _ = self._write_and_extract(
+                    archive, name=f'hardlink_{data_first}.cpio')
+                self.assertEqual((out / 'linked/data').read_bytes(), payload)
+                self.assertEqual((out / 'linked/alias').read_bytes(), payload)
+                self.assertEqual((out / 'linked/data').stat().st_ino,
+                                 (out / 'linked/alias').stat().st_ino)
+
+        # A hard-link group with no data-bearing member still produces files.
+        empty = _old_ascii_entry('empty/a', 0o100644, b'', ino=7, dev=2, nlink=2)
+        empty += _old_ascii_entry('empty/b', 0o100644, b'', ino=7, dev=2, nlink=2)
+        empty += _old_ascii_entry('TRAILER!!!', 0, b'', 0)
+        path, out, _ = self._write_and_extract(empty, name='empty_links.cpio')
+        self.assertEqual((out / 'empty/a').read_bytes(), b'')
+        self.assertEqual((out / 'empty/b').read_bytes(), b'')
+
+    def test_directory_payload_is_consumed(self):
+        archive = _old_ascii_entry('dir', 0o040755, b'junk', 1)
+        archive += _old_ascii_entry('dir/file', 0o100644, b'ok', 2)
+        archive += _old_ascii_entry('TRAILER!!!', 0, b'', 0)
+        path, out, _ = self._write_and_extract(archive, name='dir_data.cpio')
+        self.assertTrue((out / 'dir').is_dir())
+        self.assertEqual((out / 'dir/file').read_bytes(), b'ok')
+
+    def test_binary_magic_alone_is_not_detected_as_cpio(self):
+        fake = self.root / 'random.bin'
+        fake.write_bytes(b'\x71\xc7' + bytes(120))
+        self.assertIsNone(sniff_cpio(fake))
+        candidates, _ = signature_candidates(fake)
+        self.assertFalse(any(c.filesystems == ('archive',) for c in candidates))
+
+        bad_ascii = self.root / 'not.cpio'
+        bad_ascii.write_bytes(b'070707' + b'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx')
+        self.assertIsNone(sniff_cpio(bad_ascii))
 
     def test_path_traversal_is_rejected_and_truncation_fails(self):
         bad = _old_ascii_entry('../escape', 0o100644, b'bad', 1)
