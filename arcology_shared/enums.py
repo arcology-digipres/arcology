@@ -52,6 +52,7 @@ class ArtefactType(enum.Enum):
     ACORN_SPRITE = "acorn_sprite"    # Acorn Sprite file (may contain multiple named images)
     ACORN_DRAW   = "acorn_draw"      # Acorn Draw file (vector drawing)
     ACORN_TEXT   = "acorn_text"      # Acorn text/script file (Text, Obey, Command)
+    ACORN_IMPRESSION = "acorn_impression"  # Impression document (&BC5 single-file or &D87 !DocData)
 
     # Word-processor / DTP documents (converted to plain text for search + viewing)
     MS_WORD      = "ms_word"         # Microsoft Word (.doc legacy binary, .docx OOXML)

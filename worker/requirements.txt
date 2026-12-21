@@ -10,6 +10,10 @@
 #   render_drawfile -- git clone dcf21/drawfile-render (PYTHONPATH=/opt/drawfile_render)
 #   python3-cairo   -- system package (apt: libcairo2, python3-cairo)
 
+# RISC OS Impression document conversion (pure Python, MIT), pinned commit
+# matching worker/Dockerfile's RISCOS_IMPRESSION_VERSION.
+riscos-impression @ git+https://github.com/philpem/riscos-impression.git@93cde909522043de59e2ccf4ed7f6d30db2d6457
+
 requests>=2.31
 scour
 Pillow

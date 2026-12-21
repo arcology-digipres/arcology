@@ -182,6 +182,7 @@ _ARTEFACT_TYPE_DISPLAY_NAMES = {
     ArtefactType.ACORN_SPRITE: "Acorn Sprite",
     ArtefactType.ACORN_DRAW:   "Acorn Draw",
     ArtefactType.ACORN_TEXT:   "Acorn Text / Script",
+    ArtefactType.ACORN_IMPRESSION: "Acorn Impression Document",
     ArtefactType.IMAGE:        "Raster / Vector Image",
     ArtefactType.SIDECAR:      "Sidecar / Companion File",
     ArtefactType.UNKNOWN:      "Unknown",

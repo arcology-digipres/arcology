@@ -75,6 +75,8 @@ EXTENSION_MAP = {
     '.aff':  ArtefactType.ACORN_DRAW,
     '.draw': ArtefactType.ACORN_DRAW,
     '.txt':  ArtefactType.ACORN_TEXT,
+    '.imp':  ArtefactType.ACORN_IMPRESSION,
+    '.bc5':  ArtefactType.ACORN_IMPRESSION,
 
     # Common raster images (browser-native pass-through or Pillow-converted)
     '.jpg':  ArtefactType.IMAGE,
@@ -243,6 +245,8 @@ RISCOS_VIEWABLE_SUFFIXES: dict[str, ArtefactType] = {
     ',fff': ArtefactType.ACORN_TEXT,    # Text
     ',feb': ArtefactType.ACORN_TEXT,    # Obey
     ',ffe': ArtefactType.ACORN_TEXT,    # Command
+    ',bc5': ArtefactType.ACORN_IMPRESSION,  # Impression single-file document
+    ',d87': ArtefactType.ACORN_IMPRESSION,  # Impression !DocData directory entry
     ',c85': ArtefactType.IMAGE,         # JPEG
     ',695': ArtefactType.IMAGE,         # GIF
     ',b60': ArtefactType.IMAGE,         # PNG
@@ -272,6 +276,8 @@ VIEWABLE_EXTENSIONS: dict[str, ArtefactType] = {
     # Word-processor documents — converted to plain text (searchable + viewable).
     '.doc':  ArtefactType.MS_WORD,
     '.docx': ArtefactType.MS_WORD,
+    '.imp':  ArtefactType.ACORN_IMPRESSION,
+    '.bc5':  ArtefactType.ACORN_IMPRESSION,
     '.pdf':  ArtefactType.PDF,
     '.xls':  ArtefactType.MS_EXCEL,
     '.ppt':  ArtefactType.MS_POWERPOINT,
@@ -279,16 +285,20 @@ VIEWABLE_EXTENSIONS: dict[str, ArtefactType] = {
     '.html': ArtefactType.HTML,
     '.htm':  ArtefactType.HTML,
 }
-# &D94 (ArtWorks), &D87/&D88 (Impression), &D01 (TechWriter) are intentionally
-# omitted — they require bespoke rendering tools.  MS Word documents are
-# detected by extension above; RISC OS filetype detection (&AE6) awaits
-# content/magic sniffing (issue #607) for metadata-less extractions.
+# &D94 (ArtWorks), &D88 (Impression Stories companion), &D01 (TechWriter) are
+# intentionally omitted — ArtWorks/TechWriter require bespoke rendering tools,
+# and D88 is a companion file converted as part of its !DocData parent.
+# MS Word documents are detected by extension above; RISC OS filetype detection
+# (&AE6) awaits content/magic sniffing (issue #607) for metadata-less
+# extractions.
 RISCOS_VIEWABLE_FILETYPES: dict[str, ArtefactType] = {
     'ff9': ArtefactType.ACORN_SPRITE,
     'aff': ArtefactType.ACORN_DRAW,
     'fff': ArtefactType.ACORN_TEXT,
     'feb': ArtefactType.ACORN_TEXT,
     'ffe': ArtefactType.ACORN_TEXT,
+    'bc5': ArtefactType.ACORN_IMPRESSION,
+    'd87': ArtefactType.ACORN_IMPRESSION,
     'c85': ArtefactType.IMAGE,  # JPEG
     '695': ArtefactType.IMAGE,  # GIF
     'b60': ArtefactType.IMAGE,  # PNG
@@ -311,7 +321,11 @@ def viewable_artefact_type(filename: str,
         vt = RISCOS_VIEWABLE_FILETYPES.get(ft)
         if vt:
             return vt
-    _, ext = os.path.splitext((filename or '').lower())
+    name_lower = (filename or '').lower()
+    for suffix, vt in RISCOS_VIEWABLE_SUFFIXES.items():
+        if name_lower.endswith(suffix):
+            return vt
+    _, ext = os.path.splitext(name_lower)
     return VIEWABLE_EXTENSIONS.get(ext) or (
         ArtefactType.ACORN_TEXT if text_encoding == 'utf-8' else None)
 
@@ -426,6 +440,11 @@ ARCHIVE_EXTENSIONS = frozenset(
 def detect_artefact_type(filename: str) -> ArtefactType:
     """Detect artefact type from filename extension."""
     filename_lower = filename.lower()
+
+    # RISC OS on-disk comma filetype suffixes (e.g. Doc,bc5).
+    for suffix, artefact_type in RISCOS_VIEWABLE_SUFFIXES.items():
+        if filename_lower.endswith(suffix):
+            return artefact_type
 
     # Check compound extensions first (order matters)
     stem, suffix = os.path.splitext(filename_lower)

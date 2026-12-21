@@ -275,7 +275,7 @@ RUN mkdir -p /opt/dexvert && \
 
 
 #################
-# Fetch drawfile_render and its fonts at the pinned revision.
+# Fetch drawfile_render at the pinned revision.
 #################
 FROM fetch-base AS fetch-drawfile-render
 
@@ -284,9 +284,11 @@ ARG DRAWFILE_RENDER_SHA=5d23499441f710b7eb7c0bf867a5c05a42c76eff
 ARG DRAWFILE_RENDER_REPO=https://github.com/philpem/drawfile-render
 #ARG DRAWFILE_RENDER_SHA=7834d3bb626e68a51f49da145978d296599bc24d
 #ARG DRAWFILE_RENDER_REPO=https://github.com/dcf21/drawfile-render.git
+# Do not fetch drawfile-render's own riscos-free-fonts submodule: the worker
+# image installs one shared copy from worker/build/fonts and links it in below.
 RUN --mount=type=ssh --mount=type=secret,id=github_token \
     --mount=type=bind,source=worker/build,target=/run/tool-build \
-    sh /run/tool-build/clone-tool.sh "${DRAWFILE_RENDER_REPO}" "${DRAWFILE_RENDER_SHA}" /opt/drawfile_render --submodules
+    sh /run/tool-build/clone-tool.sh "${DRAWFILE_RENDER_REPO}" "${DRAWFILE_RENDER_SHA}" /opt/drawfile_render
 RUN find /opt/drawfile_render -name .git -prune -exec rm -rf {} +
 
 #################
@@ -327,7 +329,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 		default-jre \
 		antiword catdoc poppler-utils unrtf \
 		ffmpeg \
-		libcairo2 libfontconfig1 python3-cairo python3-cairocffi python3-pillow \
+		libcairo2 libfontconfig1 fontconfig python3-cairo python3-cairocffi python3-pillow \
 		imagemagick \
 		fonts-freefont-ttf \
 		scour
@@ -338,6 +340,12 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 ARG GREASEWEAZLE_VERSION=26690f89967d519e0106ab9566019a026b920bb4
 RUN python3 -m pip install --break-system-packages \
 	git+https://github.com/keirf/greaseweazle@${GREASEWEAZLE_VERSION}
+
+# RISC OS Impression document conversion (pure Python, MIT).  Pinned to a
+# specific commit SHA; update when upgrading.
+ARG RISCOS_IMPRESSION_VERSION=93cde909522043de59e2ccf4ed7f6d30db2d6457
+RUN python3 -m pip install --break-system-packages \
+	"git+https://github.com/philpem/riscos-impression@${RISCOS_IMPRESSION_VERSION}"
 
 # Install Sentry SDK for error and performance reporting (optional; enabled by SENTRY_DSN env var).
 RUN python3 -m pip install --break-system-packages sentry-sdk
@@ -385,6 +393,24 @@ WORKDIR /app
 COPY worker/worker.py .
 COPY worker/arcworker/ ./arcworker/
 COPY arcology_shared/ ./arcology_shared/
+
+# Shared RISC OS fonts and RISC OS-name -> local-candidate mappings.  Install
+# them under the system font directory so all fontconfig-aware tools in the
+# image can use them (not just Impression and DrawFile); the mapping file lets
+# Impression resolve its RISC OS names and configure_fonts.py adds fontconfig
+# aliases for RISC OS family names mapped to differently-named local fonts.
+# worker/build/fonts/riscos-free-fonts is the redistributable standard-font
+# submodule; licensed/local fonts and font-mapping.json live alongside it in
+# the (gitignored) build directory.
+COPY worker/build/fonts/ /usr/share/fonts/arcology/
+ENV RISCOS_IMPRESSION_FONT_DIR=/usr/share/fonts/arcology
+COPY worker/build/configure_fonts.py /usr/local/bin/configure_fonts.py
+RUN python3 /usr/local/bin/configure_fonts.py /usr/share/fonts/arcology && \
+    fc-cache -f
+# drawfile-render looks for its bundled fonts next to its module; point that
+# path at the single shared installation instead of fetching a second copy.
+RUN rm -rf /opt/drawfile_render/riscos-free-fonts && \
+    ln -s /usr/share/fonts/arcology/riscos-free-fonts /opt/drawfile_render/riscos-free-fonts
 
 # Environment variables (override at runtime)
 ENV ARCOLOGY_API=http://host.docker.internal:5000/api

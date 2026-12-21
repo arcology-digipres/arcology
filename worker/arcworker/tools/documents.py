@@ -16,6 +16,8 @@ See ``doc/plans/DOCUMENT_FULLTEXT_PLAN.md``.
 """
 
 import html.parser
+import re
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -185,6 +187,97 @@ def html_to_text(path: Path) -> dict:
     except Exception:
         return exception_result('html', 'HTML text extraction failed')
     return tool_result(True, tool='html', text=extractor.get_text())
+
+
+# Upper bound on an Impression document's on-disk size (single file or
+# directory-mode companion tree) accepted for in-process conversion.
+_IMPRESSION_MAX_BYTES = 512 * 1024 * 1024
+
+
+# Chapter/Master chapter subdirectories of a directory-mode Impression tree.
+# Used only to recognise a complete extracted document before handing the
+# parent directory to the library (a lone uploaded !DocData must not cause the
+# whole uploads directory to be scanned).
+_IMPRESSION_CHAPTER_DIR_RE = re.compile(r'^(?:masterchap|chapter\d+)$', re.IGNORECASE)
+# A RISC OS comma filetype suffix is comma followed by 1-3 hex digits (see
+# parse_acorn_filename); a comma elsewhere is an ordinary filename character.
+_RISCOS_COMMA_SUFFIX_RE = re.compile(r',[0-9a-fA-F]{1,3}$')
+
+
+def _riscos_base(name: str) -> str:
+    """Strip a valid RISC OS comma filetype suffix from *name*."""
+    return _RISCOS_COMMA_SUFFIX_RE.sub('', name)
+
+
+def _impression_source_path(path: Path) -> Path:
+    """Return the path riscos-impression should open for *path*.
+
+    Directory-mode Impression documents are an application-style tree whose
+    entry point is the ``!DocData`` header file; riscos-impression expects the
+    containing directory instead.  Verify that the parent really holds chapter
+    subdirectories so a standalone uploaded header file does not point the
+    decoder at its enclosing storage directory.  Single-file documents are
+    passed through unchanged.
+    """
+    if _riscos_base(path.name).casefold() == '!docdata':
+        parent = path.parent
+        try:
+            for entry in parent.iterdir():
+                if not entry.is_dir():
+                    continue
+                if _IMPRESSION_CHAPTER_DIR_RE.match(_riscos_base(entry.name)):
+                    return parent
+        except OSError:
+            pass
+    return path
+
+
+def riscos_impression_to_text(path: Path) -> dict:
+    """Extract readable text from a RISC OS Impression document as Markdown.
+
+    Uses the optional pure-Python ``riscos-impression`` package (MIT).  Handles
+    both single-file (``&BC5``) documents and directory-mode ``!DocData``
+    trees (passing the parent directory to the library).  Conversion warnings
+    from the package's own log are returned in the result's ``warnings`` list.
+    """
+    try:
+        from riscos_impression.io.reader import load_document
+        from riscos_impression.log import LogLevel
+        from riscos_impression.output.markdown import MarkdownConverter
+    except ImportError:
+        return tool_result(
+            False, tool='riscos-impression',
+            error='riscos-impression package is not installed')
+
+    source = _impression_source_path(Path(path))
+    try:
+        if source.is_dir():
+            total = sum(
+                entry.stat().st_size for entry in source.rglob('*')
+                if entry.is_file()
+            )
+        else:
+            total = source.stat().st_size
+        if total > _IMPRESSION_MAX_BYTES:
+            return tool_result(
+                False, tool='riscos-impression',
+                error=f'Impression document too large ({total} bytes)')
+        document = load_document(source)
+        converter = MarkdownConverter(document)
+        with tempfile.TemporaryDirectory(prefix='riscos-impression-') as tmp:
+            out_path = Path(tmp) / 'document.md'
+            converter.convert(out_path)
+            text = out_path.read_text(encoding='utf-8')
+        warnings = []
+        for entry in converter.log.entries:
+            if entry.level is LogLevel.INFO:
+                continue
+            location = f' ({entry.location})' if entry.location else ''
+            warnings.append(f'[{entry.area}] {entry.message}{location}')
+        return tool_result(
+            True, tool='riscos-impression', text=text, warnings=warnings)
+    except Exception:  # noqa: BLE001 - untrusted document decoder
+        return exception_result('riscos-impression', 'Impression conversion failed')
 
 
 def word_to_text(path: Path) -> dict:
