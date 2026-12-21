@@ -85,6 +85,7 @@ _EXTENSION_LABELS: dict[str, str] = {
     'tar':  'Tar Archive',
     'gz':   'GZip',
     'bz2':  'BZip2',
+    'cpio': 'CPIO Archive',
     'lzh':  'LZH Archive',
     'lha':  'LHA Archive',
     'rar':  'RAR Archive',

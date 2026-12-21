@@ -1,9 +1,9 @@
-"""Read-only System V filesystem extraction (Torch Unix).
+"""Read-only System V filesystem extraction (Torch Unix / AT&T UNIX PC).
 
 Only regular-file bytes are materialised.  Unix special entries and symlink
 targets come from inode metadata, never from host device nodes or links.
 """
-
+from __future__ import annotations
 import shutil
 import stat
 import tempfile
@@ -13,16 +13,16 @@ from arcology_shared.unix_paths import display_bytes, storage_component, unix_pa
 from .base import compute_file_hash_full
 from .ddrescue import DdrescueMap, parse_ddrescue_map
 
+# System V filesystem superblock constants.  The traditional layout stores the
+# magic at +0x1f8; the AT&T UNIX PC ``struct filsys`` places it at +0x1f0.
 BLOCK_SIZE = 1024
 SUPERBLOCK_OFFSET = 0x200
 SUPERBLOCK_SIZE = 512
-SUPERBLOCK_MAGIC = bytes.fromhex('fd187e20')
+SUPERBLOCK_MAGIC_VALUE = 0xfd187e20
+SUPERBLOCK_MAGIC = SUPERBLOCK_MAGIC_VALUE.to_bytes(4, 'big')
 SUPERBLOCK_VERSION = 2
-INODE_TABLE_OFFSET = 0x800
 INODE_SIZE = 64
-INODES_PER_BLOCK = BLOCK_SIZE // INODE_SIZE
 DIRECT_BLOCKS = 10
-POINTERS_PER_BLOCK = BLOCK_SIZE // 4
 DIRECTORY_ENTRY_SIZE = 16
 DIRECTORY_NAME_SIZE = 14
 MAX_ENTRIES = 100000
@@ -30,6 +30,40 @@ MAX_PATH_LENGTH = 1000
 MAX_PATH_DEPTH = 128
 MAX_SYMLINK_TARGET = 1024
 _TEXT_PROBE_LIMIT = 1024 * 1024
+MAX_SUPERBLOCK_MAGIC_HITS = 10000
+
+# (variant, byteorder, magic_offset, type_offset, allowed s_type values)
+_SUPERBLOCK_LAYOUTS = (
+    ('classic', 'big', 0x1f8, 0x1fc, (1, 2)),
+    ('classic', 'little', 0x1f8, 0x1fc, (1, 2)),
+    ('unixpc', 'big', 0x1f0, 0x1f4, (1, 2)),
+    ('unixpc', 'little', 0x1f0, 0x1f4, (1, 2)),
+)
+_MAGIC_BYTE_PATTERNS = (
+    (SUPERBLOCK_MAGIC_VALUE.to_bytes(4, 'big'), 'big'),
+    (SUPERBLOCK_MAGIC_VALUE.to_bytes(4, 'little'), 'little'),
+)
+
+
+def _read_u16(raw: bytes, offset: int, byteorder: str) -> int:
+    return int.from_bytes(raw[offset:offset + 2], byteorder)
+
+
+def _read_u32(raw: bytes, offset: int, byteorder: str) -> int:
+    return int.from_bytes(raw[offset:offset + 4], byteorder)
+
+
+def _read_ptr(raw: bytes, offset: int, byteorder: str) -> int:
+    return int.from_bytes(raw[offset:offset + 3], byteorder)
+
+
+def _superblock_magic_candidates(header: bytes) -> list[tuple[str, str, int, int]]:
+    """Return layouts whose magic matches *header* (even if type is invalid)."""
+    matches = []
+    for variant, byteorder, magic_offset, type_offset, _allowed in _SUPERBLOCK_LAYOUTS:
+        if _read_u32(header, magic_offset, byteorder) == SUPERBLOCK_MAGIC_VALUE:
+            matches.append((variant, byteorder, magic_offset, type_offset))
+    return matches
 
 # A primary superblock missing from a damaged partition can sometimes be
 # replaced by a copy elsewhere in the partition.  Identification scans only a
@@ -91,42 +125,76 @@ def _text_encoding(path: Path) -> str | None:
     return 'utf-8'
 
 
-def _parse_inode(number: int, raw: bytes) -> dict:
+def _parse_inode(number: int, raw: bytes, byteorder: str = 'big') -> dict:
     return {
         'number': number,
-        'mode': int.from_bytes(raw[0:2], 'big'),
-        'nlink': int.from_bytes(raw[2:4], 'big'),
-        'uid': int.from_bytes(raw[4:6], 'big'),
-        'gid': int.from_bytes(raw[6:8], 'big'),
-        'size': int.from_bytes(raw[8:12], 'big'),
-        'ptrs': [int.from_bytes(raw[12 + index * 3:15 + index * 3], 'big')
+        'mode': _read_u16(raw, 0, byteorder),
+        'nlink': _read_u16(raw, 2, byteorder),
+        'uid': _read_u16(raw, 4, byteorder),
+        'gid': _read_u16(raw, 6, byteorder),
+        'size': _read_u32(raw, 8, byteorder),
+        'ptrs': [_read_ptr(raw, 12 + index * 3, byteorder)
                  for index in range(13)],
-        'atime': int.from_bytes(raw[0x34:0x38], 'big'),
-        'mtime': int.from_bytes(raw[0x38:0x3c], 'big'),
-        'ctime': int.from_bytes(raw[0x3c:0x40], 'big'),
+        'atime': _read_u32(raw, 0x34, byteorder),
+        'mtime': _read_u32(raw, 0x38, byteorder),
+        'ctime': _read_u32(raw, 0x3c, byteorder),
     }
 
 
 def parse_superblock(header: bytes, image_size: int) -> dict:
-    """Parse the 512-byte old-format System V superblock, validated to fit."""
+    """Parse the 512-byte old-format System V superblock, validated to fit.
+
+    Supports both the traditional layout (magic at +0x1f8) and the AT&T UNIX PC
+    layout (magic at +0x1f0), in either byte order.  ``s_type`` 1 is a 512-byte
+    block filesystem and 2 is a 1024-byte block filesystem.
+    """
     if len(header) != SUPERBLOCK_SIZE:
         raise ValueError('System V image is too small for a superblock')
-    if header[0x1f8:0x1fc] != SUPERBLOCK_MAGIC:
+    magic_matches = _superblock_magic_candidates(header)
+    if not magic_matches:
         raise ValueError('Not a System V filesystem')
-    if int.from_bytes(header[0x1fc:0x200], 'big') != SUPERBLOCK_VERSION:
+    unsupported = False
+    invalid = False
+    truncated = None
+    for variant, byteorder, magic_offset, type_offset in magic_matches:
+        allowed_types = next(a for v, b, mo, to, a in _SUPERBLOCK_LAYOUTS
+                             if (v, b, mo, to) == (variant, byteorder, magic_offset, type_offset))
+        type_value = _read_u32(header, type_offset, byteorder)
+        if type_value not in allowed_types:
+            unsupported = True
+            continue
+        block_size = 512 if type_value == 1 else 1024
+        isize = _read_u16(header, 0, byteorder)
+        fsize = _read_u32(header, 2, byteorder)
+        if not (3 <= isize < fsize):
+            invalid = True
+            continue
+        fs_size = fsize * block_size
+        if fs_size < 16384:
+            invalid = True
+            continue
+        if fs_size > image_size:
+            truncated = (f'System V filesystem is truncated (needs {fs_size} bytes, '
+                         f'image has {image_size})')
+            continue
+        return {
+            'isize': isize, 'fsize': fsize, 'fs_size': fs_size,
+            'block_size': block_size, 'byteorder': byteorder,
+            'variant': variant, 'magic_offset': magic_offset,
+            'type_offset': type_offset, 'type': type_value,
+        }
+    if truncated is not None:
+        raise ValueError(truncated)
+    if unsupported:
         raise ValueError('Unsupported System V filesystem version')
-    isize = int.from_bytes(header[0:2], 'big')
-    fsize = int.from_bytes(header[2:6], 'big')
-    if not (3 <= isize < fsize):
+    if invalid:
         raise ValueError('Invalid System V filesystem geometry')
-    fs_size = fsize * BLOCK_SIZE
-    if fs_size < 16384:
-        raise ValueError('System V filesystem extent is too small')
-    if fs_size > image_size:
-        raise ValueError(
-            f'System V filesystem is truncated (needs {fs_size} bytes, '
-            f'image has {image_size})')
-    return {'isize': isize, 'fsize': fsize, 'fs_size': fs_size}
+    raise ValueError('Not a System V filesystem')
+
+
+def _geometry_layout(geometry: dict) -> tuple[int, str]:
+    return (int(geometry.get('block_size', BLOCK_SIZE)),
+            geometry.get('byteorder', 'big'))
 
 
 def validate_root_inode(stream, image_size: int, superblock: dict, *,
@@ -134,8 +202,9 @@ def validate_root_inode(stream, image_size: int, superblock: dict, *,
     """Classify the root inode of a candidate superblock's geometry."""
     isize = superblock['isize']
     fsize = superblock['fsize']
-    inode_offset = INODE_TABLE_OFFSET + INODE_SIZE
-    if inode_offset + INODE_SIZE > isize * BLOCK_SIZE or isize * BLOCK_SIZE > image_size:
+    block_size, byteorder = _geometry_layout(superblock)
+    inode_offset = 2 * block_size + INODE_SIZE
+    if inode_offset + INODE_SIZE > isize * block_size or isize * block_size > image_size:
         return 'invalid'
     position = stream.tell()
     try:
@@ -145,28 +214,29 @@ def validate_root_inode(stream, image_size: int, superblock: dict, *,
         stream.seek(position)
     if len(inode) != INODE_SIZE:
         return 'incomplete' if require_volume else 'invalid'
-    mode = int.from_bytes(inode[0:2], 'big')
-    file_size = int.from_bytes(inode[8:12], 'big')
-    root_block = int.from_bytes(inode[12:15], 'big')
+    mode = _read_u16(inode, 0, byteorder)
+    file_size = _read_u32(inode, 8, byteorder)
+    root_block = _read_ptr(inode, 12, byteorder)
     if (stat.S_IFMT(mode) != stat.S_IFDIR or file_size < 32
             or file_size % DIRECTORY_ENTRY_SIZE
             or not isize <= root_block < fsize):
         return 'invalid'
     if require_volume:
-        root_offset = root_block * BLOCK_SIZE
-        if root_offset + min(BLOCK_SIZE, file_size) > image_size:
+        root_offset = root_block * block_size
+        check_length = min(block_size, file_size)
+        if root_offset + check_length > image_size:
             return 'incomplete'
         position = stream.tell()
         try:
             stream.seek(root_offset)
-            root_data = stream.read(min(BLOCK_SIZE, file_size))
+            root_data = stream.read(check_length)
         finally:
             stream.seek(position)
         if len(root_data) < 32:
             return 'incomplete'
-        dot_number = int.from_bytes(root_data[0:2], 'big')
+        dot_number = _read_u16(root_data, 0, byteorder)
         dot_name = root_data[2:16].split(b'\x00', 1)[0]
-        dotdot_number = int.from_bytes(root_data[16:18], 'big')
+        dotdot_number = _read_u16(root_data, 16, byteorder)
         dotdot_name = root_data[18:32].split(b'\x00', 1)[0]
         if (not dot_number or dot_name != b'.'
                 or not dotdot_number or dotdot_name != b'..'):
@@ -179,12 +249,13 @@ def scan_superblocks(stream, image_size: int, *, max_bytes: int | None = None) -
 
     The authoritative primary at 0x200 is tried first.  Other copies are only
     considered when the primary is missing (or its geometry is unusable); the
-    documented stale Torch copy at 0x400 is never accepted.
+    documented stale Torch copy at 0x400 is never accepted.  Both superblock
+    layouts and both byte orders are scanned.
     """
     limit = image_size if max_bytes is None else min(image_size, max_bytes)
     found: dict[int, dict] = {}
     chunk_size = 1024 * 1024
-    overlap = len(SUPERBLOCK_MAGIC) - 1
+    overlap = max(len(pattern) for pattern, _ in _MAGIC_BYTE_PATTERNS) - 1
     cursor = 0
     carry = b''
     while cursor < limit:
@@ -194,22 +265,27 @@ def scan_superblocks(stream, image_size: int, *, max_bytes: int | None = None) -
             break
         window = carry + data
         base = cursor - len(carry)
-        search = 0
-        while (index := window.find(SUPERBLOCK_MAGIC, search)) >= 0:
-            search = index + 1
-            sb_offset = base + index - 0x1f8
-            if (sb_offset < 0 or sb_offset % 512
-                    or sb_offset == STALE_SUPERBLOCK_OFFSET
-                    or sb_offset + SUPERBLOCK_SIZE > image_size
-                    or sb_offset in found):
-                continue
-            stream.seek(sb_offset)
-            header = stream.read(SUPERBLOCK_SIZE)
-            try:
-                geometry = parse_superblock(header, image_size)
-            except ValueError:
-                continue
-            found[sb_offset] = {'offset': sb_offset, **geometry}
+        for pattern, _byteorder in _MAGIC_BYTE_PATTERNS:
+            search = 0
+            while (index := window.find(pattern, search)) >= 0:
+                search = index + 1
+                magic_absolute = base + index
+                for magic_offset in (0x1f8, 0x1f0):
+                    sb_offset = magic_absolute - magic_offset
+                    if (sb_offset < 0 or sb_offset % 512
+                            or sb_offset == STALE_SUPERBLOCK_OFFSET
+                            or sb_offset + SUPERBLOCK_SIZE > image_size
+                            or sb_offset in found):
+                        continue
+                    stream.seek(sb_offset)
+                    header = stream.read(SUPERBLOCK_SIZE)
+                    try:
+                        geometry = parse_superblock(header, image_size)
+                    except ValueError:
+                        continue
+                    if geometry.get('magic_offset') != magic_offset:
+                        continue
+                    found[sb_offset] = {'offset': sb_offset, **geometry}
         cursor += len(data)
         carry = window[-overlap:] if overlap else b''
     candidates = list(found.values())
@@ -223,52 +299,55 @@ def scan_superblocks(stream, image_size: int, *, max_bytes: int | None = None) -
     return candidates
 
 
-def _plausible_inode(raw: bytes, image_size: int) -> bool:
+def _plausible_inode(raw: bytes, image_size: int, *,
+                     block_size: int = BLOCK_SIZE, byteorder: str = 'big') -> bool:
     """Cheap structural test used when inferring geometry without a superblock."""
-    mode = int.from_bytes(raw[0:2], 'big')
+    if len(raw) < INODE_SIZE:
+        return False
+    mode = _read_u16(raw, 0, byteorder)
     file_type = stat.S_IFMT(mode)
     if file_type not in _TYPES:
         return False
-    nlink = int.from_bytes(raw[2:4], 'big')
+    nlink = _read_u16(raw, 2, byteorder)
     if not 1 <= nlink <= 10000:
         return False
-    size = int.from_bytes(raw[8:12], 'big')
+    size = _read_u32(raw, 8, byteorder)
     if file_type in (stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK) and size > image_size:
         return False
     if file_type == stat.S_IFDIR and (size < 32 or size % DIRECTORY_ENTRY_SIZE):
         return False
-    max_block = image_size // BLOCK_SIZE + 1
-    ptrs = [int.from_bytes(raw[12 + index * 3:15 + index * 3], 'big')
-            for index in range(13)]
+    max_block = image_size // block_size + 1
+    ptrs = [_read_ptr(raw, 12 + index * 3, byteorder) for index in range(13)]
     if any(pointer >= max_block for pointer in ptrs[:DIRECT_BLOCKS]):
         return False
-    mtime = int.from_bytes(raw[0x38:0x3c], 'big')
+    mtime = _read_u32(raw, 0x38, byteorder)
     return 0 < mtime < 0x80000000
 
 
-def infer_sysv_geometry(stream, image_size: int, *,
-                        max_blocks: int | None = None) -> dict:
-    """Recover usable geometry by locating the inode table when no superblock exists."""
-    image_blocks = image_size // BLOCK_SIZE
+def _infer_sysv_geometry_for_layout(stream, image_size: int, block_size: int,
+                                    byteorder: str, *,
+                                    max_blocks: int | None = None) -> dict | None:
+    image_blocks = image_size // block_size
     if image_blocks < 4:
-        raise ValueError('No System V superblock or inode table found')
+        return None
     scan_limit = MAX_CARVE_INODE_BLOCKS if max_blocks is None else max_blocks
     limit = min(image_blocks, scan_limit)
-    stream.seek(2 * BLOCK_SIZE)
-    first = stream.read(BLOCK_SIZE)
-    if len(first) != BLOCK_SIZE:
-        raise ValueError('No System V superblock or inode table found')
+    inodes_per_block = block_size // INODE_SIZE
+    stream.seek(2 * block_size)
+    first = stream.read(block_size)
+    if len(first) != block_size:
+        return None
     root_raw = first[INODE_SIZE:INODE_SIZE * 2]
-    root_mode = int.from_bytes(root_raw[0:2], 'big')
-    if (not _plausible_inode(root_raw, image_size)
+    root_mode = _read_u16(root_raw, 0, byteorder)
+    if (not _plausible_inode(root_raw, image_size, block_size=block_size, byteorder=byteorder)
             or stat.S_IFMT(root_mode) != stat.S_IFDIR):
-        raise ValueError('No System V superblock or inode table found')
+        return None
     last_inode_block = 2
     empty_blocks = 0
     for block in range(3, limit):
-        stream.seek(block * BLOCK_SIZE)
-        raw = stream.read(BLOCK_SIZE)
-        if len(raw) != BLOCK_SIZE:
+        stream.seek(block * block_size)
+        raw = stream.read(block_size)
+        if len(raw) != block_size:
             break
         if not any(raw):
             empty_blocks += 1
@@ -276,16 +355,33 @@ def infer_sysv_geometry(stream, image_size: int, *,
                 break
             continue
         empty_blocks = 0
-        if any(_plausible_inode(raw[index * INODE_SIZE:(index + 1) * INODE_SIZE], image_size)
-               for index in range(INODES_PER_BLOCK)):
+        if any(_plausible_inode(raw[index * INODE_SIZE:(index + 1) * INODE_SIZE],
+                                image_size, block_size=block_size, byteorder=byteorder)
+               for index in range(inodes_per_block)):
             last_inode_block = block
         else:
             break
     isize = max(3, last_inode_block + 1)
     if isize >= image_blocks:
-        raise ValueError('System V inode table leaves no data area')
-    return {'isize': isize, 'fsize': image_blocks,
-            'fs_size': image_blocks * BLOCK_SIZE, 'carved': True}
+        return None
+    return {
+        'isize': isize, 'fsize': image_blocks,
+        'fs_size': image_blocks * block_size, 'carved': True,
+        'block_size': block_size, 'byteorder': byteorder,
+        'variant': 'classic', 'magic_offset': 0x1f8, 'type_offset': 0x1fc,
+    }
+
+
+def infer_sysv_geometry(stream, image_size: int, *,
+                        max_blocks: int | None = None) -> dict:
+    """Recover usable geometry by locating the inode table when no superblock exists."""
+    for block_size in (1024, 512):
+        for byteorder in ('big', 'little'):
+            geometry = _infer_sysv_geometry_for_layout(
+                stream, image_size, block_size, byteorder, max_blocks=max_blocks)
+            if geometry is not None:
+                return geometry
+    raise ValueError('No System V superblock or inode table found')
 
 
 class _SysVVolume:
@@ -309,14 +405,24 @@ class _SysVVolume:
         else:
             self.superblock_offset = None
             self.superblock_source = 'carved' if geometry.get('carved') else 'backup'
+        self.block_size, self.byteorder = _geometry_layout(geometry)
+        self.inodes_per_block = self.block_size // INODE_SIZE
+        self.pointers_per_block = self.block_size // 4
+        self.inode_table_offset = 2 * self.block_size
+        self.variant = geometry.get('variant', 'classic')
+        self.layout_details = {
+            'variant': self.variant,
+            'block_size': self.block_size,
+            'byteorder': self.byteorder,
+        }
         self.isize = geometry['isize']
         self.fsize = geometry['fsize']
-        self.fs_size = self.fsize * BLOCK_SIZE
+        self.fs_size = self.fsize * self.block_size
         if self.fs_size > image_size:
             raise ValueError(
                 f'System V filesystem is truncated (needs {self.fs_size} bytes, '
                 f'image has {image_size})')
-        self.max_inodes = (self.isize - 2) * INODES_PER_BLOCK
+        self.max_inodes = (self.isize - 2) * self.inodes_per_block
 
     def _read_at(self, offset: int, length: int) -> bytes:
         if offset < 0 or length < 0 or offset + length > self.fs_size:
@@ -335,10 +441,10 @@ class _SysVVolume:
         cached = self._inode_cache.get(number)
         if cached is not None:
             return cached
-        offset = INODE_TABLE_OFFSET + (number - 1) * INODE_SIZE
-        if offset + INODE_SIZE > self.isize * BLOCK_SIZE:
+        offset = self.inode_table_offset + (number - 1) * INODE_SIZE
+        if offset + INODE_SIZE > self.isize * self.block_size:
             raise ValueError('System V inode lies outside the inode table')
-        inode = _parse_inode(number, self._read_at(offset, INODE_SIZE))
+        inode = _parse_inode(number, self._read_at(offset, INODE_SIZE), self.byteorder)
         self._inode_cache[number] = inode
         return inode
 
@@ -347,11 +453,12 @@ class _SysVVolume:
         number = 1
         while number <= self.max_inodes:
             count = min(1024, self.max_inodes - number + 1)
-            offset = INODE_TABLE_OFFSET + (number - 1) * INODE_SIZE
+            offset = self.inode_table_offset + (number - 1) * INODE_SIZE
             raw = self._read_at(offset, count * INODE_SIZE)
             for index in range(count):
                 yield _parse_inode(number + index,
-                                   raw[index * INODE_SIZE:(index + 1) * INODE_SIZE])
+                                   raw[index * INODE_SIZE:(index + 1) * INODE_SIZE],
+                                   self.byteorder)
             number += count
 
     def _indirect_entry(self, block: int, index: int) -> int:
@@ -359,27 +466,27 @@ class _SysVVolume:
             return 0
         if not self.isize <= block < self.fsize:
             raise ValueError(f'System V indirect block {block} is outside the data area')
-        if not 0 <= index < POINTERS_PER_BLOCK:
+        if not 0 <= index < self.pointers_per_block:
             raise ValueError('System V indirect block index is out of range')
-        offset = block * BLOCK_SIZE + index * 4
-        return int.from_bytes(self._read_at(offset, 4), 'big')
+        offset = block * self.block_size + index * 4
+        return int.from_bytes(self._read_at(offset, 4), self.byteorder)
 
     def _logical_block(self, inode: dict, logical: int) -> int:
         ptrs = inode['ptrs']
         if logical < DIRECT_BLOCKS:
             return ptrs[logical]
         index = logical - DIRECT_BLOCKS
-        if index < POINTERS_PER_BLOCK:
+        if index < self.pointers_per_block:
             return self._indirect_entry(ptrs[10], index)
-        index -= POINTERS_PER_BLOCK
-        if index < POINTERS_PER_BLOCK ** 2:
-            first, second = divmod(index, POINTERS_PER_BLOCK)
+        index -= self.pointers_per_block
+        if index < self.pointers_per_block ** 2:
+            first, second = divmod(index, self.pointers_per_block)
             return self._indirect_entry(self._indirect_entry(ptrs[11], first), second)
-        index -= POINTERS_PER_BLOCK ** 2
-        if index >= POINTERS_PER_BLOCK ** 3:
+        index -= self.pointers_per_block ** 2
+        if index >= self.pointers_per_block ** 3:
             return 0
-        first, remainder = divmod(index, POINTERS_PER_BLOCK ** 2)
-        second, third = divmod(remainder, POINTERS_PER_BLOCK)
+        first, remainder = divmod(index, self.pointers_per_block ** 2)
+        second, third = divmod(remainder, self.pointers_per_block)
         return self._indirect_entry(
             self._indirect_entry(self._indirect_entry(ptrs[12], first), second), third)
 
@@ -389,7 +496,7 @@ class _SysVVolume:
             raise ValueError('System V file size exceeds filesystem extent')
         remaining, logical = size, 0
         while remaining > 0:
-            count = min(BLOCK_SIZE, remaining)
+            count = min(self.block_size, remaining)
             block = self._logical_block(inode, logical)
             if block == 0:
                 if not allow_holes:
@@ -398,7 +505,7 @@ class _SysVVolume:
             else:
                 if not self.isize <= block < self.fsize:
                     raise ValueError(f'System V data block {block} is outside the data area')
-                yield self._read_at(block * BLOCK_SIZE, count)
+                yield self._read_at(block * self.block_size, count)
             remaining -= count
             logical += 1
 
@@ -412,7 +519,7 @@ class _SysVVolume:
             raise ValueError('System V file size exceeds filesystem extent')
         remaining, logical = size, 0
         while remaining > 0:
-            count = min(BLOCK_SIZE, remaining)
+            count = min(self.block_size, remaining)
             try:
                 block = self._logical_block(inode, logical)
             except ValueError:
@@ -424,7 +531,7 @@ class _SysVVolume:
             elif not self.isize <= block < self.fsize:
                 yield self._damaged_block_bytes(count), True
             else:
-                offset = block * BLOCK_SIZE
+                offset = block * self.block_size
                 try:
                     data = self._read_at(offset, count)
                     damaged = bool(self.damage_map and self.damage_map.has_damage_in(offset, count))
@@ -444,7 +551,7 @@ class _SysVVolume:
         for chunk in self.iter_file_blocks(inode, allow_holes=False):
             for offset in range(0, len(chunk), DIRECTORY_ENTRY_SIZE):
                 raw = chunk[offset:offset + DIRECTORY_ENTRY_SIZE]
-                number = int.from_bytes(raw[0:2], 'big')
+                number = _read_u16(raw, 0, self.byteorder)
                 name = raw[2:2 + DIRECTORY_NAME_SIZE].split(b'\0', 1)[0]
                 if number == 0:
                     continue
@@ -505,7 +612,8 @@ def _open_salvage_volume(stream, image_size: int, *,
     if not primary_damaged:
         stream.seek(SUPERBLOCK_OFFSET)
         header = stream.read(SUPERBLOCK_SIZE)
-        if len(header) == SUPERBLOCK_SIZE and header[0x1f8:0x1fc] == SUPERBLOCK_MAGIC:
+        if (len(header) == SUPERBLOCK_SIZE
+                and _superblock_magic_candidates(header)):
             parse_superblock(header, image_size)
     geometry = infer_sysv_geometry(stream, image_size)
     return _SysVVolume(stream, image_size, geometry=geometry,
@@ -565,7 +673,7 @@ def _salvage_extract(stream, image_size: int, published: Path, *,
                 continue
             for offset in range(0, len(chunk), DIRECTORY_ENTRY_SIZE):
                 raw = chunk[offset:offset + DIRECTORY_ENTRY_SIZE]
-                child = int.from_bytes(raw[0:2], 'big')
+                child = _read_u16(raw, 0, volume.byteorder)
                 name = raw[2:2 + DIRECTORY_NAME_SIZE].split(b'\0', 1)[0]
                 if child == 0:
                     continue
@@ -846,6 +954,7 @@ def _salvage_extract(stream, image_size: int, published: Path, *,
         'mode': 'salvage',
         'superblock_offset': volume.superblock_offset,
         'superblock_source': volume.superblock_source,
+        'layout': volume.layout_details,
         'orphaned_inodes': orphaned_inodes,
         'relocated_damaged_files': relocated_damaged_files,
         'warning_count': warning_count,
@@ -854,9 +963,76 @@ def _salvage_extract(stream, image_size: int, published: Path, *,
     return files, recovery
 
 
+def translate_unixpc_ddrescue_map(damage: DdrescueMap, geometry: dict) -> DdrescueMap:
+    """Translate whole-image physical damage ranges into a UNIX PC logical view.
+
+    Physical offsets follow the original disk's track layout; a logical slice
+    view skips spare last sectors on odd-sector tracks and substitutes any BBT
+    alternate sector.  Damage on an unused spare sector is ignored, while
+    damage on an alternate sector marks the logical sector it backs.
+    """
+    sectorsz = int(geometry.get('sector_size', SUPERBLOCK_SIZE))
+    psectrk = int(geometry['sectors_per_track'])
+    usable = int(geometry['usable_sectors_per_track'])
+    heads = int(geometry['heads'])
+    start_track = int(geometry['start_track'])
+    end_track = int(geometry['end_track'])
+    track_bytes = psectrk * sectorsz
+    track_remaps: dict[int, list[tuple[int, int]]] = {}
+    for cell in geometry.get('bad_blocks', ()):
+        cyl = int(cell['cylinder'])
+        bad = int(cell['bad_sector'])
+        alt = int(cell['alternate_track'])
+        track_head, sec = divmod(bad, psectrk)
+        if sec >= usable:
+            continue
+        abs_track = cyl * heads + track_head
+        track_remaps.setdefault(abs_track, []).append((sec, alt))
+    translated: list[tuple[int, int]] = []
+
+    def add_intersections(physical_start: int, logical_start: int, length: int) -> None:
+        for start, stop in damage.ranges_for(physical_start, length):
+            translated.append((
+                logical_start + (start - physical_start),
+                logical_start + (stop - physical_start),
+            ))
+
+    for local_track in range(end_track - start_track):
+        track = start_track + local_track
+        physical_track_base = track * track_bytes
+        logical_track_base = local_track * usable * sectorsz
+        remaps = sorted(track_remaps.get(track, ()), key=lambda item: item[0])
+        cursor = 0
+        for sec, alt_track in remaps:
+            logical_offset = sec * sectorsz
+            if logical_offset > cursor:
+                add_intersections(
+                    physical_track_base + cursor,
+                    logical_track_base + cursor,
+                    logical_offset - cursor,
+                )
+            alt_offset = alt_track * track_bytes + (psectrk - 1) * sectorsz
+            add_intersections(
+                alt_offset,
+                logical_track_base + logical_offset,
+                sectorsz,
+            )
+            cursor = logical_offset + sectorsz
+        normal_length = usable * sectorsz
+        if cursor < normal_length:
+            add_intersections(
+                physical_track_base + cursor,
+                logical_track_base + cursor,
+                normal_length - cursor,
+            )
+    return DdrescueMap(translated, entries=damage.entries,
+                       skipped_lines=damage.skipped_lines)
+
+
 def extract_sysv(image: Path, output_dir: Path, *, salvage: bool = True,
                  ddrescue_map: Path | str | None = None, map_offset: int = 0,
-                 damaged_fill: str | None = 'pattern') -> dict:
+                 damaged_fill: str | None = 'pattern',
+                 map_geometry: dict | None = None) -> dict:
     """Extract a System V (Torch Unix) slice; leave no partial tree on failure.
 
     A clean filesystem is extracted strictly.  When that fails because metadata
@@ -892,14 +1068,27 @@ def extract_sysv(image: Path, output_dir: Path, *, salvage: bool = True,
                 if ddrescue_map is not None:
                     try:
                         parsed_map = parse_ddrescue_map(Path(ddrescue_map))
-                        damage_map = parsed_map.clipped(max(0, int(map_offset)), image_size)
-                        map_info = {
-                            'used': damage_map.has_damage,
-                            'map_bad_bytes': parsed_map.bad_bytes,
-                            'bad_bytes': damage_map.bad_bytes,
-                            'bad_ranges': len(damage_map.bad_ranges),
-                            'skipped_lines': parsed_map.skipped_lines,
-                        }
+                        if map_geometry and 'start_track' in map_geometry:
+                            translated = translate_unixpc_ddrescue_map(
+                                parsed_map, map_geometry)
+                            damage_map = translated.clipped(0, image_size)
+                            map_info = {
+                                'used': damage_map.has_damage,
+                                'map_bad_bytes': parsed_map.bad_bytes,
+                                'bad_bytes': damage_map.bad_bytes,
+                                'bad_ranges': len(damage_map.bad_ranges),
+                                'skipped_lines': parsed_map.skipped_lines,
+                                'translated_geometry': True,
+                            }
+                        else:
+                            damage_map = parsed_map.clipped(max(0, int(map_offset)), image_size)
+                            map_info = {
+                                'used': damage_map.has_damage,
+                                'map_bad_bytes': parsed_map.bad_bytes,
+                                'bad_bytes': damage_map.bad_bytes,
+                                'bad_ranges': len(damage_map.bad_ranges),
+                                'skipped_lines': parsed_map.skipped_lines,
+                            }
                     except (OSError, ValueError) as exc:
                         map_info = {'used': False, 'error': str(exc)}
                     result['ddrescue_map'] = map_info
@@ -908,6 +1097,7 @@ def extract_sysv(image: Path, output_dir: Path, *, salvage: bool = True,
                         raise ValueError(
                             'ddrescue map marks damaged sectors in the filesystem')
                     volume = _SysVVolume(stream, image_size)
+                    result['layout'] = volume.layout_details
                     root = volume.inode(2)
                     if stat.S_IFMT(root['mode']) != stat.S_IFDIR:
                         raise ValueError('System V root inode 2 is not a directory')

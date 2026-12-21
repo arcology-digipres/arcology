@@ -28,6 +28,7 @@ from ..tools import (
     extract_7z,
     extract_acorn,
     extract_arj,
+    extract_cpio,
     extract_dos_7z,
     extract_lha,
     extract_rar,
@@ -45,6 +46,7 @@ from ..tools import (
     read_zip_comment,
 )
 from ..tools.acorn import acorn_volume_format
+from ..tools.cpio_extract import sniff_cpio
 from ..tools.extraction import convert_fcfs_to_raw
 from ..tools.filesystems import Candidate, EvidenceLevel, identify_filesystem, resolve
 from ..tools.iso9660 import parse_iso9660_pvd
@@ -332,6 +334,10 @@ def _sniff_archive_magic(file_path: Path):
     if len(header) >= 4 and header[:4] == b'XFIL':
         return ArchiveType.XFILES
 
+    # CPIO: old/new ASCII or binary, optionally wrapped in Unix compress (.Z).
+    if sniff_cpio(file_path) is not None:
+        return ArchiveType.CPIO
+
     return None
 
 
@@ -370,6 +376,7 @@ _BASE_EXTRACTORS = {
     ArchiveType.TARGZ:      partial(extract_tar, archive_type=ArchiveType.TARGZ.value),
     ArchiveType.TARBZ2:     partial(extract_tar, archive_type=ArchiveType.TARBZ2.value),
     ArchiveType.TARXZ:      partial(extract_tar, archive_type=ArchiveType.TARXZ.value),
+    ArchiveType.CPIO:       extract_cpio,
     ArchiveType.RAR:        extract_rar,
     ArchiveType.SEVENZ:     extract_7z,
     ArchiveType.LHA:        extract_lha,
@@ -817,8 +824,12 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
             ddrescue_map=ddrescue_map,
             map_offset=map_offset,
             damaged_fill=hints.get(HintKey.DAMAGED_BLOCK_FILL),
+            map_geometry=hints.get(HintKey.SYSV_GEOMETRY),
         )
         all_results['sysv'] = result
+    elif identification.backend == 'cpio':
+        result = extract_cpio(input_path, extract_dir)
+        all_results['cpio'] = result
     else:
         result = extract_dos_7z(input_path, extract_dir)
         all_results['7z'] = result
@@ -836,6 +847,8 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
                 d[tool_key] = {'process_output': po}
             if tool_result.get('recovery'):
                 d[f'{tool_key}_recovery'] = tool_result['recovery']
+            if tool_result.get('layout'):
+                d[f'{tool_key}_layout'] = tool_result['layout']
             if tool_result.get('ddrescue_map'):
                 d[f'{tool_key}_ddrescue_map'] = tool_result['ddrescue_map']
         return json.dumps(d)
@@ -931,6 +944,13 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
             and not identification.details()['hint_mismatch']):
         container_format = hint_container_format
 
+    # Prefer a specific probed container label (e.g. AT&T UNIX PC System V or
+    # CPIO Archive) when no partition hint supplied one.  Keep the generic
+    # "System V" label going through the legacy Torch fallback below.
+    if (not container_format and identification.selected
+            and identification.selected.container_format not in (None, 'System V')):
+        container_format = identification.selected.container_format
+
     # For DOS/FAT filesystems processed by 7z, construct a human-readable
     # container_format so the UI hover tooltip is populated.
     if not container_format:
@@ -938,6 +958,7 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
             'iso9660': 'ISO 9660',
             'ufs': 'UFS1/FFS (RISC iX)',
             'sysv': 'System V (Torch Unix)',
+            'archive': 'CPIO Archive',
             'fat12': 'DOS FAT12',
             'fat16': 'DOS FAT16',
             'fat32': 'DOS FAT32',

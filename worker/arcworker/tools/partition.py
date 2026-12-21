@@ -23,6 +23,7 @@ Adding a new Acorn partition scheme
 """
 
 import json
+import os
 import struct
 from pathlib import Path
 from ..config import log
@@ -1062,6 +1063,368 @@ def _detect_torch_partitions(input_path: Path) -> dict:
 
 
 # =========================================================================
+# AT&T UNIX PC (3B1) Volume Header Block / partition decoder
+# =========================================================================
+# The VHB occupies the first 1024 bytes of a physical disk.  It is written by
+# ``iv`` and includes a 16-entry slice table (new or old style), a reserved
+# area map and the bad-block table chain pointer.  See gdisk.h / iv/init.c.
+
+UNIXPC_VHB_MAGIC = b'\x55\x51\x56\x51'   # VHBMAGIC 0x55515651, big-endian
+UNIXPC_VHB_SIZE = 1024
+UNIXPC_SECTOR_SIZE = 512
+UNIXPC_MAX_SLICES = 16
+UNIXPC_NEWPARTTAB = 0x08
+UNIXPC_PARTAB_OFFSET = 0x1a
+UNIXPC_RESMAP_OFFSET = UNIXPC_PARTAB_OFFSET + UNIXPC_MAX_SLICES * 4
+UNIXPC_MNTNAME_OFFSET = UNIXPC_RESMAP_OFFSET + 8 * 6 + 1
+UNIXPC_MNTNAME_SIZE = 40
+UNIXPC_MAX_BBT_ENTRIES = 127
+UNIXPC_MAX_CYLS = 65535
+UNIXPC_MAX_HEADS = 16
+UNIXPC_MAX_SECTORS = 33
+
+
+def _unixpc_block_offset(block: int, sectorsz: int, psectrk: int, usable: int) -> int:
+    """Map a logical 1024-byte block number on slice 0 to a physical offset."""
+    if usable <= 0:
+        raise ValueError('Invalid UNIX PC track geometry')
+    sector_offset = block * 2
+    if usable == psectrk:
+        return block * 1024
+    track, sector = divmod(sector_offset, usable)
+    return track * psectrk * sectorsz + sector * sectorsz
+
+
+def _parse_unixpc_bbt(input_path: Path, file_size: int, geometry: dict,
+                      resmap: list[dict], warnings: list[str]) -> dict:
+    """Parse the UNIX PC bad-block table chain from slice 0.
+
+    Returns metadata plus a list of validated cells.  The BBT is a chained
+    1024-byte logical block table: offset 0 is a checksum cell (next block in
+    ``altblk``) and entries start at offset 8, each ``>HHHH``
+    (cylinder, bad sector within cylinder, alternate flat track, next index).
+    """
+    result = {'present': False, 'valid': False, 'entries': [], 'count': 0}
+    if not resmap:
+        return result
+    bbt = resmap[1] if len(resmap) > 1 else None
+    if not bbt or not bbt.get('block_count'):
+        return result
+    result['present'] = True
+    result['block_start'] = bbt['block_start']
+    result['block_count'] = bbt['block_count']
+    sectorsz = geometry['sector_size']
+    psectrk = geometry['sectors_per_track']
+    usable = geometry['usable_sectors_per_track']
+    heads = geometry['heads']
+    cyls = geometry['cylinders']
+    total_tracks = heads * cyls
+    current = bbt['block_start']
+    visited: set[int] = set()
+    entries: list[dict] = []
+    valid_blocks = 0
+    try:
+        with input_path.open('rb') as stream:
+            while current and len(visited) < 64:
+                if current in visited:
+                    warnings.append('UNIX PC bad block table chain contains a loop; stopped.')
+                    break
+                visited.add(current)
+                offset = _unixpc_block_offset(current, sectorsz, psectrk, usable)
+                if offset < 0 or offset + 1024 > file_size:
+                    warnings.append(
+                        f'UNIX PC bad block table block {current} is outside the image; ignored.')
+                    break
+                stream.seek(offset)
+                block = stream.read(1024)
+                if len(block) != 1024:
+                    warnings.append('UNIX PC bad block table block is truncated; ignored.')
+                    break
+                checksum = sum(struct.unpack_from('>256I', block, 0)) & 0xffffffff
+                if checksum != 0xffffffff:
+                    warnings.append(
+                        f'UNIX PC bad block table block {current} has an invalid checksum; '
+                        'bad-block remapping is disabled.')
+                    break
+                valid_blocks += 1
+                next_block = int.from_bytes(block[4:6], 'big')
+                for index in range(1, 128):
+                    cyl, badblk, altblk, nxtind = struct.unpack_from('>HHHH', block, index * 8)
+                    if cyl == 0 and badblk == 0:
+                        break
+                    if len(entries) >= UNIXPC_MAX_BBT_ENTRIES:
+                        warnings.append('UNIX PC bad block table exceeds entry limit; extra entries ignored.')
+                        break
+                    if cyl >= cyls or badblk >= psectrk * heads or altblk >= total_tracks:
+                        warnings.append(
+                            f'UNIX PC bad block table entry ({cyl}, {badblk}) is out of range; ignored.')
+                        continue
+                    entries.append({
+                        'cylinder': cyl,
+                        'bad_sector': badblk,
+                        'alternate_track': altblk,
+                        'next_index': nxtind,
+                    })
+                current = next_block
+    except OSError as exc:
+        warnings.append(f'Could not read UNIX PC bad block table: {exc}')
+        return result
+    result['valid'] = valid_blocks > 0
+    result['blocks_read'] = valid_blocks
+    result['entries'] = entries
+    result['count'] = len(entries)
+    return result
+
+
+def _detect_unixpc_partitions(input_path: Path) -> dict:
+    """Detect AT&T UNIX PC (3B1) volume header blocks and decode slices."""
+    try:
+        file_size = input_path.stat().st_size
+        with input_path.open('rb') as stream:
+            header = stream.read(UNIXPC_VHB_SIZE)
+    except OSError as exc:
+        return {'detected': False, 'error': str(exc)}
+    if len(header) < len(UNIXPC_VHB_MAGIC) or header[:4] != UNIXPC_VHB_MAGIC:
+        return {'detected': False}
+
+    result = {
+        'detected': True,
+        'scheme': 'unixpc',
+        'description': 'AT&T UNIX PC volume header (VHB)',
+        'sector_size': UNIXPC_SECTOR_SIZE,
+        'partitions': [],
+        'warnings': [],
+        'config': {},
+    }
+    warnings = result['warnings']
+    if len(header) < UNIXPC_VHB_SIZE:
+        warnings.append('UNIX PC volume header is truncated; partition table is unavailable.')
+        return result
+
+    checksum = sum(struct.unpack_from('>256I', header, 0)) & 0xffffffff
+    checksum_valid = checksum == 0xffffffff
+    if not checksum_valid:
+        warnings.append('UNIX PC volume header checksum is invalid; partition table ignored.')
+
+    name = header[8:14].split(b'\0', 1)[0].decode('latin1', errors='replace')
+    cyls, heads, psectrk, pseccyl = struct.unpack_from('>HHHH', header, 14)
+    flags, step, sectorsz = struct.unpack_from('>BBH', header, 22)
+    resmap = []
+    for index in range(8):
+        block_start, block_count = struct.unpack_from('>IH', header, UNIXPC_RESMAP_OFFSET + index * 6)
+        resmap.append({'index': index, 'block_start': block_start, 'block_count': block_count})
+    automount = []
+    for index in range(UNIXPC_MAX_SLICES):
+        raw_name = header[UNIXPC_MNTNAME_OFFSET + index * UNIXPC_MNTNAME_SIZE:
+                          UNIXPC_MNTNAME_OFFSET + (index + 1) * UNIXPC_MNTNAME_SIZE]
+        automount.append(raw_name.split(b'\0', 1)[0].decode('latin1', errors='replace'))
+
+    result['config'] = {
+        'checksum_valid': checksum_valid,
+        'name': name,
+        'cylinders': cyls,
+        'heads': heads,
+        'sectors_per_track': psectrk,
+        'physical_sectors_per_cylinder': pseccyl,
+        'flags': flags,
+        'step_rate': step,
+        'sector_size': sectorsz,
+        'partition_table_style': 'new' if flags & UNIXPC_NEWPARTTAB else 'old',
+        'reservations': [r for r in resmap if r['block_count']],
+        'automount': automount,
+    }
+    if not checksum_valid:
+        return result
+    if not (1 <= cyls <= UNIXPC_MAX_CYLS and 1 <= heads <= UNIXPC_MAX_HEADS
+            and 1 <= psectrk <= UNIXPC_MAX_SECTORS and sectorsz == UNIXPC_SECTOR_SIZE):
+        warnings.append('UNIX PC volume header geometry is invalid; partition table ignored.')
+        return result
+    if pseccyl != psectrk * heads:
+        warnings.append(
+            f'UNIX PC physical sectors/cylinder ({pseccyl}) does not match '
+            f'heads*sectors_per_track ({heads * psectrk}); using computed value.')
+    usable = psectrk & ~1
+    if usable <= 0:
+        warnings.append('UNIX PC track geometry has no usable sectors.')
+        return result
+    total_tracks = cyls * heads
+    track_bytes = psectrk * sectorsz
+    logical_track_bytes = usable * sectorsz
+    from .filesystems import partition_type_metadata
+
+    raw_slices: list[tuple[int, int, int, int]] = []   # (index, start, end, logical_bytes)
+    if flags & UNIXPC_NEWPARTTAB:
+        starts = struct.unpack_from('>16I', header, UNIXPC_PARTAB_OFFSET)
+        if starts[0] != 0:
+            warnings.append('UNIX PC slice 0 does not start at track 0.')
+        seen_zero = False
+        for index in range(1, UNIXPC_MAX_SLICES):
+            start_track = starts[index]
+            if start_track == 0:
+                seen_zero = True
+                continue
+            if seen_zero:
+                warnings.append(
+                    f'UNIX PC slice {index} appears after an unused table slot; ignored.')
+                continue
+            end_track = starts[index + 1] if index + 1 < UNIXPC_MAX_SLICES else 0
+            if end_track == 0:
+                end_track = total_tracks
+            if end_track <= start_track:
+                warnings.append(
+                    f'UNIX PC slice {index} has non-monotonic bounds '
+                    f'({start_track}..{end_track}); ignored.')
+                continue
+            if start_track >= total_tracks:
+                warnings.append(
+                    f'UNIX PC slice {index} starts beyond the disk (track {start_track}); ignored.')
+                continue
+            end_track = min(end_track, total_tracks)
+            tracks = end_track - start_track
+            raw_slices.append((index, start_track, end_track,
+                               tracks * logical_track_bytes))
+    else:
+        entries = [struct.unpack_from('>HH', header, UNIXPC_PARTAB_OFFSET + index * 4)
+                   for index in range(UNIXPC_MAX_SLICES)]
+        blocks_per_track = usable // 2
+        for index in range(1, UNIXPC_MAX_SLICES):
+            start_track, nsecs = entries[index]
+            if start_track == 0:
+                break
+            if nsecs <= 0:
+                warnings.append(f'UNIX PC slice {index} has an empty size; ignored.')
+                continue
+            if start_track >= total_tracks:
+                warnings.append(
+                    f'UNIX PC slice {index} starts beyond the disk (track {start_track}); ignored.')
+                continue
+            tracks = (nsecs + blocks_per_track - 1) // blocks_per_track
+            end_track = min(start_track + tracks, total_tracks)
+            if end_track <= start_track:
+                warnings.append(f'UNIX PC slice {index} lies beyond the end of the disk; ignored.')
+                continue
+            if nsecs % blocks_per_track:
+                warnings.append(
+                    f'UNIX PC slice {index} size is not track-aligned; physical extent rounded up.')
+            raw_slices.append((index, start_track, end_track, nsecs * 1024))
+
+    bbt_geometry = {
+        'sector_size': sectorsz,
+        'sectors_per_track': psectrk,
+        'usable_sectors_per_track': usable,
+        'heads': heads,
+        'cylinders': cyls,
+    }
+    if psectrk & 1:
+        bbt = _parse_unixpc_bbt(input_path, file_size, bbt_geometry, resmap, warnings)
+        result['config']['bad_block_table'] = bbt
+    else:
+        if any(r['index'] == 1 and r['block_count'] for r in resmap):
+            warnings.append('UNIX PC bad block table present on an even-sector disk; ignored.')
+        result['config']['bad_block_table'] = {
+            'present': False, 'valid': False, 'entries': [], 'count': 0,
+        }
+    bad_blocks = result['config'].get('bad_block_table', {}).get('entries', [])
+
+    for index, start_track, end_track, logical_bytes in raw_slices:
+        start_byte = start_track * track_bytes
+        declared_physical = (end_track - start_track) * track_bytes
+        if start_byte >= file_size:
+            warnings.append(
+                f'UNIX PC slice {index} starts beyond the end of the image; ignored.')
+            continue
+        size_bytes = declared_physical
+        if start_byte + size_bytes > file_size:
+            size_bytes = file_size - start_byte
+            warnings.append(
+                f'UNIX PC slice {index} extends past the end of the image '
+                f'(declared end track {end_track}); partition truncated.')
+        entry = {
+            'index': index,
+            'start_byte': start_byte,
+            'size_bytes': size_bytes,
+            'logical_size_bytes': logical_bytes,
+            'filesystem': 'unknown',
+            'partition_type': partition_type_metadata(
+                'unixpc', str(index), source='vhb_partition_table'),
+            'vhb_geometry': {
+                **bbt_geometry,
+                'start_track': start_track,
+                'end_track': end_track,
+                'tracks': end_track - start_track,
+                'bad_blocks': list(bad_blocks),
+            },
+        }
+        if automount[index]:
+            entry['disc_name'] = automount[index]
+        if size_bytes != declared_physical:
+            entry['declared_size_bytes'] = declared_physical
+        result['partitions'].append(entry)
+
+    if not result['partitions']:
+        warnings.append('UNIX PC volume header contains no usable mountable slices.')
+    return result
+
+
+def extract_unixpc_logical_slice(input_path: Path, output_path: Path,
+                                 geometry: dict, *, start_track: int,
+                                 end_track: int, logical_size_bytes: int | None = None) -> None:
+    """Materialise one UNIX PC slice's logical sector stream.
+
+    Skips the spare last sector of every odd-sector track and substitutes any
+    logical sector recorded in the BBT with its alternate sector.  The result is
+    a contiguous image suitable for filesystem/archive probing and extraction.
+    """
+    sectorsz = int(geometry['sector_size'])
+    psectrk = int(geometry['sectors_per_track'])
+    usable = int(geometry['usable_sectors_per_track'])
+    heads = int(geometry['heads'])
+    track_bytes = psectrk * sectorsz
+    track_remaps: dict[int, list[tuple[int, int]]] = {}
+    for cell in geometry.get('bad_blocks', ()):
+        cyl = int(cell['cylinder'])
+        bad = int(cell['bad_sector'])
+        alt = int(cell['alternate_track'])
+        track_head, sec = divmod(bad, psectrk)
+        if sec >= usable:
+            continue  # a bad spare sector does not map a logical sector
+        abs_track = cyl * heads + track_head
+        track_remaps.setdefault(abs_track, []).append((sec, alt))
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(input_path, os.O_RDONLY)
+    written = 0
+    try:
+        with output_path.open('wb') as out:
+            for local_track in range(end_track - start_track):
+                track = start_track + local_track
+                base = track * track_bytes
+                data = os.pread(fd, usable * sectorsz, base)
+                if not data:
+                    break
+                data = bytearray(data)
+                for sec, alt_track in track_remaps.get(track, ()):
+                    offset = sec * sectorsz
+                    if offset >= len(data):
+                        continue
+                    alt_offset = alt_track * track_bytes + (psectrk - 1) * sectorsz
+                    alt_data = os.pread(fd, sectorsz, alt_offset)
+                    if len(alt_data) < sectorsz:
+                        alt_data = alt_data + bytes(sectorsz - len(alt_data))
+                    end = min(offset + sectorsz, len(data))
+                    data[offset:end] = alt_data[:end - offset]
+                if logical_size_bytes is not None and written + len(data) > logical_size_bytes:
+                    data = data[:max(0, logical_size_bytes - written)]
+                out.write(data)
+                written += len(data)
+                if logical_size_bytes is not None and written >= logical_size_bytes:
+                    break
+                if len(data) < usable * sectorsz:
+                    break
+    finally:
+        os.close(fd)
+
+
+# =========================================================================
 # Top-level sector-zero partition scheme dispatcher
 # =========================================================================
 
@@ -1074,7 +1437,8 @@ def _detect_torch_partitions(input_path: Path) -> dict:
 # Priority rationale:
 #  1. torch  — 'XpArTiTiOnS' magic at sector 0 (unambiguous, fast; Torch
 #              Unix, a non-Acorn platform dispatched here for convenience)
-#  2. nexus  — 'Net1' magic at 0x20000 (unambiguous, fast; checked first so
+#  2. unixpc — AT&T UNIX PC VHB magic at sector 0 (unambiguous, fast)
+#  3. nexus  — 'Net1' magic at 0x20000 (unambiguous, fast; checked first so
 #              HCCS doesn't waste time on Nexus discs whose 0xC00 area holds
 #              sharer firmware rather than the 'Andy' Filecore boot block)
 #  3. ics    — strong "Part" checksum at sector 0 gives unambiguous ID
@@ -1084,6 +1448,7 @@ def _detect_torch_partitions(input_path: Path) -> dict:
 #  6. simtec — signature only; documentation incomplete
 _ACORN_SCHEMES = [
     ('torch',  _detect_torch_partitions),   # Torch Unix (XpArTiTiOnS header)
+    ('unixpc', _detect_unixpc_partitions),  # AT&T UNIX PC VHB
     ('nexus',  _detect_nexus_partitions),   # SJ Research Nexus Disc Sharer
     ('ics',    _detect_ics_partitions),     # ICS / Baildon Electronics IDEFS
     ('hccs',   _detect_hccs_partitions),    # HCCS

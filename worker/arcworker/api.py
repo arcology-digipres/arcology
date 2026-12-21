@@ -324,6 +324,7 @@ class ArcologyAPI:
         skip_analyses: list[str] | None = None,
         analysis_hints: dict | None = None,
         logical_name: str | None = None,
+        original_filename: str | None = None,
     ) -> dict | None:
         """
         Register a derived artefact produced by an analysis.
@@ -347,6 +348,9 @@ class ArcologyAPI:
                 independent-sides split tags each side with
                 {'partition_index_base': <side>} so its partition is numbered
                 by side rather than always 0.
+            original_filename: Optional download filename (and blob suffix) to
+                record instead of source_path.name, e.g. a raw CPIO slice
+                downloaded as ``.cpio`` / ``.cpio.Z``.
 
         Returns:
             API response dict, or None on error
@@ -354,10 +358,11 @@ class ArcologyAPI:
         # Derived artefact content is stored under a global content-addressed
         # output key. Separate Artefact rows retain lineage, labels and privacy.
         md5, sha256, file_size = compute_file_hash(source_path)
+        stored_name = original_filename or source_path.name
         # Keep the final suffix so S3 stores a useful Content-Type and workers
         # can still recognise compressed inputs. Deduplication remains keyed by
         # (file_size, sha256), so suffix differences do not duplicate blob rows.
-        blob_storage_name = f"blobs/{sha256[:2]}/{sha256}{source_path.suffix}"
+        blob_storage_name = f"blobs/{sha256[:2]}/{sha256}{Path(stored_name).suffix}"
         if self.storage:
             key = self.storage.storage_key('outputs', blob_storage_name)
             if not self.storage.exists(key):
@@ -377,7 +382,7 @@ class ArcologyAPI:
 
         payload = {
             'label': label,
-            'original_filename': source_path.name,
+            'original_filename': stored_name,
             'storage_path': storage_name,
             'blob_storage_path': blob_storage_name,
             'storage_directory': 'outputs',

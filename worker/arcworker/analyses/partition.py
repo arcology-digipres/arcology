@@ -8,6 +8,7 @@ ARMlock-protected ADFS discs) on the resulting partitions.
 """
 
 import json
+import re
 import shutil
 import subprocess
 from dataclasses import replace
@@ -25,8 +26,17 @@ from ..tools import (
 )
 from ..tools.acorn import acorn_volume_format, probe_acorn_volumes, verify_dfs_catalogue
 from ..tools.filesystems import EvidenceLevel, Identification, identify_filesystem, signature_candidates
+from ..tools.partition import extract_unixpc_logical_slice
 from ._common import analysis_handler
 from ._protections import queue_extraction_or_protection_remove
+
+
+def _partition_download_filename(artefact_label: str, index: int, suffix: str) -> str:
+    base = re.sub(r'[^A-Za-z0-9._-]+', '_', artefact_label or 'partition').strip('._')
+    base = base or 'partition'
+    if suffix and not suffix.startswith('.'):
+        suffix = '.' + suffix
+    return f'{base}_partition_{index}{suffix}'
 
 
 def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str) -> None:
@@ -52,10 +62,21 @@ def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str)
             and not partition.get('extraction_skip_reason')):
         partition['extraction_skip_reason'] = (
             'Torch partition contents were not identified as a supported filesystem.')
+    if (declared_type.get('scheme') == 'unixpc' and decision.status == 'unknown'
+            and not partition.get('extraction_skip_reason')):
+        partition['extraction_skip_reason'] = (
+            'UNIX PC partition contents were not identified as a supported filesystem.')
     # A declaration's old filesystem caption must not outlive contradictory
     # byte evidence. Prefer the probed format (including its ADFS subformat).
     if decision.filesystem != previous_fs or (decision.selected and decision.selected.container_format):
         partition['container_format'] = decision.selected.container_format if decision.selected else None
+    if decision.filesystem == 'archive' and decision.selected:
+        # Archive containers carry a download suffix for the raw partition
+        # artefact (e.g. a CPIO/compress slice).  This lets the derived raw
+        # slice download as .cpio / .cpio.Z instead of .img.
+        suffix = decision.selected.raw_container_suffix
+        if suffix:
+            partition['download_suffix'] = suffix
 
 
 # FORMAT_IDENTIFY also runs on light workers and on uploads with no disk evidence.
@@ -259,7 +280,18 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
             size_bytes = partition.get('size_bytes', 0)
 
             partition_path = work_dir / f"partition_{idx}.img"
-            extract_partition_range(input_path, partition_path, start_byte, size_bytes)
+            geometry = partition.get('vhb_geometry')
+            if (geometry and (geometry.get('usable_sectors_per_track')
+                              != geometry.get('sectors_per_track')
+                              or geometry.get('bad_blocks'))):
+                extract_unixpc_logical_slice(
+                    input_path, partition_path, geometry,
+                    start_track=geometry['start_track'],
+                    end_track=geometry['end_track'],
+                    logical_size_bytes=partition.get('logical_size_bytes'),
+                )
+            else:
+                extract_partition_range(input_path, partition_path, start_byte, size_bytes)
 
             if not partition.get('nexus_flags', {}).get('printer', False):
                 _identify_partition(partition, partition_path, filesystem_hint)
@@ -271,13 +303,22 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 part_label = f"{artefact_label} (partition {idx}: {disc_name}, {fs})"
             else:
                 part_label = f"{artefact_label} (partition {idx}, {fs})"
+            download_suffix = partition.get('download_suffix')
+            download_name = None
+            if download_suffix:
+                download_name = _partition_download_filename(
+                    artefact_label, idx, download_suffix)
 
+            register_kwargs = {}
+            if download_name:
+                register_kwargs['original_filename'] = download_name
             derived = self.api.register_derived_artefact(
                 analysis_id,
                 part_label,
                 partition_path,
                 ArtefactType.RAW_SECTOR,
-                auto_analyse=False
+                auto_analyse=False,
+                **register_kwargs,
             )
             if derived:
                 derived_uuid = derived['artefact']['uuid']
@@ -297,6 +338,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                         container_format=part_cf,
                         partition_start_byte=start_byte,
                         damaged_fill=damaged_fill,
+                        sysv_geometry=partition.get('vhb_geometry'),
                     )
             else:
                 log.error(f"Failed to register partition {idx} as derived artefact")
@@ -316,6 +358,8 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 pre_label = 'Nexus firmware'
             elif acorn_result.get('scheme') == 'torch':
                 pre_label = 'Torch partition header'
+            elif acorn_result.get('scheme') == 'unixpc':
+                pre_label = 'UNIX PC volume header / reserved area'
             else:
                 pre_label = 'Pre-partition space'
             gaps.append({'start': 0, 'size': first_start, 'label': pre_label})
@@ -401,6 +445,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 partition_image_path=cached,
                 partition_start_byte=partition.get('start_byte', 0),
                 damaged_fill=damaged_fill,
+                sysv_geometry=partition.get('vhb_geometry'),
             )
 
     # -----------------------------------------------------------------
@@ -453,10 +498,10 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
 
     # Recovery runs independently at low priority; ordinary extraction need not
     # wait for a whole-image scan. Preserve the normal views for deduplication.
-    # Torch handles a distinct Unix layout and shares the Acorn probe registry
-    # only for dispatch; its partitions are already identified directly.
+    # Torch and UNIX PC handle distinct Unix layouts and share the Acorn probe
+    # registry only for dispatch; their partitions are already identified directly.
     acorn_layout = (acorn_result.get('detected')
-                    and acorn_result.get('scheme') != 'torch')
+                    and acorn_result.get('scheme') not in ('torch', 'unixpc'))
     if input_path.stat().st_size >= 4 * 1024 * 1024 and (
         acorn_layout or adfs_result.get('adfs_detected')
         or any(p.get('filesystem') == 'ufs' for p in detected_partitions)

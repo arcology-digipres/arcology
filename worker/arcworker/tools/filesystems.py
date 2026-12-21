@@ -29,6 +29,7 @@ class Candidate:
     evidence: tuple[str, ...]
     volumes: tuple[dict, ...] = ()
     container_format: str | None = None
+    raw_container_suffix: str | None = None
 
     def details(self) -> dict:
         return {
@@ -154,6 +155,7 @@ FILESYSTEMS = {
     'ufs': FilesystemCapability(('ufs1_superblock',), 'ufsreader'),
     'sysv': FilesystemCapability(('sysv_superblock',), 'sysv'),
     'iso9660': FilesystemCapability(('iso_descriptor',), '7z'),
+    'archive': FilesystemCapability(('cpio_archive',), 'cpio'),
     'adfs': FilesystemCapability(('filecore', 'acorn_volumes'), 'acornfsextract'),
     'afs': FilesystemCapability(('acorn_volumes',), 'acornfsextract'),
     'dfs': FilesystemCapability(('acorn_volumes',), 'acornfsextract'),
@@ -220,6 +222,9 @@ def partition_type_metadata(scheme: str, value: str, *, source: str = 'type_fiel
             description = 'Torch partition (no Unix access)'
         else:
             description = f'Torch permissions 0x{permissions:02x}'
+    elif scheme == 'unixpc':
+        kind = 'unknown'
+        description = f'UNIX PC slice {value}' if value else 'UNIX PC partition'
     elif (scheme == 'dos' and code == '82') or (
         scheme == 'gpt' and code == '0657fd6d-a4ab-43c4-84e5-0933c84b4f4f'
     ):
@@ -314,53 +319,39 @@ def _ufs1_status(stream: BinaryIO, header: bytes, size: int, require_volume: boo
 def _sysv_status(stream: BinaryIO, header: bytes, size: int, require_volume: bool) -> str:
     """Validate a System V filesystem superblock at offset 0x200.
 
-    Only the primary superblock is authoritative.  The old-format superblock
-    is 512 bytes and ends with magic 0xfd187e20 and version 2.  Filesystem
-    block 0 contains the boot/reserved area and the superblock; inode block 2
-    starts at offset 0x800, with 64-byte inodes numbered from 1.
+    Supports the traditional layout (magic +0x1f8) and the AT&T UNIX PC layout
+    (magic +0x1f0), either byte order, and 512/1024-byte blocks.
     """
+    from .sysv import _superblock_magic_candidates, parse_superblock, validate_root_inode
     if len(header) != 512:
         return 'no_match'
-    if header[0x1f8:0x1fc] != bytes.fromhex('fd187e20'):
+    if not _superblock_magic_candidates(header):
         return 'no_match'
-    if int.from_bytes(header[0x1fc:0x200], 'big') != 2:
+    try:
+        geometry = parse_superblock(header, size)
+    except ValueError as exc:
+        if 'truncated' in str(exc):
+            return 'incomplete' if require_volume else 'invalid'
         return 'invalid'
-    isize = int.from_bytes(header[0:2], 'big')
-    fsize = int.from_bytes(header[2:6], 'big')
-    length = fsize * 1024
-    if not (3 <= isize < fsize and length >= 16384):
-        return 'invalid'
-    if length > size:
-        return 'incomplete' if require_volume else 'invalid'
-    # Root inode 2 must be a directory with a readable first data block.
-    inode_offset = 0x800 + 64
-    if inode_offset + 64 > isize * 1024:
-        return 'invalid'
-    stream.seek(inode_offset)
-    inode = stream.read(64)
-    if len(inode) != 64:
-        return 'incomplete' if require_volume else 'invalid'
-    mode = int.from_bytes(inode[0:2], 'big')
-    file_size = int.from_bytes(inode[8:12], 'big')
-    root_block = int.from_bytes(inode[12:15], 'big')
-    if (mode & 0o170000 != 0o040000 or file_size < 32 or file_size % 16
-            or not isize <= root_block < fsize):
-        return 'invalid'
-    if require_volume:
-        stream.seek(root_block * 1024)
-        root_data = stream.read(min(1024, file_size))
-        if len(root_data) < 32:
-            return 'incomplete'
-        # A real root directory begins with its '.' and '..' entries; a zeroed
-        # or unrelated block is not a complete volume.
-        dot_number = int.from_bytes(root_data[0:2], 'big')
-        dot_name = root_data[2:16].split(b'\x00', 1)[0]
-        dotdot_number = int.from_bytes(root_data[16:18], 'big')
-        dotdot_name = root_data[18:32].split(b'\x00', 1)[0]
-        if (not dot_number or dot_name != b'.'
-                or not dotdot_number or dotdot_name != b'..'):
-            return 'incomplete'
-    return 'match'
+    status = validate_root_inode(stream, size, geometry, require_volume=require_volume)
+    if status == 'match':
+        return 'match'
+    if status == 'incomplete' and require_volume:
+        return 'incomplete'
+    return 'invalid'
+
+
+def _sysv_container_format(stream: BinaryIO, size: int) -> str:
+    from .sysv import SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE, parse_superblock
+    try:
+        position = stream.tell()
+        stream.seek(SUPERBLOCK_OFFSET)
+        header = stream.read(SUPERBLOCK_SIZE)
+        stream.seek(position)
+        layout = parse_superblock(header, size)
+    except (OSError, ValueError):
+        return 'System V'
+    return 'System V (AT&T UNIX PC)' if layout.get('variant') == 'unixpc' else 'System V'
 
 
 def _sysv_backup_candidate(stream: BinaryIO, size: int, require_volume: bool):
@@ -374,11 +365,14 @@ def _sysv_backup_candidate(stream: BinaryIO, size: int, require_volume: bool):
     for candidate in scan_superblocks(stream, size, max_bytes=IDENTIFICATION_SCAN_BYTES):
         status = validate_root_inode(stream, size, candidate, require_volume=require_volume)
         if status == 'match':
+            container_format = (
+                'System V (AT&T UNIX PC)'
+                if candidate.get('variant') == 'unixpc' else 'System V')
             return (
                 Candidate(('sysv',), EvidenceLevel.RECOVERY, 'sysv_backup_superblock',
                           (f'Alternate System V superblock at {candidate["offset"]:#x} '
                            'with valid geometry and root inode',),
-                          container_format='System V'),
+                          container_format=container_format),
                 {'probe': 'sysv_backup_superblock', 'status': 'match'},
             )
         if status != 'no_match':
@@ -427,15 +421,32 @@ def signature_candidates(path: Path, *, require_volume: bool = False) -> tuple[l
             if sysv_status != 'no_match':
                 outcomes.append({'probe': 'sysv_superblock', 'status': sysv_status})
             if sysv_status == 'match':
-                candidates.append(Candidate(('sysv',), EvidenceLevel.SIGNATURE, 'sysv_superblock',
-                                            ('System V superblock magic, geometry and root inode',),
-                                            container_format='System V'))
+                candidates.append(Candidate(
+                    ('sysv',), EvidenceLevel.SIGNATURE, 'sysv_superblock',
+                    ('System V superblock magic, geometry and root inode',),
+                    container_format=_sysv_container_format(stream, size),
+                ))
             else:
                 backup, outcome = _sysv_backup_candidate(stream, size, require_volume)
                 if outcome:
                     outcomes.append(outcome)
                 if backup:
                     candidates.append(backup)
+            from .cpio_extract import sniff_cpio
+            cpio_suffix = sniff_cpio(path)
+            outcomes.append({
+                'probe': 'cpio_archive',
+                'status': 'match' if cpio_suffix else 'no_match',
+            })
+            if cpio_suffix:
+                container = ('CPIO Archive (Unix compress)' if cpio_suffix == '.cpio.Z'
+                             else 'CPIO Archive')
+                candidates.append(Candidate(
+                    ('archive',), EvidenceLevel.SIGNATURE, 'cpio_archive',
+                    (f'CPIO archive header{" after Unix compress (.Z) wrapper" if cpio_suffix == ".cpio.Z" else ""}',),
+                    container_format=container,
+                    raw_container_suffix=cpio_suffix,
+                ))
             for probe in SIGNATURE_PROBES:
                 fs = probe.inspect(boot, iso[:7])
                 if not fs:

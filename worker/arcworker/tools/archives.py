@@ -625,6 +625,24 @@ def extract_tar(input_path: Path, output_dir: Path, archive_type: str = 'tar') -
     )
 
 
+def extract_cpio(input_path: Path, output_dir: Path) -> dict[str, Any]:
+    """Extract a CPIO archive (old/new ASCII or binary, optionally .Z-wrapped)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    extractor = Path(__file__).with_name('cpio_extract.py')
+    cmd = [sys.executable, str(extractor), str(input_path), str(output_dir)]
+    result, output = run_tool_with_output(cmd, write_dirs=(output_dir,))
+    if result.returncode != 0:
+        error = output['stderr'].strip().splitlines()
+        return _archive_error('cpio', error[0] if error else 'CPIO extraction failed', output)
+    finalize_error = _finalize_extraction(output_dir, assert_confined=True)
+    if finalize_error:
+        return _archive_error('cpio', finalize_error, output)
+    file_count = _count_extracted_files(output_dir)
+    return _archive_success(
+        'cpio', f'Extracted {file_count} files from CPIO archive', file_count, output
+    )
+
+
 def extract_rar(input_path: Path, output_dir: Path) -> dict[str, Any]:
     """
     Extract RAR archive.

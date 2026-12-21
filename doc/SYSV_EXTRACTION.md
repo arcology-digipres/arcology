@@ -1,8 +1,10 @@
-# Torch Unix and System V filesystem extraction
+# Torch Unix, AT&T UNIX PC and System V filesystem extraction
 
-Arcology recognises the Torch `XpArTiTiOnS` partition header and extracts its
-System V filesystems with a built-in, read-only reader. No host mount or
-external filesystem tool is used.
+Arcology recognises the Torch `XpArTiTiOnS` partition header and the AT&T UNIX PC
+(3B1) Volume Header Block (VHB), and extracts their System V filesystems with a
+built-in, read-only reader. No host mount or external filesystem tool is used.
+The same reader supports traditional big- or little-endian System V layouts,
+512- or 1024-byte blocks, and filesystems embedded in UNIX PC logical slices.
 
 ## Torch partition header
 
@@ -53,31 +55,59 @@ schemes) because the `XpArTiTiOnS` magic is unambiguous at sector zero.
   partition. Slot 3 has scattered damaged directory blocks; salvage skips those
   blocks and recovers the rest of the filesystem.
 
+## AT&T UNIX PC partition header and logical slices
+
+The AT&T UNIX PC uses a 1024-byte big-endian Volume Header Block at disc offset
+zero. Its full layout, slice table formats and bad-block table are documented in
+[the UNIX PC VHB format note](format_info/unixpc/partition_vhb.md).
+
+Key points for extraction:
+
+- VHB slice 0 is the reserved/boot/VHB area; the kernel exposes device slice 0 as
+  the whole physical disk and mountable partitions are slices 1–15. Arcology
+  omits slice 0 and preserves the reserved area as a labelled gap.
+- On odd `sectors_per_track` disks (e.g. 17), the last physical sector of every
+  track is a spare and is skipped from the logical stream. The VHB bad-block
+  table can redirect a logical bad sector to the spare sector of a track
+  anywhere on the disk, including outside the slice.
+- Arcology carves UNIX PC odd-sector slices as a contiguous **logical view**
+  with spare sectors skipped and BBT alternates substituted. Even-sector 8/10
+  sector floppies are already contiguous. ddrescue sidecar maps are translated
+  through the same mapping (damage to an alternate marks the logical sector it
+  backs; damage to an unused spare or the superseded bad sector is ignored).
+- A slice containing CPIO (optionally compressed with Unix `compress`) is
+  identified as an archive and its raw downloadable partition artefact keeps a
+  `.cpio` / `.cpio.Z` filename. CPIO support covers old ASCII (`070707`), binary
+  (`070707` both byte orders), new ASCII (`070701`/`070702`) and `.Z` LZW
+  streams.
+
 ## System V filesystem layout
 
-The Torch Unix filesystem is the traditional System V filesystem with 1,024-byte
-blocks, big-endian integers:
+The System V filesystem uses 512- or 1024-byte blocks and big- or little-endian
+integers:
 
-- The primary superblock is 512 bytes at filesystem offset `0x200` (block 0).
-  `s_isize` (big-endian `u16`) is at `+0` and is the absolute index of the first
-  data block; `s_fsize` (big-endian `u32`) at `+2` is the total number of blocks.
-  Magic `0xfd187e20` is at superblock offset `0x1f8` and version/type `2` at
-  `0x1fc`.
-- The `0x200` superblock is authoritative. Some images also contain an
+- The primary superblock is 512 bytes at filesystem offset `0x200`.
+  `s_isize` (`u16`) at `+0` is the absolute index of the first data block;
+  `s_fsize` (`u32`) at `+2` is the total number of blocks. The traditional
+  layout has magic `0xfd187e20` at `+0x1f8` and type/version at `+0x1fc`; the
+  AT&T UNIX PC `struct filsys` places magic at `+0x1f0` and type at `+0x1f4`.
+  Type `1` selects 512-byte blocks and type `2` selects 1024-byte blocks.
+- The `0x200` superblock is authoritative. Some Torch images also contain an
   unrelated older superblock at `0x400`; it is deliberately ignored and never
   used as a backup.
-- Inodes are 64 bytes in the table starting at block 2 (`0x800`). Inode `n` is
-  at `0x800 + (n - 1) * 64`; inode 2 is the root directory. The mode and link
-  count are big-endian `u16` at `+0`/`+2`, UID/GID at `+4`/`+6`, size `u32` at
-  `+8`, and thirteen 3-byte block pointers at `+0x0c..+0x32`. Timestamps are
-  big-endian `u32` at `+0x34`, `+0x38` and `+0x3c`.
+- Inodes are 64 bytes in the table starting at block 2 (`2 * block_size`).
+  Inode `n` is at `2 * block_size + (n - 1) * 64`; inode 2 is the root
+  directory. The mode and link count are `u16` at `+0`/`+2`, UID/GID at
+  `+4`/`+6`, size `u32` at `+8`, and thirteen 3-byte block pointers at
+  `+0x0c..+0x32`. Timestamps are `u32` at `+0x34`, `+0x38` and `+0x3c`.
 - Each inode has ten direct pointers followed by single, double and triple
-  indirect blocks. Indirect blocks contain 256 big-endian 4-byte block numbers.
-  All block numbers are absolute filesystem block indexes (`block * 1024`), not
-  offsets relative to `s_isize`.
-- Directories contain 16-byte records: big-endian `u16` inode and a
-  14-byte NUL-padded name. Symbolic links are block-stored, unlike later Unix
-  filesystems with inline targets. Device inodes use the RISC iX/Torch encoding
+  indirect blocks. Indirect blocks contain 4-byte block numbers; all integer
+  and pointer fields follow the detected byte order. All block numbers are
+  absolute filesystem block indexes (`block * block_size`), not offsets
+  relative to `s_isize`.
+- Directories contain 16-byte records: an inode number and a 14-byte NUL-padded
+  name. Symbolic links are block-stored, unlike later Unix filesystems with
+  inline targets. Device inodes use the RISC iX/Torch encoding
   `major = (device_word >> 8) & 0xff`, `minor = device_word & 0xff`.
 
 Identification requires the magic, version 2, valid `s_isize`/`s_fsize`
@@ -144,5 +174,6 @@ appear as separate catalogue paths sharing the same inode metadata. The
 `sysv` filesystem value is recorded in partitions; the migration adds `SYSV` to
 the PostgreSQL `filesystemtype` enum and remaps it to `UNKNOWN` on downgrade.
 
-Synthetic coverage lives in `ci/test_torch_partition.py` and
-`ci/test_sysv_extraction.py`; historical images are not stored in the repository.
+Synthetic coverage lives in `ci/test_torch_partition.py`,
+`ci/test_sysv_extraction.py`, `ci/test_unixpc.py` and `ci/test_cpio.py`;
+historical images are not stored in the repository.
