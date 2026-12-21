@@ -465,7 +465,12 @@ def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
     from .acorn import acorn_volume_format, probe_acorn_volumes
 
     candidates, outcomes = signature_candidates(path) if signatures is None else signatures
-    if not any(c.filesystems == ('sysv',) for c in candidates):
+    sysv_primary_status = next(
+        (p.get('status') for p in outcomes if p.get('probe') == 'sysv_superblock'),
+        None,
+    )
+    if (not any(c.filesystems == ('sysv',) for c in candidates)
+            and sysv_primary_status is None):
         carved, outcome = _sysv_carved_candidate(path, require_volume)
         if outcome:
             outcomes.append(outcome)

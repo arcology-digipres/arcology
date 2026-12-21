@@ -109,7 +109,7 @@ class TestSysVIdentification(unittest.TestCase):
         self.assertIn({'probe': 'sysv_superblock', 'status': 'incomplete'}, volume_probes)
 
     def test_truncated_geometry_is_not_accepted(self):
-        from worker.arcworker.tools.filesystems import signature_candidates
+        from worker.arcworker.tools.filesystems import identify_filesystem, signature_candidates
         self.image.write_bytes(make_sysv_image()[:40 * BLOCK])
         candidates, probes = signature_candidates(self.image)
         self.assertEqual(candidates, [])
@@ -117,13 +117,15 @@ class TestSysVIdentification(unittest.TestCase):
         volume_candidates, volume_probes = signature_candidates(self.image, require_volume=True)
         self.assertEqual(volume_candidates, [])
         self.assertIn({'probe': 'sysv_superblock', 'status': 'incomplete'}, volume_probes)
+        self.assertNotEqual(identify_filesystem(self.image).filesystem, 'sysv')
 
     def test_invalid_geometry_and_stale_secondary_copy_do_not_match(self):
-        from worker.arcworker.tools.filesystems import signature_candidates
+        from worker.arcworker.tools.filesystems import identify_filesystem, signature_candidates
         data = make_sysv_image()
         struct.pack_into('>HI', data, 0x200, 2, FSIZE)
         self.image.write_bytes(data)
         self.assertEqual(signature_candidates(self.image)[0], [])
+        self.assertNotEqual(identify_filesystem(self.image).filesystem, 'sysv')
 
         data = make_sysv_image()
         # Move the superblock to the documented stale 0x400 copy; the
@@ -372,6 +374,24 @@ class TestSysVExtraction(unittest.TestCase):
         result = extract_sysv(self.image, other, ddrescue_map=mapfile, map_offset=base + 4096)
         self.assertTrue(result['success'], result)
         self.assertEqual((other / 'file').read_bytes(), b'hello')
+
+    def test_ddrescue_map_damaged_directory_block_is_not_parsed(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        self.image.write_bytes(make_sysv_image())
+        mapfile = self.root / 'disc.map'
+        mapfile.write_text(
+            '# pos size status\n'
+            f'0x{23 * BLOCK:08x} 0x{BLOCK:08x} -\n'
+        )
+        result = extract_sysv(self.image, self.output, ddrescue_map=mapfile)
+        self.assertTrue(result['success'], result)
+        records = {row['path']: row for row in result['files']}
+        self.assertEqual(records['subdir']['entry_type'], 'directory')
+        self.assertIn('directory inode 11 has an unreadable data block',
+                      result['recovery']['warnings'])
+        self.assertFalse(any('references unusable inode' in warning
+                             for warning in result['recovery']['warnings']))
+        self.assertEqual((self.output / 'lost+found/inode_13').read_bytes(), b'bytes')
 
     def test_malformed_ddrescue_map_does_not_break_extraction(self):
         from worker.arcworker.tools.sysv import extract_sysv

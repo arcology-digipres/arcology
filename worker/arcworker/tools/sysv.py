@@ -43,7 +43,7 @@ MAX_WARNINGS = 200
 RECOVERY_DIRECTORY = 'lost+found'
 # Deliberately conspicuous marker so damaged content cannot be mistaken for
 # genuine zero-filled file data.  A hint can request null fill instead.
-DAMAGED_FILL_PATTERN = b'<<<ARCOLOGY DAMAGED DATA>>>'
+DAMAGED_FILL_PATTERN = b'<<<BAD SECTOR>>>'
 DAMAGED_FILL_NULL = b'\x00'
 _DAMAGED_FILL_NULL_NAMES = frozenset({'null', 'nulls', 'zero', 'zeros', '0x00'})
 _DAMAGED_FILL_PATTERN_NAMES = frozenset({'', 'pattern', 'marker', 'damaged'})
@@ -562,6 +562,7 @@ def _salvage_extract(stream, image_size: int, published: Path, *,
         for chunk, damaged in volume.iter_file_blocks_salvage(inode):
             if damaged:
                 warn(f'directory inode {number} has an unreadable data block')
+                continue
             for offset in range(0, len(chunk), DIRECTORY_ENTRY_SIZE):
                 raw = chunk[offset:offset + DIRECTORY_ENTRY_SIZE]
                 child = int.from_bytes(raw[0:2], 'big')

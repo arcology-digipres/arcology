@@ -121,7 +121,7 @@ disabled by the caller:
   synthetic parent directories are created as needed and `unix_metadata`
   records `original_path`.
 - Unreadable block pointers and damaged data blocks are filled with a
-  conspicuous repeating marker (`<<<ARCOLOGY DAMAGED DATA>>>`) rather than
+  conspicuous repeating marker (`<<<BAD SECTOR>>>`) rather than
   nulls, and marked in `unix_metadata` (`damaged_blocks`, plus `recovered` for
   orphaned or damaged entries) instead of aborting the whole filesystem. Set
   the `damaged_block_fill` analysis/upload hint to `null` (or `zeros`) to
