@@ -1,5 +1,6 @@
 {% extends "_base.html" %}
 {% import '_rollup_card.html' as rollup %}
+{% import 'artefacts/_mastering_sector.html' as mastering_sector %}
 {% import 'artefacts/_content_gate_assets.html' as gate_assets %}
 {% from 'artefacts/_content_gates.html' import image_gate %}
 {% from '_macros.html' import status_badge with context %}
@@ -268,6 +269,31 @@
                     </div>
                     {% if not loop.last %}<hr>{% endif %}
                     {% endfor %}
+                </div>
+            {% endif %}
+        {% endcall %}
+        {% endif %}
+
+        {# Display mastering sector hex dumps and download links #}
+        {% if analysis.analysis_type.value == 'disc_mastering_detect' and details.indicators %}
+        {% set m_indicators = details.indicators %}
+        {% call(body_slot) rollup.card('masteringSectorData', 'Mastering Sector Data', 'fingerprint',
+            initially_open=true) %}
+            {% if not body_slot %}
+                <span class="badge bg-secondary ms-1">{{ m_indicators | selectattr('data_hex', 'defined') | list | length }}</span>
+            {% else %}
+                <div class="card-body p-0">
+                    <div class="list-group list-group-flush">
+                    {% for ind in m_indicators %}
+                        {% if ind.data_hex %}
+                        <div class="list-group-item">
+                            <span class="badge bg-dark me-2">{{ ind.type or 'sector' }}</span>
+                            <small class="text-muted">Track {{ ind.track }}, Side {{ ind.side }}</small>
+                            {{ mastering_sector.sector_data(ind, analysis.uuid, loop.index0) }}
+                        </div>
+                        {% endif %}
+                    {% endfor %}
+                    </div>
                 </div>
             {% endif %}
         {% endcall %}

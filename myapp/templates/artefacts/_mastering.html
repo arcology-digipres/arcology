@@ -1,3 +1,4 @@
+        {% import 'artefacts/_mastering_sector.html' as mastering_sector %}
         {% if mastering_analysis and mastering_analysis.get('indicators') %}
         {% set m_indicators = mastering_analysis.get('indicators', []) %}
         {% call(body_slot) rollup.card(
@@ -27,6 +28,7 @@
                                 {% endfor %}
                             </dl>
                             {% endif %}
+                            {{ mastering_sector.sector_data(ind, mastering_analysis['_analysis_uuid'], loop.index0) }}
                         </div>
                         {% elif ind.type in ('formaster', 'bcd_timestamp') %}
                         <div class="list-group-item">
@@ -41,6 +43,7 @@
                                 {% if ind.serial_number %}<dt class="col-sm-4">Serial Number</dt><dd class="col-sm-8"><code>{{ ind.serial_number }}</code></dd>{% endif %}
                                 {% if ind.text_c %}<dt class="col-sm-4">Text</dt><dd class="col-sm-8">{{ ind.text_c }}</dd>{% endif %}
                             </dl>
+                            {{ mastering_sector.sector_data(ind, mastering_analysis['_analysis_uuid'], loop.index0) }}
                         </div>
                         {% elif ind.type == 'unknown_mastering' %}
                         <div class="list-group-item">
@@ -53,10 +56,7 @@
                                 {% for s in ind.strings %}<code class="me-1">{{ s }}</code>{% endfor %}
                             </div>
                             {% endif %}
-                            <details class="small">
-                                <summary class="text-muted" style="cursor: pointer;">Hex data</summary>
-                                <code class="d-block mt-1" style="word-break: break-all; font-size: 0.75em;">{{ ind.data_hex }}</code>
-                            </details>
+                            {{ mastering_sector.sector_data(ind, mastering_analysis['_analysis_uuid'], loop.index0) }}
                         </div>
                         {% endif %}
                     {% endfor %}
