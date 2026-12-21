@@ -119,7 +119,7 @@ These search the disc partitions detected inside images.
 | Value | Filesystem |
 |-------|-----------|
 | `adfs` | Acorn ADFS |
-| `sysv` | System V (Torch Unix / AT&T UNIX PC) |
+| `sysv` | Traditional Unix s5fs: System V (Torch Unix / AT&T UNIX PC), V7/2.xBSD/PDP-11 and 2.9BSD dump tapes |
 | `dfs` | Acorn DFS |
 | `fat12`, `fat16`, `fat32` | FAT variants |
 | `ntfs` | NTFS |

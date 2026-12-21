@@ -851,6 +851,12 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
                 d[f'{tool_key}_layout'] = tool_result['layout']
             if tool_result.get('ddrescue_map'):
                 d[f'{tool_key}_ddrescue_map'] = tool_result['ddrescue_map']
+            if tool_result.get('superblock'):
+                d[f'{tool_key}_superblock'] = tool_result['superblock']
+            if tool_result.get('integrity'):
+                d[f'{tool_key}_integrity'] = tool_result['integrity']
+            if tool_result.get('dump'):
+                d[f'{tool_key}_dump'] = tool_result['dump']
         return json.dumps(d)
 
     if not result['success']:
@@ -939,6 +945,10 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
     # Volume Descriptor as the partition label.
     if disc_name is None and fs_type == 'iso9660':
         disc_name = parse_iso9660_pvd(input_path).get('volume_identifier')
+
+    # Traditional Unix (s5fs) filesystems carry a volume label in the superblock.
+    if disc_name is None and fs_type == 'sysv':
+        disc_name = result.get('volume_label')
 
     if (hint_container_format and filesystem in ('', 'unknown', fs_type)
             and not identification.details()['hint_mismatch']):
