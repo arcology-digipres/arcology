@@ -17,7 +17,8 @@ volume adapters supply structural and heuristic candidates alongside them.
 | NTFS | Identifier, sector/cluster geometry and boot trailer | 7z |
 | ISO9660 | Primary volume descriptor identifier at sector 16 | 7z |
 | UFS1/FFS | Superblock magic, geometry and root inode | ufsreader |
-| System V | Primary superblock at `0x200`, or recovery evidence from an alternate superblock copy / carved inode table, with magic, geometry and root inode | sysv |
+| System V | Primary superblock at `0x200` (traditional or AT&T UNIX PC magic placement, big/little endian, 512/1024-byte blocks), or recovery evidence from an alternate superblock copy / carved inode table, with magic, geometry and root inode | sysv |
+| CPIO archive | Old/new ASCII or binary CPIO header, optionally after Unix compress (`.Z`) | cpio |
 | ADFS | FileCore structures and/or Acorn volume identification | acornfsextract |
 | AFS | Acorn volume identification | acornfsextract |
 | DFS | Plausible catalogue within DFS addressable capacity | acornfsextract |
@@ -73,6 +74,11 @@ Layout probes determine boundaries separately from filesystem identification:
   warnings and extents past the image are clipped. Each slot is probed
   independently, see [System V/Torch extraction](SYSV_EXTRACTION.md) and the
   [Torch partition format note](format_info/torch/partition_torch.md).
+- AT&T UNIX PC VHB headers provide geometry, a new- or old-style 16-slice table
+  and a bad-block table. Mountable slices are 1–15 (slice 0 is the kernel's
+  whole-disk view). Odd-sector tracks have a spare last sector and BBT
+  redirection; slices are carved as contiguous logical views, see
+  [the UNIX PC VHB format note](format_info/unixpc/partition_vhb.md).
 - Strong whole-volume filesystem evidence takes priority over a possible stale
   PC table. Otherwise an accepted MBR/GPT layout takes priority over a whole-image
   DFS heuristic or damaged-checksum recovery candidate.
@@ -101,5 +107,6 @@ routing. Keep staging images and their contents outside the repository. The
 current regressions are in `ci/test_filesystem_identification.py`, with Acorn
 layout, hybrid-volume and dispatch coverage in `ci/test_acorn_extraction.py`,
 FileCore structure checks in `ci/test_adfs_detection.py`, Torch partition
-coverage in `ci/test_torch_partition.py` and System V extraction in
-`ci/test_sysv_extraction.py`.
+coverage in `ci/test_torch_partition.py`, UNIX PC VHB/BBT coverage in
+`ci/test_unixpc.py`, CPIO coverage in `ci/test_cpio.py` and System V extraction
+in `ci/test_sysv_extraction.py`.

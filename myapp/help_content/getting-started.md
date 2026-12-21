@@ -85,6 +85,7 @@ Within an item, artefacts are listed in the lower section.  Each artefact shows 
 | **ZIP** | ZIP archive |
 | **ARC** | Acorn ARC archive |
 | **TAR.GZ / TAR.BZ2 / TAR.ZST** | Compressed tar archives |
+| **CPIO / CPIO.Z** | Unix cpio archives, optionally Unix-compress compressed |
 | **A2R** | Apple II flux image |
 | **PDF** | PDF document |
 | **Acorn Sprite / Draw / Text** | RISC OS file formats — rendered for in-browser viewing |

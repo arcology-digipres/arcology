@@ -47,6 +47,9 @@ class HintKey:
     # Byte offset of a carved partition inside its source image; lets derived
     # partition extraction translate a whole-image ddrescue mapfile.
     PARTITION_START_BYTE = 'partition_start_byte'
+    # Geometry/BBT metadata for a carved UNIX PC logical partition view, used to
+    # translate whole-image ddrescue map ranges to logical partition offsets.
+    SYSV_GEOMETRY = 'sysv_geometry'
 
     # --- Archive / nested-extraction context ---
     # Threaded through ARCHIVE_EXTRACT and the follow-on analyses queued after

@@ -214,11 +214,16 @@ def process_format_identify(self, analysis: dict, artefact: dict, work_dir: Path
         )
         return
 
-    # ZIP has an end record we can check cheaply. Other archive prefixes
-    # remain tentative until we have checked for stronger disk evidence.
+    # ZIP has an end record we can check cheaply. CPIO sniffing validates a
+    # supported header (decompressing a short .Z prefix if needed), so both can
+    # skip the disk-layout probe.  Other archive prefixes remain tentative until
+    # stronger disk evidence is checked.
     sniffed = self._sniff_archive_magic(input_path)
-    confirmed_zip = sniffed is ArchiveType.ZIP and is_zipfile(input_path)
-    partitions, identification, disk_results = ([], None, {}) if confirmed_zip else probe_disk_layout(
+    confirmed_archive = (
+        (sniffed is ArchiveType.ZIP and is_zipfile(input_path))
+        or sniffed is ArchiveType.CPIO
+    )
+    partitions, identification, disk_results = ([], None, {}) if confirmed_archive else probe_disk_layout(
         input_path, unknown_upload=True,
     )
     selected = identification.selected if identification else None

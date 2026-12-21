@@ -214,7 +214,7 @@ async function refreshItemChoices(selectId) {
 
     /** Return true for archive files that may hold an untyped HostFS/NFS tree. */
     function isArchive(filename) {
-        return /\.(zip|tar|tgz|tar\.gz|tar\.bz2|tbz2|tar\.xz|txz|rar|7z|arc|spk|zoo)$/i
+        return /\.(zip|tar|tgz|tar\.gz|tar\.bz2|tbz2|tar\.xz|txz|cpio|cpio\.z|rar|7z|arc|spk|zoo)$/i
             .test(filename);
     }
 

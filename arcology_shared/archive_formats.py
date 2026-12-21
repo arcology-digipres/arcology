@@ -38,6 +38,7 @@ class ArchiveType(Enum):
     TARGZ = "tar_gz"
     TARBZ2 = "tar_bz2"
     TARXZ = "tar_xz"
+    CPIO = "cpio"
     SEVENZ = "7z"
     LHA = "lha"              # LHA / LZH archive
     ARJ = "arj"              # ARJ archive
@@ -211,6 +212,15 @@ ARCHIVE_FORMATS = {
         'extensions': ['.tar.xz', '.txz'],
         'tool': 'tar',
         'description': 'TAR archive compressed with xz',
+        'extract_creates_dir': True,
+    },
+    ArchiveType.CPIO: {
+        'name': 'CPIO Archive',
+        'category': ArchiveCategory.ARCHIVE,
+        'risc_os_filetype': None,
+        'extensions': ['.cpio', '.cpio.z'],
+        'tool': 'cpio',
+        'description': 'CPIO archive (old/new ASCII or binary; Unix compress .Z supported)',
         'extract_creates_dir': True,
     },
     ArchiveType.SEVENZ: {

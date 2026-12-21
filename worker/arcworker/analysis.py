@@ -391,6 +391,7 @@ class AnalysisWorker:
         container_format: str | None = None,
         partition_start_byte: int | None = None,
         damaged_fill: str | None = None,
+        sysv_geometry: dict | None = None,
     ):
         """Queue FILE_EXTRACTION with the standard hint structure."""
         from arcology_shared.enums import AnalysisType
@@ -406,6 +407,8 @@ class AnalysisWorker:
             hints[HintKey.PARTITION_START_BYTE] = partition_start_byte
         if damaged_fill:
             hints[HintKey.DAMAGED_BLOCK_FILL] = damaged_fill
+        if sysv_geometry:
+            hints[HintKey.SYSV_GEOMETRY] = sysv_geometry
         self.api.queue_analysis(
             artefact_uuid,
             AnalysisType.FILE_EXTRACTION.value,

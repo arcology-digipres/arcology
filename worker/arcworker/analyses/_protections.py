@@ -49,6 +49,7 @@ def queue_extraction_or_protection_remove(
     partition_image_path: str | None = None,
     partition_start_byte: int | None = None,
     damaged_fill: str | None = None,
+    sysv_geometry: dict | None = None,
 ) -> None:
     """Probe ``image_path`` against every registered protection scheme.
 
@@ -74,6 +75,8 @@ def queue_extraction_or_protection_remove(
             hints[HintKey.PARTITION_START_BYTE] = partition_start_byte
         if damaged_fill:
             hints[HintKey.DAMAGED_BLOCK_FILL] = damaged_fill
+        if sysv_geometry:
+            hints[HintKey.SYSV_GEOMETRY] = sysv_geometry
         worker.api.queue_analysis(
             target_uuid,
             scheme.analysis_type.value,
@@ -89,5 +92,6 @@ def queue_extraction_or_protection_remove(
         container_format=container_format,
         partition_start_byte=partition_start_byte,
         damaged_fill=damaged_fill,
+        sysv_geometry=sysv_geometry,
     )
 # vim: ts=4 sw=4 et
