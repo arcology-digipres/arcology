@@ -5,6 +5,7 @@ import stat
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 os.environ.setdefault('SQLALCHEMY_DATABASE_URI', 'sqlite:///:memory:')
 os.environ.setdefault('SECRET_KEY', 'sysv-s5fs-test-secret')
@@ -449,6 +450,53 @@ class TestS5FSFormats(unittest.TestCase):
         self.assertEqual((salvage_out / 'small').read_bytes(), b'ok')
         self.assertFalse((salvage_out / 'huge').exists())
         self.assertFalse((salvage_out / 'lost+found' / 'huge').exists())
+
+    def test_dump_tape_enforces_cumulative_logical_size_budget(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        block_size = 1024
+        byteorder = 'pdp11'
+        root_entries = [
+            (2, b'.'), (2, b'..'), (3, b'big1'), (4, b'big2'), (5, b'big3'),
+        ]
+        root_dinode = make_dinode(
+            byteorder, 0o40755, 2, 0, 0, len(root_entries) * 16, (4,))
+        root_block = bytearray(block_size)
+        for index, (number, name) in enumerate(root_entries):
+            offset = index * 16
+            put16(root_block, offset, number, byteorder)
+            root_block[offset + 2:offset + 16] = name.ljust(14, b'\0')
+        records = [
+            dump_header(block_size, byteorder, 1, inum=5, count=0),
+            dump_header(block_size, byteorder, 6, count=1),
+            bytes(block_size),
+            dump_header(block_size, byteorder, 3, count=1),
+            bytes(block_size),
+            dump_header(block_size, byteorder, 2, inum=2,
+                        dinode=root_dinode, count=4,
+                        flags=(True, False, False, False)),
+            bytes(root_block),
+        ]
+        for number in (3, 4, 5):
+            dinode = make_dinode(byteorder, 0o100644, 1, 1000, 100, 2000, ())
+            records.append(dump_header(
+                block_size, byteorder, 2, inum=number, dinode=dinode,
+                count=4, flags=(False, False, False, False)))
+        records.append(dump_header(block_size, byteorder, 5, inum=5, count=0))
+        image = self.root / 'dump-budget.tape'
+        image.write_bytes(b''.join(records))
+        with patch('worker.arcworker.tools.sysv.DUMP_MIN_FILESYSTEM_BYTES', 4096):
+            strict_out = self.root / 'out-budget-strict'
+            strict = extract_sysv(image, strict_out, salvage=False)
+            self.assertFalse(strict['success'])
+            self.assertIn('logical content', strict['error'])
+            self.assertFalse(strict_out.exists())
+
+            salvage_out = self.root / 'out-budget-salvage'
+            salvaged = extract_sysv(image, salvage_out)
+            self.assertTrue(salvaged['success'], salvaged)
+            self.assertEqual((salvage_out / 'big1').stat().st_size, 2000)
+            self.assertEqual((salvage_out / 'big2').stat().st_size, 2000)
+            self.assertFalse((salvage_out / 'big3').exists())
 
     def test_dump_tape_device_metadata_and_bad_checksum_rejected(self):
         from worker.arcworker.tools.filesystems import signature_candidates

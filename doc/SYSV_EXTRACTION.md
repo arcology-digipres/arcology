@@ -151,8 +151,9 @@ directory contents and files are extracted through the same catalogue path as
 disk images; record checksums are verified. The `TS_CLRI`/`TS_BITS` inode maps
 are skipped rather than applied. Because a dump tape has no filesystem-size
 field, declared inode sizes are bounded by the tape's actual data size (with a
-small floor for sparse files) so a tiny malformed tape cannot expand into
-gigabytes of zero-filled output.
+small floor for sparse files), and the cumulative declared size of accepted
+inodes is bounded by the same budget, so a tiny malformed tape cannot expand
+into gigabytes of zero-filled output.
 
 ## Extraction and metadata
 
