@@ -156,11 +156,23 @@ class TestBuildDirectoryTree(unittest.TestCase):
     def test_archive_path_flagged(self):
         p = _FakePartition('p1')
         rows = [('arch.zip/inner.txt', 'p1'), ('plain/readme', 'p1')]
-        archive_paths = {'arch.zip'}
+        archive_paths = {('p1', 'arch.zip')}
         result = self._tree(rows, [p], archive_paths=archive_paths)
         children = {c['name']: c for c in result[0]['children']}
         self.assertTrue(children['arch.zip']['is_archive'])
         self.assertFalse(children['plain']['is_archive'])
+
+    def test_archive_flag_is_scoped_to_partition(self):
+        p1 = _FakePartition('p1', index=0)
+        p2 = _FakePartition('p2', index=1)
+        rows = [('same.zip/inner.txt', 'p1'), ('same.zip/readme', 'p2')]
+        result = self._tree(rows, [p1, p2], archive_paths={('p1', 'same.zip')})
+        p1_child = result[0]['children'][0]
+        p2_child = result[1]['children'][0]
+        self.assertEqual(p1_child['name'], 'same.zip')
+        self.assertEqual(p2_child['name'], 'same.zip')
+        self.assertTrue(p1_child['is_archive'])
+        self.assertFalse(p2_child['is_archive'])
 
     # ── Multi-partition ───────────────────────────────────────────────────────
 

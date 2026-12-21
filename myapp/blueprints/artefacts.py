@@ -559,16 +559,20 @@ def dirtree_html(uuid):
     if len(dir_rows) > _TREE_PATH_LIMIT:
         dir_rows = dir_rows[:_TREE_PATH_LIMIT]
 
-    # Archive paths (for folder-vs-zip icons in the tree).
+    # Archive paths (for folder-vs-zip icons in the tree), scoped by partition
+    # so a same-named directory in another partition is not marked as an archive.
     arc_base = (
-        db.session.query(ExtractedFile.path)
+        db.session.query(ExtractedFile.path, Partition.uuid)
         .join(Partition)
         .filter(
             Partition.artefact_id.in_(all_ids),
             ExtractedFile.is_archive == True,  # noqa: E712
         )
     )
-    archive_paths = {row[0] for row in arc_base.limit(_TREE_PATH_LIMIT).all()}
+    archive_paths = {
+        (p_uuid, path)
+        for path, p_uuid in arc_base.limit(_TREE_PATH_LIMIT).all()
+    }
 
     # is_directory rows store the directory path itself (e.g. "dir1").
     # Append '/' so _extract_dir_set in build_directory_tree treats them as

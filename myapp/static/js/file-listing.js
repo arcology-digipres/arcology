@@ -250,20 +250,23 @@
         try { sessionStorage.setItem(SS_KEY, JSON.stringify({ expanded: expanded })); } catch (e) {}
     }
 
-    function expandNode(btn) {
+    function setNodeExpanded(btn, expanded) {
         var container = expandableContainer(btn);
         var ul = container && container.querySelector('.dir-tree-children');
         if (!ul) { return; }
-        btn.classList.add('expanded');
-        ul.style.display = '';
+        btn.classList.toggle('expanded', expanded);
+        ul.style.display = expanded ? '' : 'none';
+        btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        var label = expanded ? btn.dataset.collapseLabel : btn.dataset.expandLabel;
+        if (label) { btn.setAttribute('aria-label', label); }
+    }
+
+    function expandNode(btn) {
+        setNodeExpanded(btn, true);
     }
 
     function collapseNode(btn) {
-        var container = expandableContainer(btn);
-        var ul = container && container.querySelector('.dir-tree-children');
-        if (!ul) { return; }
-        btn.classList.remove('expanded');
-        ul.style.display = 'none';
+        setNodeExpanded(btn, false);
     }
 
     function ensurePartitionExpanded(partitionUuid) {

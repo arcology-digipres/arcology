@@ -410,6 +410,30 @@ class TestRecoveryAPI(unittest.TestCase):
         self.assertIn('dir-tree-expand-all', filtered_html)
         self.assertIn('dir-tree-collapse-all', filtered_html)
 
+    def test_directory_tree_archive_icons_are_partition_scoped(self):
+        from myapp.database import ExtractedFile, FilesystemType, Partition
+        from myapp.extensions import db
+        first = Partition(artefact_id=self.art.id, partition_index=0,
+                          filesystem=FilesystemType.ADFS, label='Boot')
+        second = Partition(artefact_id=self.art.id, partition_index=1,
+                           filesystem=FilesystemType.UFS, label='Unix')
+        db.session.add_all([first, second])
+        db.session.flush()
+        db.session.add_all([
+            ExtractedFile(partition_id=first.id, path='same.zip',
+                          filename='same.zip', is_archive=True),
+            ExtractedFile(partition_id=first.id, path='same.zip/item',
+                          filename='item'),
+            ExtractedFile(partition_id=second.id, path='same.zip/item',
+                          filename='item'),
+        ])
+        db.session.commit()
+        response = self.client.get(f'/artefacts/{self.art.uuid}/dirtree.html')
+        self.assertEqual(response.status_code, 200)
+        tree_html = response.get_data(as_text=True)
+        self.assertEqual(tree_html.count('bi-file-zip-fill text-info'), 1)
+        self.assertEqual(tree_html.count('bi-folder-fill text-warning'), 1)
+
     def test_partition_banner_shortens_existing_scsi_description(self):
         from myapp.database import Analysis, AnalysisStatus, AnalysisType, FilesystemType, Partition
         from myapp.extensions import db

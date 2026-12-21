@@ -112,7 +112,10 @@
     <div class="d-flex align-items-center">
         {%- if entry.children %}
         <button type="button" class="dir-tree-expand expanded"
-                aria-label="Collapse partition {{ p.partition_index }}">
+                aria-expanded="true"
+                aria-label="Collapse partition {{ p.partition_index }}"
+                data-expand-label="Expand partition {{ p.partition_index }}"
+                data-collapse-label="Collapse partition {{ p.partition_index }}">
             <i class="bi bi-chevron-right dir-tree-chevron"></i>
         </button>
         {%- else %}
@@ -133,7 +136,10 @@
         <li>
             <div class="d-flex align-items-center">
                 {%- if node.children %}
-                <button type="button" class="dir-tree-expand" aria-label="Expand {{ node.name }}">
+                <button type="button" class="dir-tree-expand" aria-expanded="false"
+                        aria-label="Expand {{ node.name }}"
+                        data-expand-label="Expand {{ node.name }}"
+                        data-collapse-label="Collapse {{ node.name }}">
                     <i class="bi bi-chevron-right dir-tree-chevron"></i>
                 </button>
                 {%- else %}
