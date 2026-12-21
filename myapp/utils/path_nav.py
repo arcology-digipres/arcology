@@ -93,7 +93,8 @@ def _build_children_map(all_dirs: frozenset[str]) -> dict[str, list[str]]:
 
 
 def _build_from_map(children_map: dict[str, list[str]], prefix: str,
-                    archive_paths: set[str]) -> list[dict]:
+                    archive_paths: set[tuple[str, str]],
+                    partition_uuid: str) -> list[dict]:
     """Recursively build tree nodes from a pre-computed children map."""
     result = []
     for dir_path in natsorted(children_map.get(prefix, []), alg=ns.IGNORECASE):
@@ -103,8 +104,9 @@ def _build_from_map(children_map: dict[str, list[str]], prefix: str,
         result.append({
             'name': name,
             'path': dir_path,
-            'is_archive': dir_path.rstrip('/') in archive_paths,
-            'children': _build_from_map(children_map, dir_path, archive_paths),
+            'is_archive': (partition_uuid, dir_path.rstrip('/')) in archive_paths,
+            'children': _build_from_map(
+                children_map, dir_path, archive_paths, partition_uuid),
         })
     return result
 
@@ -112,13 +114,16 @@ def _build_from_map(children_map: dict[str, list[str]], prefix: str,
 def build_directory_tree(
     path_rows: Iterable[tuple[str, str]],
     partitions: list,
-    archive_paths: set[str] | None = None,
+    archive_paths: set[tuple[str, str]] | None = None,
 ) -> list[dict]:
     """Build a partition-rooted directory tree for the artefact tree panel.
 
     *path_rows* is an iterable of ``(path, partition_uuid)`` tuples — one row
     per ``ExtractedFile``.  *partitions* is the ordered list of ``Partition``
     ORM objects for the artefact (and its derived artefacts).
+    *archive_paths*, when given, is a set of
+    ``(partition_uuid, path_without_trailing_slash)`` tuples so same-named
+    paths in different partitions cannot bleed archive icons across partitions.
 
     Returns a list of partition-level dicts::
 
@@ -131,7 +136,7 @@ def build_directory_tree(
     Partitions with no files are omitted.  The partition order from *partitions*
     is preserved.
     """
-    _arc: set[str] = archive_paths or set()
+    _arc: set[tuple[str, str]] = archive_paths or set()
 
     by_partition: dict[str, list[str]] = defaultdict(list)
     for path, p_uuid in path_rows:
@@ -146,7 +151,8 @@ def build_directory_tree(
         children_map = _build_children_map(all_dirs)
         result.append({
             'partition': partition,
-            'children': _build_from_map(children_map, '', _arc),
+            'children': _build_from_map(
+                children_map, '', _arc, partition.uuid),
         })
     return result
 

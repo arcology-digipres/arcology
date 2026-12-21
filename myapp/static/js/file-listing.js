@@ -201,46 +201,125 @@
 
     var SS_KEY = 'arcology_dirtree_expanded';
 
-    function getExpandedPaths() {
-        try { return new Set(JSON.parse(sessionStorage.getItem(SS_KEY) || '[]')); } catch (e) { return new Set(); }
+    function getExpandedState() {
+        var raw;
+        try { raw = sessionStorage.getItem(SS_KEY); } catch (e) { return null; }
+        if (raw === null) { return null; }
+        try {
+            var data = JSON.parse(raw);
+            // Legacy state was a bare array of directory keys and did not
+            // track partition blocks; leave partition defaults untouched then.
+            if (Array.isArray(data)) {
+                return { expanded: new Set(data), legacy: true };
+            }
+            if (data && Array.isArray(data.expanded)) {
+                return { expanded: new Set(data.expanded), legacy: false };
+            }
+        } catch (e) {}
+        return null;
     }
 
     // Include the partition in the key: different partitions can contain
     // same-named directories (e.g. tmp/) which must expand independently.
     function treeNodeKey(link) {
+        if (link.classList.contains('dir-tree-partition-root')) {
+            return 'partition:' + (link.dataset.partition || '');
+        }
         return (link.dataset.partition || '') + ':' + link.dataset.path;
+    }
+
+    function expandableContainer(btn) {
+        return btn.closest('li, .dir-tree-partition-block');
+    }
+
+    function linkForExpand(btn) {
+        var container = expandableContainer(btn);
+        if (!container) { return null; }
+        if (container.classList.contains('dir-tree-partition-block')) {
+            return container.querySelector('.dir-tree-partition-root');
+        }
+        return container.querySelector('.dir-tree-link[data-path]');
     }
 
     function saveExpandedState() {
         var expanded = [];
         panel.querySelectorAll('.dir-tree-expand.expanded').forEach(function (btn) {
-            var link = btn.closest('li') && btn.closest('li').querySelector('.dir-tree-link[data-path]');
+            var link = linkForExpand(btn);
             if (link) { expanded.push(treeNodeKey(link)); }
         });
-        try { sessionStorage.setItem(SS_KEY, JSON.stringify(expanded)); } catch (e) {}
+        try { sessionStorage.setItem(SS_KEY, JSON.stringify({ expanded: expanded })); } catch (e) {}
+    }
+
+    function setNodeExpanded(btn, expanded) {
+        var container = expandableContainer(btn);
+        var ul = container && container.querySelector('.dir-tree-children');
+        if (!ul) { return; }
+        btn.classList.toggle('expanded', expanded);
+        ul.style.display = expanded ? '' : 'none';
+        btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        var label = expanded ? btn.dataset.collapseLabel : btn.dataset.expandLabel;
+        if (label) { btn.setAttribute('aria-label', label); }
     }
 
     function expandNode(btn) {
-        var li = btn.closest('li');
-        var ul = li && li.querySelector('.dir-tree-children');
-        if (!ul) { return; }
-        btn.classList.add('expanded');
-        ul.style.display = '';
+        setNodeExpanded(btn, true);
     }
 
     function collapseNode(btn) {
-        var li = btn.closest('li');
-        var ul = li && li.querySelector('.dir-tree-children');
-        if (!ul) { return; }
-        btn.classList.remove('expanded');
-        ul.style.display = 'none';
+        setNodeExpanded(btn, false);
     }
 
-    function restoreExpandedState(expandedPaths) {
+    function ensurePartitionExpanded(partitionUuid) {
+        if (!partitionUuid) { return; }
+        var link = Array.from(panel.querySelectorAll('.dir-tree-link.dir-tree-partition-root')).find(function (el) {
+            return el.dataset.partition === partitionUuid;
+        });
+        var block = link && link.closest('.dir-tree-partition-block');
+        var btn = block && block.querySelector('.dir-tree-expand');
+        if (btn && !btn.classList.contains('expanded')) { expandNode(btn); }
+    }
+
+    function expandAllNodes() {
         panel.querySelectorAll('.dir-tree-expand').forEach(function (btn) {
-            var link = btn.closest('li') && btn.closest('li').querySelector('.dir-tree-link[data-path]');
-            if (link && expandedPaths.has(treeNodeKey(link))) {
+            expandNode(btn);
+        });
+        saveExpandedState();
+    }
+
+    // Collapse every node except the selected node and its ancestors, so the
+    // current location stays visible while unrelated branches are folded away.
+    function collapseAllExceptSelected() {
+        var keep = new Set();
+        var active = panel.querySelector('.dir-tree-link.active');
+        if (active && !active.classList.contains('dir-tree-root')) {
+            var partitionBlock = active.closest('.dir-tree-partition-block');
+            if (partitionBlock) {
+                keep.add(partitionBlock);
+                var li = active.closest('li');
+                while (li && partitionBlock.contains(li)) {
+                    keep.add(li);
+                    var parent = li.parentElement;
+                    li = parent ? parent.closest('li') : null;
+                }
+            }
+        }
+        panel.querySelectorAll('.dir-tree-expand').forEach(function (btn) {
+            var container = expandableContainer(btn);
+            if (container && keep.has(container)) { return; }
+            collapseNode(btn);
+        });
+        saveExpandedState();
+    }
+
+    function restoreExpandedState(state) {
+        if (!state) { return; }
+        panel.querySelectorAll('.dir-tree-expand').forEach(function (btn) {
+            var link = linkForExpand(btn);
+            if (!link) { return; }
+            if (state.expanded.has(treeNodeKey(link))) {
                 expandNode(btn);
+            } else if (!state.legacy || !link.classList.contains('dir-tree-partition-root')) {
+                collapseNode(btn);
             }
         });
     }
@@ -259,6 +338,9 @@
                 return !partitionUuid || el.dataset.partition === partitionUuid;
             });
             if (matchLink) {
+                var block = matchLink.closest('.dir-tree-partition-block');
+                var pbtn = block && block.querySelector('.dir-tree-expand');
+                if (pbtn && !pbtn.classList.contains('expanded')) { expandNode(pbtn); }
                 var li = matchLink.closest('li');
                 var btn = li && li.querySelector('.dir-tree-expand');
                 if (btn && !btn.classList.contains('expanded')) { expandNode(btn); }
@@ -273,9 +355,11 @@
         var path = params.get('path') || '';
         var partitionUuid = params.get('partition_uuid') || '';
 
-        // Restore saved expand/collapse state, then ensure ancestors of the
-        // current path are expanded (overrides any collapsed ancestors).
-        restoreExpandedState(getExpandedPaths());
+        // Restore saved expand/collapse state, then ensure the selected
+        // partition and ancestors of the current path are expanded (overrides
+        // any collapsed ancestors).
+        restoreExpandedState(getExpandedState());
+        ensurePartitionExpanded(partitionUuid);
         expandToPath(path, partitionUuid);
 
         // Clear existing highlights.
@@ -309,6 +393,20 @@
     // ── Click handling ───────────────────────────────────────────────────────
 
     function handleTreeClick(e) {
+        // Bulk expand/collapse controls — operate on the whole tree.
+        var expandAllBtn = e.target.closest('.dir-tree-expand-all');
+        if (expandAllBtn) {
+            e.preventDefault();
+            expandAllNodes();
+            return;
+        }
+        var collapseAllBtn = e.target.closest('.dir-tree-collapse-all');
+        if (collapseAllBtn) {
+            e.preventDefault();
+            collapseAllExceptSelected();
+            return;
+        }
+
         // Expand/collapse chevron button — toggle subtree, don't navigate.
         var expandBtn = e.target.closest('.dir-tree-expand');
         if (expandBtn) {
