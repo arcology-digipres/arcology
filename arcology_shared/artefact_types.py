@@ -75,6 +75,7 @@ EXTENSION_MAP = {
     '.aff':  ArtefactType.ACORN_DRAW,
     '.draw': ArtefactType.ACORN_DRAW,
     '.txt':  ArtefactType.ACORN_TEXT,
+    # Fallback names for transfers that lost native RISC OS filetype metadata.
     '.imp':  ArtefactType.ACORN_IMPRESSION,
     '.bc5':  ArtefactType.ACORN_IMPRESSION,
 
@@ -276,6 +277,7 @@ VIEWABLE_EXTENSIONS: dict[str, ArtefactType] = {
     # Word-processor documents — converted to plain text (searchable + viewable).
     '.doc':  ArtefactType.MS_WORD,
     '.docx': ArtefactType.MS_WORD,
+    # Fallback names for transfers that lost native RISC OS filetype metadata.
     '.imp':  ArtefactType.ACORN_IMPRESSION,
     '.bc5':  ArtefactType.ACORN_IMPRESSION,
     '.pdf':  ArtefactType.PDF,
@@ -307,14 +309,20 @@ RISCOS_VIEWABLE_FILETYPES: dict[str, ArtefactType] = {
 }
 
 
+# Archive extraction can preserve the Impression header name without its filetype.
+VIEWABLE_FILENAMES: dict[str, ArtefactType] = {
+    '!docdata': ArtefactType.ACORN_IMPRESSION,
+}
+
+
 def viewable_artefact_type(filename: str,
                            risc_os_filetype: str | None,
                            *, text_encoding: str | None = None) -> ArtefactType | None:
     """Return the convertible ArtefactType for a file, or None if not viewable.
 
-    Metadata-only: prefers the RISC OS filetype hex code, then falls back to the
-    filename extension and detected text encoding — the same precedence the
-    FORMAT_CONVERT extraction scan uses to pick files from a partition's list.
+    Metadata-only: checks the RISC OS filetype, filename suffix or extension,
+    known filenames, then detected text encoding. FORMAT_CONVERT uses this
+    function to select files from extracted partitions.
     """
     ft = (risc_os_filetype or '').lower()
     if ft:
@@ -326,8 +334,11 @@ def viewable_artefact_type(filename: str,
         if name_lower.endswith(suffix):
             return vt
     _, ext = os.path.splitext(name_lower)
-    return VIEWABLE_EXTENSIONS.get(ext) or (
-        ArtefactType.ACORN_TEXT if text_encoding == 'utf-8' else None)
+    return (
+        VIEWABLE_EXTENSIONS.get(ext)
+        or VIEWABLE_FILENAMES.get(name_lower)
+        or (ArtefactType.ACORN_TEXT if text_encoding == 'utf-8' else None)
+    )
 
 # Container extensions whose bytes a modern browser *may* be able to play
 # directly (subject to a codec check below).  Anything outside these sets is

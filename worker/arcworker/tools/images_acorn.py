@@ -7,6 +7,7 @@ Provides wrappers for converting Acorn Sprite and Draw files to portable formats
 import io
 import re
 import traceback as _tb
+from itertools import count
 from pathlib import Path
 from ..config import log
 from ..utils.text import decode_riscos_latin1
@@ -226,8 +227,16 @@ def _draw_u32(buf, offset: int, end: int) -> int | None:
     return int.from_bytes(raw, 'little')
 
 
+class DrawFontScanError(OSError):
+    """A Draw font inventory could not visit the whole document."""
+
+
+class DrawFontScanLimitError(DrawFontScanError):
+    """A Draw font inventory exhausted a resource limit."""
+
+
 def _walk_drawfile_objects(buf, start: int, end: int, *, exit_on_zero: bool,
-                           depth: int = 0):
+                           object_counter, depth: int = 0):
     """Yield ``(position, type_id, size)`` for DrawFile objects in [start, end).
 
     Descends into Group, Tagged and Text-area children using the same child
@@ -235,59 +244,68 @@ def _walk_drawfile_objects(buf, start: int, end: int, *, exit_on_zero: bool,
     terminate cleanly rather than raising or scanning past an object.
     """
     if depth > _DRAW_MAX_DEPTH:
-        return
+        raise DrawFontScanLimitError('nested DrawFile object limit reached')
     pos = start
-    seen = 0
-    while pos + 8 <= end and seen < _DRAW_MAX_OBJECTS:
+    while pos + 8 <= end:
         header = _draw_bytes(buf, pos, pos + 8)
         if len(header) < 8:
-            break
+            raise DrawFontScanError('truncated DrawFile object header')
         type_word = int.from_bytes(header[:4], 'little')
         type_id = type_word & 0xFF
         if type_id == 0 and exit_on_zero:
-            break
+            return
         size = int.from_bytes(header[4:8], 'little')
         if size < 8 or pos + size > end:
-            break
-        seen += 1
+            raise DrawFontScanError('invalid DrawFile object size')
+        if next(object_counter) > _DRAW_MAX_OBJECTS:
+            raise DrawFontScanLimitError('DrawFile object count limit reached')
         yield pos, type_id, size
 
         child_start = None
+        child_end = pos + size
         if type_id in (_DRAW_OBJ_GROUP, _DRAW_OBJ_TAGGED, _DRAW_OBJ_TEXT_AREA):
             payload_start = pos + 24  # 8-byte header + 16-byte bbox
             if type_id == _DRAW_OBJ_GROUP:
                 child_start = payload_start + 12  # 12-byte group name
             elif type_id == _DRAW_OBJ_TAGGED:
                 child_start = payload_start + 4  # 4-byte tag id
+                child_size = _draw_u32(buf, child_start + 4, child_end)
+                if child_size is None or child_size < 8 or child_start + child_size > child_end:
+                    raise DrawFontScanError('invalid tagged DrawFile object size')
+                child_end = child_start + child_size
             else:
                 child_start = payload_start
-            if child_start < pos + size:
+            if child_start < child_end:
                 yield from _walk_drawfile_objects(
-                    buf, child_start, pos + size, exit_on_zero=True,
-                    depth=depth + 1)
+                    buf, child_start, child_end, exit_on_zero=True,
+                    object_counter=object_counter, depth=depth + 1)
         pos += size
+    if pos != end and any(_draw_bytes(buf, pos, end)):
+        raise DrawFontScanError('truncated DrawFile object')
 
 
 def _parse_drawfile_font_table(buf, start: int, end: int,
                                font_table: dict[int, str]) -> None:
-    pos = start + 8  # skip object header (no bbox on font table objects)
-    payload_end = min(end, start + 8 + _DRAW_FONT_TABLE_CAP)
-    while pos < payload_end:
-        font_id = _draw_bytes(buf, pos, pos + 1)
-        if not font_id:
-            break
-        font_id_int = font_id[0]
-        if font_id_int == 0:
-            break
+    payload_start = start + 8  # font tables have no bounding box
+    payload_end = min(end, payload_start + _DRAW_FONT_TABLE_CAP)
+    raw = _draw_bytes(buf, payload_start, payload_end)
+    pos = 0
+    while pos < len(raw):
+        font_id = raw[pos]
+        if font_id == 0:
+            return
         pos += 1
-        raw = _draw_bytes(buf, pos, payload_end)
-        nul = raw.find(b'\x00')
+        nul = raw.find(b'\x00', pos)
         if nul < 0:
-            break
-        name = decode_riscos_latin1(raw[:nul]).strip()
+            if payload_end < end:
+                break
+            raise DrawFontScanError('unterminated DrawFile font name')
+        name = decode_riscos_latin1(raw[pos:nul]).strip()
         if name:
-            font_table[font_id_int] = name
-        pos += nul + 1
+            font_table[font_id] = name
+        pos = nul + 1
+    if payload_end < end:
+        raise DrawFontScanLimitError('DrawFile font table size limit reached')
 
 
 def _drawfile_text_font_id(buf, pos: int, type_id: int, size: int) -> int | None:
@@ -302,17 +320,120 @@ def _drawfile_text_font_id(buf, pos: int, type_id: int, size: int) -> int | None
         text_offset = payload + 56
     else:
         return None
-    if text_offset >= end:
-        return None
-    # A text object only counts if it actually carries text.  Check a bounded
-    # prefix (stops at NUL) rather than loading a pathological long string.
-    raw = _draw_bytes(buf, text_offset, min(end, text_offset + 4096))
-    nul = raw.find(b'\x00')
-    if nul >= 0:
-        raw = raw[:nul]
-    if not raw.strip():
-        return None
-    return _draw_u32(buf, font_offset, end)
+    # Check the terminator without loading a potentially large text object
+    # into memory or treating a truncated inventory as complete.
+    visible = False
+    while text_offset < end:
+        chunk_end = min(end, text_offset + 4096)
+        raw = _draw_bytes(buf, text_offset, chunk_end)
+        text, terminator, _ = raw.partition(b'\x00')
+        visible = visible or bool(text.strip())
+        if terminator:
+            return _draw_u32(buf, font_offset, end) if visible else None
+        if not raw:
+            break
+        text_offset = chunk_end
+    raise DrawFontScanError('unterminated DrawFile text object')
+
+
+_DRAW_AREA_FONT_DEFINITION = re.compile(rb'[ \t]*([0-9]{1,2})[ \t]*([^\s/\\]+)')
+_DRAW_AREA_DIGITS = b'0123456789'
+
+
+def _draw_text_area_bytes(buf, start: int, end: int):
+    """Yield the text bytes up to NUL, keeping only one chunk in memory."""
+    while start < end:
+        chunk_end = min(end, start + 4096)
+        chunk = _draw_bytes(buf, start, chunk_end)
+        text, terminator, _ = chunk.partition(b'\x00')
+        yield from text
+        if terminator:
+            return
+        if not chunk:
+            break
+        start = chunk_end
+    raise DrawFontScanError('unterminated DrawFile text area')
+
+
+def _draw_text_area_used_faces(stream) -> set[str]:
+    """Track local Draw text-area font definitions and numeric font switches."""
+    faces: dict[int, str] = {}
+    active = None
+    used: set[str] = set()
+    byte = next(stream, None)
+    while byte is not None:
+        if byte != ord('\\'):
+            if active and byte not in b' \t\n\r\v\f':
+                used.add(active)
+            byte = next(stream, None)
+            continue
+
+        command = next(stream, None)
+        byte = next(stream, None)
+        if command is None:
+            break
+        if command == ord('\\'):
+            if active:
+                used.add(active)
+        elif command in _DRAW_AREA_DIGITS:
+            number = command - ord('0')
+            if byte is not None and byte in _DRAW_AREA_DIGITS:
+                number = number * 10 + byte - ord('0')
+                byte = next(stream, None)
+            active = faces.get(number)
+            if byte == ord('/'):
+                byte = next(stream, None)
+        elif command == ord(';'):
+            # Comments end only at a newline, even if they contain slashes.
+            while byte is not None and byte != ord('\n'):
+                byte = next(stream, None)
+        elif command == ord('A') or (command == ord('U') and byte == ord('.')):
+            while byte is not None and byte in b' \t':
+                byte = next(stream, None)
+            if byte is not None:
+                byte = next(stream, None)
+            if byte == ord('/'):
+                byte = next(stream, None)
+        elif command == ord('V'):
+            while byte is not None and byte in b' \t':
+                byte = next(stream, None)
+            if byte in (ord('-'), ord('+')):
+                byte = next(stream, None)
+            while byte is not None and byte in _DRAW_AREA_DIGITS:
+                byte = next(stream, None)
+            if byte == ord('.'):
+                byte = next(stream, None)
+                while byte is not None and byte in _DRAW_AREA_DIGITS:
+                    byte = next(stream, None)
+            if byte == ord('/'):
+                byte = next(stream, None)
+        elif command not in b'-\n':
+            argument = bytearray()
+            while byte is not None and byte not in b'/\n\\':
+                if command == ord('F') and len(argument) < _DRAW_FONT_TABLE_CAP:
+                    argument.append(byte)
+                byte = next(stream, None)
+            if command == ord('F'):
+                definition = _DRAW_AREA_FONT_DEFINITION.match(argument)
+                if definition:
+                    faces[int(definition[1])] = decode_riscos_latin1(definition[2])
+            if byte in (ord('/'), ord('\n')):
+                byte = next(stream, None)
+    return used
+
+
+def _drawfile_text_area_fonts(buf, pos: int, size: int) -> set[str]:
+    end = pos + size
+    cursor = pos + 24
+    # Text column objects precede a zero word and four more words of metadata.
+    while _draw_u32(buf, cursor, end) == 10:
+        column_size = _draw_u32(buf, cursor + 4, end)
+        if column_size != 24:
+            raise DrawFontScanError('invalid DrawFile text column size')
+        cursor += column_size
+    if _draw_u32(buf, cursor, end) != 0 or cursor + 20 > end:
+        raise DrawFontScanError('truncated DrawFile text area')
+    return _draw_text_area_used_faces(_draw_text_area_bytes(buf, cursor + 20, end))
 
 
 def _drawfile_used_fonts_from_buffer(buf) -> list[str]:
@@ -321,27 +442,32 @@ def _drawfile_used_fonts_from_buffer(buf) -> list[str]:
         return []
     font_table: dict[int, str] = {}
     used_ids: set[int] = set()
+    names: set[str] = set()
     for pos, type_id, size in _walk_drawfile_objects(
-            buf, 40, len(buf), exit_on_zero=False):
+            buf, 40, len(buf), exit_on_zero=False, object_counter=count(1)):
         if type_id == _DRAW_OBJ_FONT_TABLE:
             _parse_drawfile_font_table(buf, pos, pos + size, font_table)
         elif type_id in (_DRAW_OBJ_TEXT, _DRAW_OBJ_TRANSFORMED_TEXT):
             font_id = _drawfile_text_font_id(buf, pos, type_id, size)
             if font_id is not None:
                 used_ids.add(font_id)
-    return sorted({font_table[fid] for fid in used_ids if fid in font_table})
+        elif type_id == _DRAW_OBJ_TEXT_AREA:
+            names.update(_drawfile_text_area_fonts(buf, pos, size))
+    names.update(font_table[fid] for fid in used_ids if fid in font_table)
+    return sorted(names)
 
 
 def drawfile_used_fonts(path: Path) -> list[str]:
-    """Return the distinct font-table names used by text in a DrawFile.
+    """Return the distinct font names used by text in a DrawFile.
 
     Uses bounded random-access reads (the file can carry large embedded sprite/
-    JPEG objects).  Never raises: malformed input returns an empty list.
+    JPEG objects). Structural truncation and read errors are reported so the
+    caller can distinguish an incomplete scan.
     """
     try:
         with open_sector_reader(Path(path)) as buf:
             return _drawfile_used_fonts_from_buffer(buf)
-    except (OSError, ValueError, IndexError):
+    except (ValueError, IndexError):
         return []
 
 
@@ -364,11 +490,9 @@ def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict
             svg_path (Path | None)
             error (str | None)
             process_output (dict)
-            fonts_used (list[str])
     """
     _DRAWFILE_RENDER_DIR = '/opt/drawfile_render'
 
-    fonts_used = drawfile_used_fonts(input_path)
     output_dir.mkdir(parents=True, exist_ok=True)
     output_base = str(output_dir / f'{analysis_uuid}_draw')
     svg_candidate = Path(output_base + '.svg')
@@ -386,7 +510,6 @@ def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict
         return tool_result(
             False, tool='drawfile_render', error=str(e),
             process_output=process_output, svg_path=None,
-            fonts_used=fonts_used,
         )
 
     if not svg_candidate.exists():
@@ -395,13 +518,11 @@ def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict
             False, tool='drawfile_render',
             error='drawfile_render produced no output',
             process_output=process_output, svg_path=None,
-            fonts_used=fonts_used,
         )
 
     return tool_result(
         True, tool='drawfile_render',
         process_output=process_output, svg_path=svg_candidate,
-        fonts_used=fonts_used,
     )
 
 # vim: ts=4 sw=4 et

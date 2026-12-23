@@ -3,6 +3,11 @@ import click
 from ..services.document_fonts import collect_document_font_report
 
 
+def _terminal_text(value: str) -> str:
+    """Keep untrusted names and converter labels on a single printable row."""
+    return repr(value)[1:-1]
+
+
 @click.command('document-fonts')
 @click.option('--format', 'format_filter', default=None,
               help='Filter by source format (e.g. impression, drawfile).')
@@ -22,8 +27,8 @@ def document_fonts(format_filter, font_filter, missing_only, font_dirs, as_json)
 
     Reads the normalised ``document_fonts`` table (populated from Impression
     and DrawFile FORMAT_CONVERT results). "Missing" is derived at query time
-    against the current font manifest, so adding a mapped/bundled font changes
-    the result without re-converting documents.
+    using each converter's lookup rules against the current worker font files.
+    Adding a mapped or bundled font changes the report for existing documents.
 
     Examples:
 
@@ -44,6 +49,8 @@ def document_fonts(format_filter, font_filter, missing_only, font_dirs, as_json)
                 'No font manifest found (no mapping/font files in the search '
                 'paths). Pass --font-dir pointing at the worker font directory.'
             )
+        if any(entry['available'] is None for entry in fonts):
+            click.echo('WARNING: availability is unknown for some fonts.', err=True)
         fonts = [entry for entry in fonts if entry['available'] is False]
 
     if as_json:
@@ -72,8 +79,8 @@ def document_fonts(format_filter, font_filter, missing_only, font_dirs, as_json)
         available = '?' if entry['available'] is None else (
             'yes' if entry['available'] else 'NO')
         row = [
-            entry['font_name'],
-            ','.join(entry['formats']) or '-',
+            _terminal_text(entry['font_name']),
+            _terminal_text(','.join(entry['formats'])) or '-',
             str(entry['documents']),
             str(entry['occurrences']),
         ]

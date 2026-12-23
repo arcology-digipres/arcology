@@ -40,5 +40,8 @@ services:
       - S3_REGION=${S3_REGION:-garage}
     # Workers no longer need shared volume mounts for uploads/outputs
     # — they access files via S3 and use local temp space for processing.
-    # Uncomment below to remove the shared volumes:
-    # volumes: !override []
+    # Uncomment below to remove the uploads/outputs mounts while retaining
+    # the font directory used by the web report and worker converters:
+    # volumes: !override
+    #   - ./worker/build/fonts:/mnt/arcology-fonts:ro
+    #   - font-inventory:/run/arcology-fonts

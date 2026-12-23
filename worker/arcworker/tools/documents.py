@@ -20,6 +20,7 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from functools import partial
 from pathlib import Path
 from ..config import log
 from .base import (
@@ -247,8 +248,10 @@ def _collect_impression_used_fonts(document, converter, text_entry_type) -> list
             continue
         try:
             story = document.story(entry)
-        except Exception:  # noqa: BLE001 - unreadable story is reported elsewhere
-            continue
+        except TimeoutError:
+            raise
+        except Exception as exc:
+            raise OSError('could not read an Impression story') from exc
         for paragraph in getattr(story, 'paragraphs', ()):
             for item in getattr(paragraph, 'items', ()):
                 slots = getattr(item, 'style_slots', None)
@@ -256,8 +259,10 @@ def _collect_impression_used_fonts(document, converter, text_entry_type) -> list
                     continue
                 try:
                     style = converter.resolve_style(slots)
-                except Exception:  # noqa: BLE001 - bad style is reported elsewhere
-                    continue
+                except TimeoutError:
+                    raise
+                except Exception as exc:
+                    raise OSError('could not resolve an Impression text style') from exc
                 name = getattr(style, 'font_style_name', None)
                 if name:
                     fonts.add(name.strip())
@@ -265,7 +270,7 @@ def _collect_impression_used_fonts(document, converter, text_entry_type) -> list
     return sorted(fonts)
 
 
-def riscos_impression_to_text(path: Path) -> dict:
+def riscos_impression_to_text(path: Path, *, defer_font_scan: bool = False) -> dict:
     """Extract readable text from a RISC OS Impression document as Markdown.
 
     Uses the optional pure-Python ``riscos-impression`` package (MIT).  Handles
@@ -273,6 +278,7 @@ def riscos_impression_to_text(path: Path) -> dict:
     trees (passing the parent directory to the library).  Conversion warnings
     from the package's own log are returned in the result's ``warnings`` list,
     and the document's referenced text fonts are returned in ``fonts_used``.
+    The worker can request a deferred scan to give it a separate deadline.
     """
     try:
         from riscos_impression.io.reader import load_document
@@ -299,8 +305,6 @@ def riscos_impression_to_text(path: Path) -> dict:
                 error=f'Impression document too large ({total} bytes)')
         document = load_document(source)
         converter = MarkdownConverter(document)
-        fonts_used = _collect_impression_used_fonts(
-            document, converter, DictionaryEntryType.TEXT)
         with tempfile.TemporaryDirectory(prefix='riscos-impression-') as tmp:
             out_path = Path(tmp) / 'document.md'
             converter.convert(out_path)
@@ -311,9 +315,19 @@ def riscos_impression_to_text(path: Path) -> dict:
                 continue
             location = f' ({entry.location})' if entry.location else ''
             warnings.append(f'[{entry.area}] {entry.message}{location}')
-        return tool_result(
-            True, tool='riscos-impression', text=text, warnings=warnings,
-            fonts_used=fonts_used)
+        scan_fonts = partial(_collect_impression_used_fonts, document, converter, DictionaryEntryType.TEXT)
+        result = tool_result(True, tool='riscos-impression', text=text, warnings=warnings)
+        if defer_font_scan:
+            result['scan_fonts'] = scan_fonts
+        else:
+            try:
+                result['fonts_used'] = scan_fonts()
+            except OSError as exc:
+                result['font_scan_incomplete'] = True
+                warnings.append(f'Impression font scan incomplete: {exc}')
+        return result
+    except TimeoutError:
+        raise
     except Exception:  # noqa: BLE001 - untrusted document decoder
         return exception_result('riscos-impression', 'Impression conversion failed')
 

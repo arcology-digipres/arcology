@@ -46,10 +46,14 @@ flask rebuild-search-index
 
 Report fonts referenced by converted documents (Impression text styles and
 DrawFile text objects), read from the normalised `document_fonts` table. A
-"missing" font is derived at query time by comparing usage with the current
-font manifest (mapping keys from `font-mapping.json` whose candidates exist,
-font files in the font roots, and standard PDF base fonts) — adding a mapped
-font does not require re-converting historical documents.
+"missing" font is derived at query time. Impression uses its own font
+resolver, including internal name aliases, loadable mapped fonts, and
+standard PDF base names. DrawFile uses the requested fontconfig family and
+the deployed worker’s fontconfig inventory, including system families and
+configured aliases. If availability differs by format,
+the report shows separate rows so `--missing` identifies the affected formats.
+The Documents column counts individual extracted source paths within each
+partition as well as standalone documents.
 
 ```bash
 flask document-fonts                               # used fonts table
@@ -61,8 +65,19 @@ flask document-fonts --font-dir worker/build/fonts # explicit font manifest root
 
 By default font roots are `RISCOS_IMPRESSION_FONT_DIR`, `/usr/share/fonts/arcology`
 and (when running from the repo) `worker/build/fonts`. When no mapping/font
-files are found, availability is reported as unknown unless `--font-dir` is
-given.
+files are found, Impression availability is reported as unknown. Use
+`--font-dir` to point at the worker font files. Without a deployed worker
+inventory, the DrawFile report confirms families found in the supplied files
+and leaves other families unknown.
+
+With the standard Compose deployment, the web app and workers mount the same
+read-only font directory. When the host directory is empty, workers use the
+fonts bundled in their image. For that deployment, use `--font-dir` with a
+copy of the bundled font directory to check Impression availability from the
+web app. Stop workers before editing the shared directory and start them again
+afterwards so they reload the font set and publish the new DrawFile inventory. A worker image rebuild is only needed for
+standalone workers that use the fonts bundled in their image. For remote
+workers with a separate font set, pass the matching directory to `--font-dir`.
 
 ## backfill-document-fonts
 
@@ -70,6 +85,10 @@ Rebuild `document_fonts` from completed `FORMAT_CONVERT` analysis details that
 already carry `fonts_used` (e.g. after deploying used-font extraction or
 migrating an existing database). This does not re-run conversions; documents
 converted before used-font extraction was added need a re-analysis first.
+
+After upgrading an existing font index to partition-aware storage, run this
+command to restore partition identities and recover usage from completed
+conversions whose paths previously collided.
 
 ```bash
 flask backfill-document-fonts
@@ -262,6 +281,15 @@ flask reanalyse --item ca0dcd66
 flask reanalyse --artefact-type SCP
 flask reanalyse --artefact-type HFE
 
+# Backfill previews for legacy Impression, Draw, RTF, or Word documents
+flask reanalyse --contains-format impression --dry-run
+flask reanalyse --contains-format impression --priority low
+flask reanalyse --contains-format draw --priority low
+
+# Regenerate previews that used a font after installing or replacing it
+flask reanalyse --uses-font "Homerton" --dry-run
+flask reanalyse --uses-font "Homerton.Bold" --contains-format impression --priority low
+
 # Filter by taxonomy
 flask reanalyse --platform "Acorn Archimedes"
 flask reanalyse --tag "needs-review"
@@ -283,8 +311,20 @@ Options:
 | `--platform NAME` | Restrict to items on this platform |
 | `--category NAME` | Restrict to items in this category |
 | `--artefact-type TYPE` | Restrict to this artefact type (e.g. `SCP`, `HFE`, `IMG`) |
+| `--contains-format FORMAT` | Match a standalone source or an extracted file by format. Examples include `impression`, `draw`, `rtf`, and `word`. See `flask reanalyse --help` for all supported values. |
+| `--uses-font NAME` | Match a recorded font name or family exactly, ignoring case. |
 | `--priority TIER` | Queue priority for the re-analysis: `low`, `normal` (default), `high`, `urgent`. Use `low` for a background bulk re-analysis that yields to other work |
 | `--dry-run` | Show what would be requeued without making changes |
+
+Format selection uses indexed filenames and RISC OS filetypes, so it can find
+documents indexed before preview conversion or font tracking was added.
+Native Impression documents use RISC OS filetypes `&BC5` or `&D87`, with
+`!DocData` as the directory-mode header. Arcology treats `.imp` and `.bc5` as
+filename hints for copies that have lost their RISC OS metadata.
+Font selection requires previously recorded font usage. Both selectors match
+across the root and its derived artefacts, and each matching root is queued once.
+When combined, both filters must match somewhere under the same root.
+
 
 ## cancel-analysis
 

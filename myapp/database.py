@@ -1240,20 +1240,23 @@ class DocumentFont(db.Model):
     happens to have installed; missing-font reports are derived by comparing
     these rows with the current font manifest.
 
-    One row per (artefact, file_path, converter, font_name).  ``file_path`` is
-    NULL for a directly-uploaded artefact, or the ``ExtractedFile.path`` for a
-    file inside a disc image / archive.  ``family``/``weight``/``slant`` are a
+    One row per (artefact, partition, file_path, converter, font_name).
+    For extracted sources, the partition and ``ExtractedFile.path`` together
+    identify the document. Direct conversions have neither.  ``family``/``weight``/``slant`` are a
     lightweight parse of ``font_name`` for grouping/filtering.
     """
     __tablename__ = "document_fonts"
     __table_args__ = (
-        Index("ix_document_fonts_artefact_path", "artefact_id", "file_path"),
+        Index("ix_document_fonts_artefact_partition_path", "artefact_id", "partition_id", "file_path"),
+        Index("ix_document_fonts_partition_id", "partition_id"),
         Index("ix_document_fonts_font_name", "font_name"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     artefact_id: Mapped[int] = mapped_column(
         ForeignKey("artefacts.id", ondelete="CASCADE"), nullable=False)
+    partition_id: Mapped[int | None] = mapped_column(
+        ForeignKey("partitions.id", ondelete="CASCADE"), nullable=True)
     file_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
     # Normalised source format, e.g. 'impression' / 'drawfile'.
     converter: Mapped[str | None] = mapped_column(String(64), nullable=True)

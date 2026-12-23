@@ -7,8 +7,7 @@ objects) as ``fonts_used`` in the analysis details JSON.  This service:
   * mirrors those lists into the normalised ``document_fonts`` table for
     system-wide queries/filtering;
   * derives a missing-font report by comparing used names with the current
-    worker font manifest (``font-mapping.json`` keys + bundled font files +
-    standard PDF base names);
+    font files using the rules for each converter;
   * provides a table-wide rebuild helper for the admin CLI.
 
 Availability is deliberately evaluated at report time, not recorded on the
@@ -18,14 +17,23 @@ missing-font result without re-converting historical documents.
 
 import json
 import os
-import re
+from functools import cache
 from pathlib import Path
 from sqlalchemy import or_
 from arcology_shared.enums import AnalysisType
+from arcology_shared.fontconfig import (
+    MAPPING_FILENAMES,
+    collect_aliases,
+    font_families,
+    fontconfig_available,
+    fontconfig_family_key,
+)
+from arcology_shared.hints import HintKey
 from ..database import (
     Analysis,
     AnalysisStatus,
     DocumentFont,
+    Partition,
 )
 from ..extensions import db
 
@@ -45,7 +53,7 @@ _SLANT_TOKENS = {
 }
 
 # The 14 standard PDF base fonts excluded by riscos-impression's own
-# missing-font check.  Normalised the same way as manifest names below.
+# missing-font check.
 _STANDARD_PDF_FONTS = (
     'Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique',
     'Helvetica-BoldOblique', 'Times-Roman', 'Times-Bold',
@@ -54,13 +62,8 @@ _STANDARD_PDF_FONTS = (
     'Symbol', 'ZapfDingbats',
 )
 
-_MAPPING_FILENAMES = ('font-mapping.json', 'fonts.json')
-_FONT_EXTENSIONS = ('.ttf', '.otf')
-
-
-def normalise_font_name(name: str) -> str:
-    """Normalise a font name for availability matching."""
-    return re.sub(r'[^a-z0-9]', '', (name or '').lower())
+_FONT_EXTENSIONS = ('.ttf', '.otf', '.ttc', '.otc')
+_MAX_FONT_NAME = DocumentFont.__table__.c.font_name.type.length
 
 
 def parse_font_name(font_name: str) -> tuple[str | None, str | None, str | None]:
@@ -108,7 +111,8 @@ def iter_font_usages(details: dict):
       * extraction scan: per-output ``fonts_used`` + ``source_file``
       * direct artefact: per-output ``fonts_used`` (and top-level fallback)
 
-    Non-dict details, malformed entries and blank names are skipped.
+    Non-dict details and invalid names are skipped. The raw analysis details
+    retain names that cannot be indexed in the bounded database columns.
     """
     if not isinstance(details, dict):
         return
@@ -116,23 +120,23 @@ def iter_font_usages(details: dict):
     found_output_usage = False
     if isinstance(outputs, list):
         for out in outputs:
-            if not isinstance(out, dict):
+            if not isinstance(out, dict) or out.get('font_scan_incomplete'):
                 continue
             fonts = out.get('fonts_used')
             if not isinstance(fonts, list):
                 continue
             source_file = out.get('source_file') or None
             converter = normalise_converter(out.get('tool'))
+            found_output_usage |= bool(fonts)
             for font in fonts:
                 if not isinstance(font, str):
                     continue
                 name = font.strip()
-                if not name:
+                if not name or len(name) > _MAX_FONT_NAME or '\x00' in name:
                     continue
-                found_output_usage = True
                 yield source_file, converter, name
 
-    if found_output_usage:
+    if found_output_usage or details.get('mode') == 'extraction_scan':
         return
 
     # Direct-mode details (or hand-built fixtures) may carry only the
@@ -151,7 +155,7 @@ def iter_font_usages(details: dict):
         if not isinstance(font, str):
             continue
         name = font.strip()
-        if name:
+        if name and len(name) <= _MAX_FONT_NAME and '\x00' not in name:
             yield None, converter, name
 
 
@@ -163,15 +167,18 @@ def _detail_paths(details: dict) -> set[str | None]:
     outputs = details.get('outputs')
     if isinstance(outputs, list):
         for out in outputs:
-            if isinstance(out, dict):
-                paths.add(out.get('source_file') or None)
-    failed = details.get('failed_conversions')
-    if isinstance(failed, list):
-        for entry in failed:
-            if isinstance(entry, dict):
-                paths.add(entry.get('source_file') or None)
-    if not paths and isinstance(details.get('fonts_used'), list):
-        paths.add(None)
+            if not isinstance(out, dict) or out.get('font_scan_incomplete'):
+                continue
+            converter = normalise_converter(out.get('tool'))
+            if converter in _FONT_FORMAT_BY_TOOL.values() and not isinstance(out.get('fonts_used'), list):
+                # Older workers could emit a preview without scanning fonts.
+                continue
+            paths.add(out.get('source_file') or None)
+    # A failed conversion or incomplete scan has no new usage to replace.
+    # Top-level usage is a legacy fallback for direct conversions only.
+    if not paths and not outputs and details.get('mode') != 'extraction_scan':
+        if isinstance(details.get('fonts_used'), list):
+            paths.add(None)
     return paths
 
 
@@ -179,10 +186,9 @@ def handle_document_fonts(analysis: Analysis, details: dict,
                           full_rebuild: bool = False) -> None:
     """Replace ``document_fonts`` rows for the paths this analysis owns.
 
-    Scoped deletion mirrors ``handle_search_documents``: an artefact may have
-    several FORMAT_CONVERT analyses (top-level + nested archives), so only the
-    ``(artefact_id, file_path)`` paths present in this result are replaced.
-    Imported/full rebuilds clear the whole table up front instead.
+    A conversion batch owns only the paths it touched within one partition.
+    Older workers supplied the partition in analysis hints instead of details.
+    Direct conversions use a null partition.
     """
     art_id = analysis.artefact_id
     if art_id is None or not isinstance(details, dict):
@@ -195,6 +201,25 @@ def handle_document_fonts(analysis: Analysis, details: dict,
     if not entries and not paths:
         return
 
+    partition_id = None
+    if any(path is not None for path in paths):
+        partition_uuid = details.get(HintKey.PARTITION_UUID)
+        if not partition_uuid and analysis.hints:
+            try:
+                hints = json.loads(analysis.hints)
+            except (TypeError, ValueError):
+                hints = None
+            if isinstance(hints, dict):
+                partition_uuid = hints.get(HintKey.PARTITION_UUID)
+        if isinstance(partition_uuid, str):
+            partition_id = db.session.query(Partition.id).filter_by(
+                uuid=partition_uuid, artefact_id=art_id,
+            ).scalar()
+            if partition_id is None:
+                # A stale result for a removed or unrelated partition must
+                # not replace any current rows.
+                return
+
     conds = []
     if None in paths:
         conds.append(DocumentFont.file_path.is_(None))
@@ -203,7 +228,9 @@ def handle_document_fonts(analysis: Analysis, details: dict,
         conds.append(DocumentFont.file_path.in_(non_null))
     if conds:
         DocumentFont.query.filter(
-            DocumentFont.artefact_id == art_id, or_(*conds)
+            DocumentFont.artefact_id == art_id,
+            DocumentFont.partition_id == partition_id,
+            or_(*conds),
         ).delete(synchronize_session=False)
 
     seen = set()
@@ -215,6 +242,7 @@ def handle_document_fonts(analysis: Analysis, details: dict,
         family, weight, slant = parse_font_name(font_name)
         db.session.add(DocumentFont(
             artefact_id=art_id,
+            partition_id=partition_id,
             file_path=source_file,
             converter=converter,
             font_name=font_name,
@@ -242,6 +270,7 @@ def rebuild_document_fonts(echo=None) -> dict:
             status=AnalysisStatus.COMPLETED,
             success=True,
         )
+        .order_by(Analysis.completed_at.asc().nulls_first(), Analysis.id)
         .all()
     )
     processed = 0
@@ -283,88 +312,145 @@ def default_font_roots() -> list[Path]:
     return roots
 
 
-def _mapping_candidate_exists(candidate: str, mapping_path: Path,
-                              roots: list[Path]) -> bool:
-    raw = Path(candidate).expanduser()
-    if raw.is_absolute():
-        return raw.is_file()
-    paths = [mapping_path.parent / raw]
-    paths.extend(root / raw for root in roots if root.is_dir())
-    return any(path.is_file() for path in paths)
-
-
-def _load_mapping_file(mapping_path: Path, roots: list[Path],
-                       names: set[str]) -> bool:
-    try:
-        data = json.loads(mapping_path.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict):
-        return False
-    for riscos_name, candidates in data.items():
-        if isinstance(candidates, str):
-            candidates = [candidates]
-        if not isinstance(candidates, list):
+def _font_root_files(root: Path):
+    """Walk the worker's font tree, including linked directories, once per inode."""
+    seen = set()
+    for directory, subdirs, files in os.walk(root, followlinks=True):
+        path = Path(directory)
+        try:
+            info = path.stat()
+        except OSError:
+            subdirs.clear()
             continue
-        if any(
-            isinstance(candidate, str)
-            and _mapping_candidate_exists(candidate, mapping_path, roots)
-            for candidate in candidates
-        ):
-            key = normalise_font_name(str(riscos_name))
-            if key:
-                names.add(key)
-    return True
+        identity = (info.st_dev, info.st_ino)
+        if identity in seen:
+            subdirs.clear()
+            continue
+        seen.add(identity)
+        subdirs.sort()
+        yield from (path / name for name in files)
 
 
-def load_font_manifest(font_dirs=None) -> tuple[set[str], bool]:
-    """Return ``(normalised_available_fonts, manifest_found)``.
-
-    Reads ``font-mapping.json``/``fonts.json`` keys (whose candidate files
-    actually exist), font filenames in the given roots, and the standard PDF
-    base-font names.  ``manifest_found`` is False when no mapping file or font
-    files were found at all (so callers should not claim everything missing).
-    """
-    roots = [Path(p) for p in font_dirs] if font_dirs else default_font_roots()
-    names = {normalise_font_name(n) for n in _STANDARD_PDF_FONTS}
-    manifest_found = False
-
+def _font_resources(roots: list[Path]) -> tuple[list[Path], bool]:
+    files = set()
+    has_mapping = False
     for root in roots:
         if root.is_file():
-            suffix = root.suffix.lower()
-            if suffix == '.json':
-                if _load_mapping_file(root, roots, names):
-                    manifest_found = True
-            elif suffix in _FONT_EXTENSIONS:
-                key = normalise_font_name(root.stem)
-                if key:
-                    names.add(key)
-                manifest_found = True
+            if root.suffix.lower() == '.json':
+                has_mapping = True
+                paths = _font_root_files(root.parent)
+            else:
+                paths = [root]
         elif root.is_dir():
-            for filename in _MAPPING_FILENAMES:
-                mapping_path = root / filename
-                if mapping_path.is_file():
-                    if _load_mapping_file(mapping_path, roots, names):
-                        manifest_found = True
-            for path in root.rglob('*'):
-                if path.is_file() and path.suffix.lower() in _FONT_EXTENSIONS:
-                    key = normalise_font_name(path.stem)
-                    if key:
-                        names.add(key)
-                    manifest_found = True
-    return names, manifest_found
+            paths = _font_root_files(root)
+            has_mapping |= any((root / name).is_file() for name in MAPPING_FILENAMES)
+        else:
+            continue
+        files.update(path for path in paths
+                     if path.suffix.lower() in _FONT_EXTENSIONS and path.is_file())
+    return sorted(files), has_mapping or bool(files)
+
+
+def _drawfile_families(roots: list[Path]) -> set[str] | None:
+    if not fontconfig_available():
+        return None
+
+    # DrawFile passes the family before the first dot to Cairo. A generic
+    # fallback family does not make the requested family available.
+    scan = cache(font_families)
+
+    def first_family(path):
+        families = scan(path)
+        return families[0] if families else None
+
+    paths = [
+        root.parent if root.is_file() and root.suffix.lower() == '.json' else root
+        for root in roots if root.exists()
+    ]
+    font_files = {
+        path for root in paths for path in (_font_root_files(root) if root.is_dir() else (root,))
+        if path.is_file() and path.suffix.lower() != '.json'
+    }
+    installed = {fontconfig_family_key(family) for path in font_files for family in scan(path)}
+    aliases = {
+        fontconfig_family_key(alias)
+        for root in roots
+        for alias, target in collect_aliases(root, family_for=first_family).items()
+        if fontconfig_family_key(target) in installed
+    }
+    return installed | aliases
+
+
+def _impression_availability(requests, roots):
+    from riscos_impression.output.extra_fonts import find_font
+
+    standard = {name.lower() for name in _STANDARD_PDF_FONTS}
+    env_key = 'RISCOS_IMPRESSION_FONT_DIR'
+    previous = os.environ.get(env_key)
+    # The pinned resolver takes its roots from the environment. This report
+    # runs synchronously in the admin CLI.
+    os.environ[env_key] = os.pathsep.join(map(str, roots))
+    try:
+        return {
+            (converter, name, weight, slant): name.lower() in standard or find_font(
+                name, bold=weight in {'semibold', 'bold', 'extrabold', 'black'},
+                italic=slant in {'italic', 'oblique'},
+            ) is not None
+            for converter, name, weight, slant in requests
+        }
+    finally:
+        if previous is None:
+            os.environ.pop(env_key, None)
+        else:
+            os.environ[env_key] = previous
+
+
+def _worker_font_inventory(path: str) -> tuple[set[str] | None, bool]:
+    try:
+        inventory = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None, False
+    if not isinstance(inventory, dict):
+        return None, False
+    names = inventory.get('drawfile_families')
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return None, False
+    return set(names), inventory.get('uses_shared_fonts') is True
+
+
+def _font_availability(rows, roots, manifest_found, draw_families, worker_families):
+    """Resolve each distinct requested face for the converter that used it."""
+    requests = {(row.converter, row.font_name, row.weight, row.slant) for row in rows}
+    available = dict.fromkeys(requests)
+    drawfile = {request for request in requests if request[0] == 'drawfile'}
+    if drawfile:
+        families = worker_families if worker_families is not None else draw_families
+        if families is not None:
+            # Fontconfig compares family names case-insensitively and ignores
+            # spaces, so DejaVuSans and DejaVu Sans refer to the same family.
+            normalised = {fontconfig_family_key(family) for family in families}
+            for request in drawfile:
+                family = fontconfig_family_key(request[1].split('.', 1)[0])
+                if family in normalised:
+                    available[request] = True
+                elif worker_families is not None:
+                    available[request] = False
+
+    impression = {request for request in requests if request[0] == 'impression'}
+    if impression and manifest_found:
+        available.update(_impression_availability(impression, roots))
+    return available
 
 
 def collect_document_font_report(*, format_filter: str | None = None,
                                  font_filter: str | None = None,
                                  font_dirs=None) -> dict:
-    """Return grouped font usage plus availability/missing flags."""
-    manifest, manifest_found = load_font_manifest(font_dirs)
+    """Return grouped font usage plus converter-specific availability."""
+    roots = [Path(p) for p in font_dirs] if font_dirs else default_font_roots()
+    _, manifest_found = _font_resources(roots)
     query = DocumentFont.query
     if format_filter:
         query = query.filter(DocumentFont.converter == normalise_converter(format_filter))
-    if font_filter:
-        query = query.filter(DocumentFont.font_name.ilike(f'%{font_filter}%'))
 
     rows = query.with_entities(
         DocumentFont.font_name,
@@ -373,41 +459,53 @@ def collect_document_font_report(*, format_filter: str | None = None,
         DocumentFont.slant,
         DocumentFont.converter,
         DocumentFont.artefact_id,
+        DocumentFont.partition_id,
+        DocumentFont.file_path,
     ).all()
+    if font_filter:
+        substring = font_filter.casefold()
+        rows = [row for row in rows if substring in row.font_name.casefold()]
+    worker_families = None
+    inventory_path = os.environ.get('ARCOLOGY_DRAWFILE_FONT_INVENTORY')
+    if inventory_path and not font_dirs:
+        worker_families, uses_shared_fonts = _worker_font_inventory(inventory_path)
+        # The web container cannot inspect the fonts bundled in the worker.
+        manifest_found = manifest_found and uses_shared_fonts
 
-    grouped: dict[tuple[str, str | None, str | None, str | None], dict] = {}
-    for font_name, family, weight, slant, converter, artefact_id in rows:
-        key = (font_name, family, weight, slant)
+    draw_families = None
+    if worker_families is None and (font_dirs or not inventory_path) and any(
+        row.converter == 'drawfile' for row in rows
+    ):
+        draw_families = _drawfile_families(roots)
+    availability = _font_availability(rows, roots, manifest_found, draw_families, worker_families)
+
+    grouped = {}
+    for name, family, weight, slant, converter, artefact_id, partition_id, file_path in rows:
+        available = availability[converter, name, weight, slant]
+        key = (name, family, weight, slant, available)
         entry = grouped.setdefault(key, {
-            'font_name': font_name,
+            'font_name': name,
             'family': family,
             'weight': weight,
             'slant': slant,
+            'available': available,
             'formats': set(),
-            'artefact_ids': set(),
+            'documents': set(),
             'occurrences': 0,
         })
         if converter:
             entry['formats'].add(converter)
-        entry['artefact_ids'].add(artefact_id)
+        entry['documents'].add((artefact_id, partition_id, file_path))
         entry['occurrences'] += 1
 
     fonts = []
-    for key in sorted(grouped):
-        entry = grouped[key]
-        available = normalise_font_name(entry['font_name']) in manifest
-        fonts.append({
-            'font_name': entry['font_name'],
-            'family': entry['family'],
-            'weight': entry['weight'],
-            'slant': entry['slant'],
-            'formats': sorted(entry['formats']),
-            'documents': len(entry['artefact_ids']),
-            'occurrences': entry['occurrences'],
-            'available': available if manifest_found else None,
-        })
+    for entry in grouped.values():
+        entry['formats'] = sorted(entry['formats'])
+        entry['documents'] = len(entry['documents'])
+        fonts.append(entry)
+    fonts.sort(key=lambda entry: (entry['font_name'], entry['formats']))
     return {
-        'manifest_found': manifest_found,
+        'manifest_found': manifest_found or worker_families is not None or bool(draw_families),
         'fonts': fonts,
     }
 

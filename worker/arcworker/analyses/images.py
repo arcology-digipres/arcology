@@ -40,6 +40,7 @@ from ..tools import (
     xls_to_text,
 )
 from ..tools.documents import _impression_source_path, _riscos_base
+from ..tools.images_acorn import drawfile_used_fonts
 from ..utils.paths import artefact_output_subdir
 from ._common import analysis_handler, iter_resolved_files, scan_partition_files
 
@@ -48,6 +49,7 @@ from ._common import analysis_handler, iter_resolved_files, scan_partition_files
 # malformed input can cause a library to spin at 100 % CPU indefinitely.
 # SIGALRM is Unix-only but the worker always runs on Linux in Docker.
 _PER_FILE_CONVERT_TIMEOUT = 120
+_FONT_SCAN_TIMEOUT = 5
 
 # Cap on the converted text carried in FORMAT_CONVERT details for full-text
 # indexing.  Retro text files are tiny, but this bounds the details payload (and
@@ -100,11 +102,15 @@ def _conversion_batches(files):
         yield batch
 
 
+class _ConversionDeadlineExceeded(BaseException):
+    """Escape third-party decoders that catch and discard ordinary errors."""
+
+
 @contextmanager
 def _conversion_timeout(seconds: int, label: str = ''):
     """Raise TimeoutError if the block does not complete within `seconds`."""
     def _handler(signum, frame):
-        raise TimeoutError(
+        raise _ConversionDeadlineExceeded(
             f"Conversion timed out after {seconds}s"
             + (f' ({label})' if label else '')
         )
@@ -115,6 +121,21 @@ def _conversion_timeout(seconds: int, label: str = ''):
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old_handler)
+
+
+def _collect_output_font_usage(out, scan_fonts, warnings, input_path, label):
+    """Record font usage without spending the preview's conversion budget."""
+    try:
+        with _conversion_timeout(_FONT_SCAN_TIMEOUT, input_path.name):
+            fonts_used = scan_fonts()
+    except (_ConversionDeadlineExceeded, OSError) as exc:
+        out['font_scan_incomplete'] = True
+        if isinstance(exc, (_ConversionDeadlineExceeded, TimeoutError)):
+            warnings.append(f'{label} font scan timed out.')
+        else:
+            warnings.append(f'{label} font scan incomplete: {exc}')
+    else:
+        out['fonts_used'] = fonts_used
 
 
 def _text_output(self, text: str, *, name: str, work_dir: Path,
@@ -179,7 +200,7 @@ def _convert_file_to_outputs(
             self, input_path, artefact_type, work_dir, output_subdir,
             analysis_uuid, file_index, text_encoding=text_encoding,
         )
-    except TimeoutError as exc:
+    except (_ConversionDeadlineExceeded, TimeoutError) as exc:
         log.warning("Conversion timed out for %s (%s): %s", input_path, artefact_type.value, exc)
         return None, str(exc), []
 
@@ -249,9 +270,9 @@ def _convert_file_to_outputs_inner(
             'description': true_name,
             'tool': 'drawfile_render',
         }
-        fonts_used = result.get('fonts_used') or []
-        if fonts_used:
-            out['fonts_used'] = list(fonts_used)
+        _collect_output_font_usage(
+            out, lambda: drawfile_used_fonts(input_path), warnings, input_path, 'DrawFile',
+        )
         outputs.append(out)
 
     elif artefact_type == ArtefactType.ACORN_TEXT:
@@ -278,7 +299,10 @@ def _convert_file_to_outputs_inner(
             true_name = input_path.parent.name
         converter = _DOCUMENT_TEXT_CONVERTERS[artefact_type]
         with _conversion_timeout(_PER_FILE_CONVERT_TIMEOUT, input_path.name):
-            result = converter(input_path)
+            if artefact_type == ArtefactType.ACORN_IMPRESSION:
+                result = converter(input_path, defer_font_scan=True)
+            else:
+                result = converter(input_path)
         warnings.extend(result.get('warnings', []))
         if not result['success']:
             log.warning(f"{artefact_type.value} conversion failed for {input_path}: {result.get('error')}")
@@ -292,9 +316,10 @@ def _convert_file_to_outputs_inner(
                 output_subdir=output_subdir, analysis_uuid=analysis_uuid,
                 file_index=file_index, tool=result.get('tool', artefact_type.value),
             )
-            fonts_used = result.get('fonts_used') or []
-            if fonts_used:
-                out['fonts_used'] = list(fonts_used)
+            if isinstance(result.get('fonts_used'), list):
+                out['fonts_used'] = result['fonts_used']
+            if scan_fonts := result.get('scan_fonts'):
+                _collect_output_font_usage(out, scan_fonts, warnings, input_path, 'Impression')
             outputs.append(out)
 
     elif artefact_type == ArtefactType.IMAGE:
@@ -808,6 +833,7 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
     failed_suffix = f' ({len(failed_conversions)} failed)' if failed_conversions else ''
     details = {
         'mode': 'extraction_scan',
+        HintKey.PARTITION_UUID: scan.partition_uuid,
         'outputs': all_outputs,
         'failed_conversions': failed_conversions,
     }

@@ -48,10 +48,13 @@ services:
       # workers never recompile templates after a redeploy (#447). This is the
       # default JINJA_BYTECODE_CACHE_DIR (instance/jinja_cache).
       - ./data/jinja_cache:/app/instance/jinja_cache
-      # Read-only font manifest (font-mapping.json + bundled/installed font
-      # filenames) so `flask document-fonts` can derive missing fonts using the
-      # same font set the worker image was built with.
+      # Expose both paths the worker sees so absolute mapping targets resolve
+      # identically in the report and in the converter.
       - ./worker/build/fonts:/usr/share/fonts/arcology:ro
+      - ./worker/build/fonts:/mnt/arcology-fonts:ro
+      - font-inventory:/run/arcology-fonts:ro
+    environment:
+      ARCOLOGY_DRAWFILE_FONT_INVENTORY: /run/arcology-fonts/drawfile.json
     env_file:
       - .env
     healthcheck:
@@ -79,7 +82,24 @@ services:
     volumes:
       - ./data/uploads:/data/uploads
       - ./data/outputs:/data/outputs
+      - ./worker/build/fonts:/mnt/arcology-fonts:ro
+      - font-inventory:/run/arcology-fonts
+    # The bind mount can differ from the image's copy. Regenerate fontconfig
+    # aliases and caches before the worker starts or restarts.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        ln -sfn /mnt/arcology-fonts /usr/share/fonts/.arcology-next
+        mv -Tf /usr/share/fonts/.arcology-next /usr/share/fonts/arcology
+        if ! python3 /app/configure_fonts.py --has-fonts /usr/share/fonts/arcology; then
+          ln -sfn /opt/arcology-bundled-fonts /usr/share/fonts/.arcology-next
+          mv -Tf /usr/share/fonts/.arcology-next /usr/share/fonts/arcology
+        fi
+        python3 /app/configure_fonts.py
+        exec python3 /app/worker.py
     environment:
+      - ARCOLOGY_DRAWFILE_FONT_INVENTORY=/run/arcology-fonts/drawfile.json
       - ARCOLOGY_API=http://web:8000/api
       - UPLOAD_DIR=/data/uploads
       - OUTPUT_DIR=/data/outputs
@@ -201,4 +221,5 @@ services:
     volumes:
       - ./data/db/pg:/var/lib/postgresql
 
-
+volumes:
+  font-inventory:
