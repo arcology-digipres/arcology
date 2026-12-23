@@ -118,7 +118,7 @@ ARG WMFRS_TAG=bad045de42e9b4142010cfc62d6995a03b3c65ab
 
 # Above sha is a local fix (for POLYPOLYGON elems) awaiting merge upstream
 #ARG WFMRS_REPO=https://github.com/mythrnr/wmf-rs.git
-ARG WFMRS_REPO=https://github.com/philpem/wmf-rs.git
+ARG WFMRS_REPO=https://github.com/arcology-digipres/wmf-rs.git
 
 # Disable prompt during package installation
 ARG DEBIAN_FRONTEND=noninteractive
@@ -139,7 +139,7 @@ RUN cargo build ${MINUSJ} -r -p wmf-cli && \
 #################
 FROM rustbuild AS build-acornfsextract
 ARG MINUSJ=-j3
-ARG ACORNFSEXTRACT_REPO=https://github.com/philpem/acornfsextract.git
+ARG ACORNFSEXTRACT_REPO=https://github.com/arcology-digipres/acornfsextract.git
 ARG ACORNFSEXTRACT_VERSION=c7393c4ef7b5be1d2c49a1987d801e0bce67ffca
 RUN --mount=type=ssh --mount=type=secret,id=github_token \
     --mount=type=bind,source=worker/build,target=/run/tool-build \
@@ -154,7 +154,7 @@ RUN cargo build --release --locked ${MINUSJ} && \
 #################
 FROM rustbuild AS build-ufsreader
 ARG MINUSJ=-j3
-ARG UFSREADER_REPO=https://github.com/philpem/ufsreader.git
+ARG UFSREADER_REPO=https://github.com/arcology-digipres/ufsreader.git
 ARG UFSREADER_VERSION=41c7cf29c98fb2afb12167bd224debf3e887cff3
 RUN --mount=type=ssh --mount=type=secret,id=github_token \
     --mount=type=bind,source=worker/build,target=/run/tool-build \
@@ -186,11 +186,11 @@ FROM cbuild AS build-scotch
 
 # Pinned commit SHA — update this when upgrading scotch.
 # To find the SHA for a new commit:
-#   git ls-remote https://github.com/philpem/scotch.git refs/heads/main
+#   git ls-remote https://github.com/arcology-digipres/scotch.git refs/heads/main
 # Current as of 2026-06-25; branch: main.  Must be a revision with NUT muxer
 # support (--output-format nut), which the worker now relies on.
 ARG SCOTCH_VERSION=9ba9ee176d19fa889c3fb6cde83e4e8f7ab34717
-ARG SCOTCH_REPO=https://github.com/philpem/scotch.git
+ARG SCOTCH_REPO=https://github.com/arcology-digipres/scotch.git
 
 # Disable prompt during package installation
 ARG DEBIAN_FRONTEND=noninteractive
@@ -281,7 +281,7 @@ FROM fetch-base AS fetch-drawfile-render
 
 # philpem fork with signed-coordinate and spritefile fixes.
 ARG DRAWFILE_RENDER_SHA=5d23499441f710b7eb7c0bf867a5c05a42c76eff
-ARG DRAWFILE_RENDER_REPO=https://github.com/philpem/drawfile-render
+ARG DRAWFILE_RENDER_REPO=https://github.com/arcology-digipres/drawfile-render
 #ARG DRAWFILE_RENDER_SHA=7834d3bb626e68a51f49da145978d296599bc24d
 #ARG DRAWFILE_RENDER_REPO=https://github.com/dcf21/drawfile-render.git
 # Do not fetch drawfile-render's own riscos-free-fonts submodule: the worker
@@ -345,7 +345,7 @@ RUN python3 -m pip install --break-system-packages \
 # specific commit SHA; update when upgrading.
 ARG RISCOS_IMPRESSION_VERSION=93cde909522043de59e2ccf4ed7f6d30db2d6457
 RUN python3 -m pip install --break-system-packages \
-	"git+https://github.com/philpem/riscos-impression@${RISCOS_IMPRESSION_VERSION}"
+	"git+https://github.com/arcology-digipres/riscos-impression@${RISCOS_IMPRESSION_VERSION}"
 
 # EasiWriter / TechWriter text extraction via a standalone GPL-3.0-or-later tool.
 ARG TECHWRITER_VERSION=3ca978e987e2dff04acd4a963ad1623360265b0b

@@ -12,7 +12,7 @@ import this single source of truth; resolution is done at *display* time, so
 adding a name here immediately labels every already-analysed movie without
 re-running any analysis.
 
-Sources: the scotch reference decoder (<https://github.com/philpem/scotch>) and
+Sources: the scotch reference decoder (<https://github.com/arcology-digipres/scotch>) and
 the ARMovie / Acorn Replay container documentation.  Where a name is derived
 from the codec sources but not yet validated against real movies it is still
 listed — an approximate name beats a bare number.

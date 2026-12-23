@@ -1,7 +1,7 @@
 # RISC iX UFS extraction
 
 Arcology recognises UFS1/FFS superblocks and extracts RISC iX filesystems with
-the read-only [`philpem/ufsreader`](https://github.com/philpem/ufsreader) tool.
+the read-only [`arcology-digipres/ufsreader`](https://github.com/arcology-digipres/ufsreader) tool.
 The worker image builds a pinned revision; no host filesystem mount is needed.
 
 ## Detection and extraction
