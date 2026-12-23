@@ -24,7 +24,7 @@ MP4 + poster.jpg   →  saved as analysis output files
                        recorded on the ReplayMovie row (mp4_output_path, poster_path)
 ```
 
-- **scotch** (`replay-transcode`, <https://github.com/philpem/scotch>) decodes
+- **scotch** (`replay-transcode`, <https://github.com/arcology-digipres/scotch>) decodes
   the Replay bitstream and muxes the decoded video *and* audio into a single
   self-describing **NUT** container (`--output-format nut`). It is pure C11 +
   libm with a vendored ARM emulator and is compiled in the worker Docker image
