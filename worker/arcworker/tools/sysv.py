@@ -1207,6 +1207,9 @@ def _salvage_extract_volume(volume, published: Path) -> tuple[list[dict], dict]:
             if inode['size'] > volume.fs_size:
                 warn(f'inode {inode["number"]} has an out-of-range size')
                 continue
+            if inode['number'] in getattr(volume, 'oversized_inodes', ()):
+                warn(f'inode {inode["number"]} is excluded by the logical size budget')
+                continue
         inodes[inode['number']] = inode
 
     directory_cache: dict[int, list[tuple[int, bytes]]] = {}
@@ -1720,6 +1723,26 @@ class _DumpVolume:
         self.data_bytes = data_bytes
         self.fs_size = max(self.block_size, data_bytes, DUMP_MIN_FILESYSTEM_BYTES)
         self.fsize = max(1, (self.fs_size + self.block_size - 1) // self.block_size)
+        self.oversized_inodes: set[int] = set()
+        candidates = []
+        for number, inode in sorted(inodes.items()):
+            if stat.S_IFMT(inode['mode']) not in (
+                    stat.S_IFREG, stat.S_IFDIR, stat.S_IFLNK):
+                continue
+            size = max(0, inode['size'])
+            if size > self.fs_size:
+                self.oversized_inodes.add(number)
+            else:
+                candidates.append((number, size))
+        # Keep the root directory first, then the smallest inodes, so the
+        # cumulative declared size of accepted inodes stays within the bound.
+        candidates.sort(key=lambda item: (item[0] != 2, item[1], item[0]))
+        used = 0
+        for number, size in candidates:
+            if used + size > self.fs_size:
+                self.oversized_inodes.add(number)
+            else:
+                used += size
         self.superblock_offset = None
         self.superblock_source = 'dump'
         self.superblock_header = None
@@ -1750,6 +1773,8 @@ class _DumpVolume:
         size = inode['size']
         if size > self.fs_size:
             raise ValueError('System V file size exceeds filesystem extent')
+        if inode.get('number') in getattr(self, 'oversized_inodes', ()):
+            raise ValueError('Dump tape logical content exceeds tape data extent')
         offsets = inode.get('block_offsets', [])
         remaining, logical = size, 0
         while remaining > 0:
@@ -1772,6 +1797,8 @@ class _DumpVolume:
         size = inode['size']
         if size > self.fs_size:
             raise ValueError('System V file size exceeds filesystem extent')
+        if inode.get('number') in getattr(self, 'oversized_inodes', ()):
+            raise ValueError('Dump tape logical content exceeds tape data extent')
         offsets = inode.get('block_offsets', [])
         remaining, logical = size, 0
         while remaining > 0:
