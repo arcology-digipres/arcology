@@ -1,6 +1,8 @@
 import json
 import click
 from flask import current_app
+from arcology_shared.artefact_types import detect_artefact_type
+from arcology_shared.enums import ArtefactType
 from ..database import (
     ANALYSIS_PRIORITY_TIERS,
     Analysis,
@@ -17,7 +19,7 @@ from ..services.artefact_lifecycle import (
     queue_deferred_reanalysis,
 )
 from ..services.artefact_storage import get_output_folder
-from ._selection import build_artefact_query
+from ._selection import CONTAINS_FORMATS, build_artefact_query
 
 # CLI priority names -> stored priority value, derived from the single source in
 # database.py.  The CLI is an operator tool, so it is not subject to the
@@ -38,6 +40,10 @@ _CLI_PRIORITIES = {label.lower(): value for value, label in ANALYSIS_PRIORITY_TI
               help='Only artefacts whose item belongs to this category')
 @click.option('--artefact-type', 'artefact_type_name', default=None,
               help='Only artefacts of this type (e.g. SCP, HFE, IMG)')
+@click.option('--contains-format', type=click.Choice(CONTAINS_FORMATS, case_sensitive=False),
+              help='Select roots containing this source format, including standalone documents')
+@click.option('--uses-font', metavar='NAME',
+              help='Select roots with a recorded font name or family (case-insensitive)')
 @click.option('--all', 'select_all', is_flag=True, default=False,
               help='Reanalyse every artefact in the database')
 @click.option('--priority', 'priority_name',
@@ -47,7 +53,8 @@ _CLI_PRIORITIES = {label.lower(): value for value, label in ANALYSIS_PRIORITY_TI
 @click.option('--dry-run', is_flag=True, default=False,
               help='Show what would be requeued without making changes')
 def reanalyse(analysis_uuid, item_uuid, tag_name, platform_name, category_name,
-              artefact_type_name, select_all, priority_name, dry_run):
+              artefact_type_name, contains_format, uses_font, select_all, priority_name,
+              dry_run):
     """Re-queue analysis for artefacts in the database.
 
     Use --analysis <uuid> to retry a single analysis without disturbing other
@@ -60,14 +67,16 @@ def reanalyse(analysis_uuid, item_uuid, tag_name, platform_name, category_name,
     bulk re-analysis only runs when workers have nothing else to do.
 
     At least one filter or --all is required for artefact-level reanalysis.
-    Filters (--item, --tag, --platform, --category, --artefact-type) can be
-    combined; they are ANDed together.
+    Filters (--item, --tag, --platform, --category, --artefact-type,
+    --contains-format, --uses-font) can be combined; they are ANDed together.
 
     Examples:
 
       flask reanalyse --analysis abc123def456
       flask reanalyse --all --dry-run
       flask reanalyse --artefact-type SCP
+      flask reanalyse --contains-format impression --dry-run
+      flask reanalyse --uses-font "Homerton" --priority low
       flask reanalyse --platform "Acorn Archimedes" --tag "needs-review"
       flask reanalyse --item abc123def456
       flask reanalyse --artefact-type SCP --priority high
@@ -163,13 +172,22 @@ def reanalyse(analysis_uuid, item_uuid, tag_name, platform_name, category_name,
     # -----------------------------------------------------------------------
     # Artefact-level reanalysis (existing behaviour)
     # -----------------------------------------------------------------------
-    has_filter = any([item_uuid, tag_name, platform_name, category_name, artefact_type_name])
+    has_filter = any([
+        item_uuid, tag_name, platform_name, category_name, artefact_type_name,
+        contains_format, uses_font,
+    ])
 
     if not has_filter and not select_all:
         click.echo("ERROR: specify --analysis <uuid>, at least one filter (--item, --tag, "
-                    "--platform, --category, --artefact-type), or use --all to reanalyse "
-                    "everything.", err=True)
+                    "--platform, --category, --artefact-type, --contains-format, --uses-font), "
+                    "or use --all to reanalyse everything.", err=True)
         raise SystemExit(1)
+
+    format_type = CONTAINS_FORMATS[contains_format] if contains_format else None
+    if uses_font is not None:
+        uses_font = uses_font.strip()
+        if not uses_font:
+            raise click.BadParameter('Enter a font name or family.', param_hint='--uses-font')
 
     # Build query: root artefacts only (derived are cleaned up by reset)
     query = build_artefact_query(
@@ -180,6 +198,8 @@ def reanalyse(analysis_uuid, item_uuid, tag_name, platform_name, category_name,
         artefact_type_name=artefact_type_name,
         select_all=select_all,
         root_only=True,
+        contains_format=format_type,
+        uses_font=uses_font,
     )
 
     artefacts = query.all()
@@ -205,7 +225,14 @@ def reanalyse(analysis_uuid, item_uuid, tag_name, platform_name, category_name,
         # and replacement-queueing happen at claim time, and the trigger job then
         # cleans up the previous run's outputs on the worker — no local daemon
         # thread (which only handled local storage and died on restart).
-        queue_deferred_reanalysis(artefact, hints=None, priority=priority, commit=True)
+        detected_type = None
+        if (format_type is not None and artefact.artefact_type == ArtefactType.UNKNOWN
+                and not artefact.type_overridden
+                and detect_artefact_type(artefact.original_filename) == format_type):
+            detected_type = format_type
+        queue_deferred_reanalysis(
+            artefact, priority=priority, detected_type=detected_type,
+        )
         processed += 1
 
     click.echo(f"Done. {processed} artefact(s) queued for re-analysis "

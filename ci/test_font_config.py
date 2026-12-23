@@ -42,7 +42,7 @@ class TestConfigureFonts(unittest.TestCase):
             (fonts / 'FREESCPT.TTF').write_bytes(b'freestyle')
             (std / 'Homerton.Medium.otf').write_bytes(b'homerton')
             (fonts / 'font-mapping.json').write_text(
-                '{"Plantin.Bold": ["missing.TTF", "corrupt.TTF", "PlantinMTProRg.TTF"], '
+                '{"Plantin.Bold": ["~arcology-no-such-user/Face.otf", "missing.TTF", "corrupt.TTF", "PlantinMTProRg.TTF"], '
                 '"Freestyle.Script": ["corrupt.TTF", "FREESCPT.TTF"], '
                 '"Homerton.Medium": ["riscos-free-fonts/Fonts/Homerton.Medium.otf"]}',
                 encoding='utf-8',
@@ -71,6 +71,36 @@ class TestConfigureFonts(unittest.TestCase):
                 'Plantin': 'Plantin MT Pro',
                 'Freestyle': 'Freestyle Script',
             })
+
+    def test_inventory_includes_only_configured_aliases_with_installed_matches(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'fontconfig.conf'
+            path.write_text(
+                '<fontconfig>'
+                '<alias><family>Requested</family><prefer><family>InstalledFace</family></prefer></alias>'
+                '<alias><family>Missing</family><prefer><family>Absent</family></prefer></alias>'
+                '<match target="pattern">'
+                '<test name="family"><string>Conditional</string></test>'
+                '<test name="lang"><string>ja</string></test>'
+                '<edit name="family" mode="prepend"><string>sans-serif</string></edit>'
+                '</match>'
+                '</fontconfig>',
+                encoding='utf-8',
+            )
+
+            def run(args, **kwargs):
+                if args[0] == 'fc-conflist':
+                    return SimpleNamespace(stdout=f'+ {path}: synthetic config')
+                self.assertEqual(args[-1], 'requested')
+                return SimpleNamespace(stdout='Installed Face')
+
+            with patch.object(configure_fonts.subprocess, 'run', side_effect=run):
+                self.assertEqual(configure_fonts.configured_font_aliases({'installed face'}), {
+                    'requested', 'serif', 'sans-serif', 'monospace',
+                })
 
 
 if __name__ == '__main__':

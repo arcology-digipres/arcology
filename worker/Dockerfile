@@ -402,15 +402,17 @@ COPY arcology_shared/ ./arcology_shared/
 # worker/build/fonts/riscos-free-fonts is the redistributable standard-font
 # submodule; licensed/local fonts and font-mapping.json live alongside it in
 # the (gitignored) build directory.
-COPY worker/build/fonts/ /usr/share/fonts/arcology/
+COPY worker/build/fonts/ /opt/arcology-bundled-fonts/
 ENV RISCOS_IMPRESSION_FONT_DIR=/usr/share/fonts/arcology
-COPY worker/build/configure_fonts.py /usr/local/bin/configure_fonts.py
-RUN python3 /usr/local/bin/configure_fonts.py /usr/share/fonts/arcology && \
+COPY worker/build/configure_fonts.py /app/configure_fonts.py
+RUN ln -s /opt/arcology-bundled-fonts /usr/share/fonts/arcology && \
+    python3 /app/configure_fonts.py && \
     fc-cache -f
-# drawfile-render looks for its bundled fonts next to its module; point that
-# path at the single shared installation instead of fetching a second copy.
+# drawfile-render registers this path with fontconfig before using native
+# family names. Point it at the active tree even if the mount has no submodule.
 RUN rm -rf /opt/drawfile_render/riscos-free-fonts && \
-    ln -s /usr/share/fonts/arcology/riscos-free-fonts /opt/drawfile_render/riscos-free-fonts
+    mkdir -p /opt/drawfile_render/riscos-free-fonts && \
+    ln -s /usr/share/fonts/arcology /opt/drawfile_render/riscos-free-fonts/Fonts
 
 # Environment variables (override at runtime)
 ENV ARCOLOGY_API=http://host.docker.internal:5000/api

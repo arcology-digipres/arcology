@@ -16,6 +16,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from flask import current_app
 from sqlalchemy import or_, select
+from arcology_shared.enums import ArtefactType
 from arcology_shared.hints import HintKey
 from arcology_shared.storage import S3Storage
 from ..database import (
@@ -27,6 +28,7 @@ from ..database import (
     ArtefactMastering,
     ArtefactProtection,
     ArtefactRestriction,
+    DocumentFont,
     ExternalReference,
     ExtractedFile,
     ExtractedFileRestriction,
@@ -244,6 +246,7 @@ def bulk_delete_artefact_dependents(artefact_ids: list[int], *,
     # the previous run's FORMAT_CONVERT text outputs) would otherwise keep
     # matching `content:` searches and point at extracted files the reset removed.
     SearchDocument.query.filter(SearchDocument.artefact_id.in_(artefact_ids)).delete(synchronize_session=False)
+    DocumentFont.query.filter(DocumentFont.artefact_id.in_(artefact_ids)).delete(synchronize_session=False)
     db.session.execute(artefact_tags.delete().where(artefact_tags.c.artefact_id.in_(artefact_ids)))
     return deleted
 
@@ -1157,7 +1160,8 @@ def collect_output_cleanup_keys(artefact: Artefact) -> dict:
 
 def queue_deferred_reanalysis(artefact: Artefact, hints: dict | None = None,
                               priority: int = ANALYSIS_PRIORITY_NORMAL,
-                              commit: bool = True):
+                              commit: bool = True, *,
+                              detected_type: ArtefactType | None = None):
     """Queue a re-analysis without disturbing the artefact's current results.
 
     Instead of resetting the artefact up front (which blanks it for the whole
@@ -1180,6 +1184,7 @@ def queue_deferred_reanalysis(artefact: Artefact, hints: dict | None = None,
     snapshot it reads.  The keys are collected now (the artefact is idle during
     the queue wait, so its outputs will not change before the reset runs).
 
+    A detected type can upgrade a legacy unknown upload at reset time.
     Returns the trigger Analysis row.  Pass commit=False to defer the commit.
     """
     cleanup_keys = collect_output_cleanup_keys(artefact)
@@ -1188,6 +1193,8 @@ def queue_deferred_reanalysis(artefact: Artefact, hints: dict | None = None,
         'priority': priority,
         'analysis_hints': hints or None,
     }
+    if detected_type is not None:
+        trigger_hints[HintKey.REANALYSIS_RESET]['detected_type'] = detected_type.value
     job = Analysis(
         artefact_id=artefact.id,
         analysis_type=AnalysisType.CLEANUP,
@@ -1250,6 +1257,13 @@ def apply_deferred_reanalysis_reset(trigger: Analysis) -> None:
 
     reset_artefact_for_reanalysis(artefact, commit=False,
                                   exclude_analysis_ids={trigger.id})
+    detected_type = marker.get('detected_type')
+    if (detected_type is not None and artefact.artefact_type == ArtefactType.UNKNOWN
+            and not artefact.type_overridden):
+        from .artefact_types import detect_artefact_type
+        current_detection = detect_artefact_type(artefact.original_filename)
+        if current_detection.value == detected_type:
+            artefact.artefact_type = current_detection
     queue_analyses_for_artefact(artefact, analysis_hints, skip_duplicate_check=True,
                                 commit=False, priority=priority)
 

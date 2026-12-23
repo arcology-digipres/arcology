@@ -20,6 +20,7 @@ import re
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+from functools import partial
 from pathlib import Path
 from ..config import log
 from .base import (
@@ -232,17 +233,57 @@ def _impression_source_path(path: Path) -> Path:
     return path
 
 
-def riscos_impression_to_text(path: Path) -> dict:
+def _collect_impression_used_fonts(document, converter, text_entry_type) -> list[str]:
+    """Return the distinct text-font names used by an Impression document.
+
+    Mirrors ``riscos-impression``'s own ``Converter.log_missing_fonts()`` style
+    walk: only fonts on actual text-run styles are collected (unused style-table
+    entries are ignored), and standard PDF base-font filtering is deliberately
+    *not* applied — this is a factual list of fonts referenced by the document,
+    independent of what is installed on the worker.
+    """
+    fonts: set[str] = set()
+    for entry in getattr(document, 'dictionary', ()):
+        if getattr(entry, 'type', None) is not text_entry_type:
+            continue
+        try:
+            story = document.story(entry)
+        except TimeoutError:
+            raise
+        except Exception as exc:
+            raise OSError('could not read an Impression story') from exc
+        for paragraph in getattr(story, 'paragraphs', ()):
+            for item in getattr(paragraph, 'items', ()):
+                slots = getattr(item, 'style_slots', None)
+                if slots is None:
+                    continue
+                try:
+                    style = converter.resolve_style(slots)
+                except TimeoutError:
+                    raise
+                except Exception as exc:
+                    raise OSError('could not resolve an Impression text style') from exc
+                name = getattr(style, 'font_style_name', None)
+                if name:
+                    fonts.add(name.strip())
+    fonts.discard('')
+    return sorted(fonts)
+
+
+def riscos_impression_to_text(path: Path, *, defer_font_scan: bool = False) -> dict:
     """Extract readable text from a RISC OS Impression document as Markdown.
 
     Uses the optional pure-Python ``riscos-impression`` package (MIT).  Handles
     both single-file (``&BC5``) documents and directory-mode ``!DocData``
     trees (passing the parent directory to the library).  Conversion warnings
-    from the package's own log are returned in the result's ``warnings`` list.
+    from the package's own log are returned in the result's ``warnings`` list,
+    and the document's referenced text fonts are returned in ``fonts_used``.
+    The worker can request a deferred scan to give it a separate deadline.
     """
     try:
         from riscos_impression.io.reader import load_document
         from riscos_impression.log import LogLevel
+        from riscos_impression.model.dictionary import DictionaryEntryType
         from riscos_impression.output.markdown import MarkdownConverter
     except ImportError:
         return tool_result(
@@ -274,8 +315,19 @@ def riscos_impression_to_text(path: Path) -> dict:
                 continue
             location = f' ({entry.location})' if entry.location else ''
             warnings.append(f'[{entry.area}] {entry.message}{location}')
-        return tool_result(
-            True, tool='riscos-impression', text=text, warnings=warnings)
+        scan_fonts = partial(_collect_impression_used_fonts, document, converter, DictionaryEntryType.TEXT)
+        result = tool_result(True, tool='riscos-impression', text=text, warnings=warnings)
+        if defer_font_scan:
+            result['scan_fonts'] = scan_fonts
+        else:
+            try:
+                result['fonts_used'] = scan_fonts()
+            except OSError as exc:
+                result['font_scan_incomplete'] = True
+                warnings.append(f'Impression font scan incomplete: {exc}')
+        return result
+    except TimeoutError:
+        raise
     except Exception:  # noqa: BLE001 - untrusted document decoder
         return exception_result('riscos-impression', 'Impression conversion failed')
 

@@ -46,6 +46,9 @@ Markdown
 # OAuth 2.0 / OpenID Connect (SSO via Keycloak, Okta, Azure AD, etc.)
 authlib
 
+# Keep the report's Impression resolver in sync with the worker Dockerfile.
+riscos-impression @ https://codeload.github.com/philpem/riscos-impression/tar.gz/93cde909522043de59e2ccf4ed7f6d30db2d6457
+
 # Test reporting (JUnit XML output for CI)
 unittest-xml-reporting
 

@@ -358,10 +358,12 @@ class TestImpressionWiring(unittest.TestCase):
         self.assertEqual(
             viewable_artefact_type('Doc,bc5', None), ArtefactType.ACORN_IMPRESSION)
         self.assertEqual(
+            viewable_artefact_type('!DOCDATA', None), ArtefactType.ACORN_IMPRESSION)
+        self.assertEqual(
             viewable_artefact_type('!DocData,d87', 'd87'), ArtefactType.ACORN_IMPRESSION)
         self.assertIn(
             ContentCategory.CONVERTIBLE,
-            classify_content('!DocData,d87', None),
+            classify_content('!DocData', None),
         )
         self.assertEqual(
             ANALYSIS_MAP[ArtefactType.ACORN_IMPRESSION], [AnalysisType.FORMAT_CONVERT])
