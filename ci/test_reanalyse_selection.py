@@ -93,6 +93,9 @@ class TestReanalyseSelection(unittest.TestCase):
         symlink.entry_type = 'symlink'
         self.word = add_artefact('word', [('Report.DOCX', None)])
         self.rtf = add_artefact('rtf', [('Report.RTF', None)])
+        self.techwriter = add_artefact('techwriter', [('Report', 'd01'), ('Letter', 'd01')])
+        self.techwriter_filename = add_artefact('techwriter-filename', [('Report.D01', None)])
+        add_artefact('techwriter-template', [('Template', 'd00')])
         self.draw = add_artefact('draw-only', [('Story,aff', 'aff'), ('Wrong.IMP', 'aff')])
         self.non_matches = {
             directory_holder,
@@ -133,6 +136,16 @@ class TestReanalyseSelection(unittest.TestCase):
         Artefact.query.delete()
         Item.query.delete()
         self.db.session.commit()
+
+    def test_techwriter_dry_run_matches_document_files(self):
+        runner = self.app.test_cli_runner()
+        from myapp.cli.reanalyse import reanalyse
+
+        result = runner.invoke(reanalyse, ['--contains-format', 'techwriter', '--dry-run'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertIn(self.techwriter.uuid, result.output)
+        self.assertIn(self.techwriter_filename.uuid, result.output)
+        self.assertNotIn('techwriter-template', result.output)
 
     def test_selection_by_extracted_file_metadata(self):
         from arcology_shared.enums import ArtefactType

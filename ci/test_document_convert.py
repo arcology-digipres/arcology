@@ -20,6 +20,7 @@ Run:
 
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -338,6 +339,62 @@ class TestIlbmWiring(unittest.TestCase):
             self.assertEqual(viewable_artefact_type(name, None), ArtefactType.ILBM)
             self.assertIn(ContentCategory.CONVERTIBLE, classify_content(name, None))
         self.assertEqual(ANALYSIS_MAP[ArtefactType.ILBM], [AnalysisType.FORMAT_CONVERT])
+
+
+class TestTechWriterWiring(unittest.TestCase):
+    def test_detection_and_queue_wiring(self):
+        from arcology_shared.artefact_types import detect_artefact_type, viewable_artefact_type
+        from arcology_shared.content_categories import ContentCategory, classify_content
+        from arcology_shared.enums import AnalysisType, ArtefactType
+        from myapp.services.artefact_types import ANALYSIS_MAP
+
+        kind = ArtefactType.ACORN_TECHWRITER
+        for name in ('Guide,D01', 'Guide.D01'):
+            self.assertEqual(detect_artefact_type(name), kind)
+            self.assertEqual(viewable_artefact_type(name, None), kind)
+        self.assertEqual(viewable_artefact_type('Guide', 'D01'), kind)
+        self.assertIn(ContentCategory.CONVERTIBLE, classify_content('Guide', 'd01'))
+        self.assertIsNone(viewable_artefact_type('Template', 'd00'))
+        self.assertEqual(ANALYSIS_MAP[kind], [AnalysisType.FORMAT_CONVERT])
+
+    def _convert(self, stdout, stderr, returncode=0):
+        def tool_output(_cmd, *, stdout_file, stderr_file, **_kwargs):
+            stdout_file.write(stdout)
+            stderr_file.write(stderr)
+            return subprocess.CompletedProcess([], returncode)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'Guide,d01'
+            path.touch()
+            with patch.object(documents, 'run_tool', side_effect=tool_output) as tool:
+                result = documents.riscos_techwriter_to_text(path)
+            cmd = tool.call_args.args[0]
+            self.assertEqual(cmd[:1], ['prlimit'])
+            self.assertIn(f'--as={documents._WRITER_MAX_MEMORY}', cmd)
+            self.assertIn(f'--fsize={documents._WRITER_MAX_OUTPUT}', cmd)
+            self.assertEqual(cmd[-3:], ['tw2text', '--', str(path)])
+            self.assertEqual(tool.call_args.kwargs['timeout'], 30)
+            self.assertEqual(tool.call_args.kwargs['write_dirs'], ())
+        return result
+
+    def test_converter_keeps_diagnostics_out_of_text(self):
+        result = self._convert('Writer’s guide'.encode(), b'Incomplete style\n')
+        self.assertEqual(result['text'], 'Writer’s guide')
+        self.assertEqual(result['warnings'], ['Incomplete style'])
+
+    def test_converter_reports_nonzero_exit(self):
+        result = self._convert(b'partial output', b'Invalid document\n', returncode=1)
+        self.assertFalse(result['success'])
+        self.assertNotIn('text', result)
+        self.assertIn('Invalid document', result['error'])
+        self.assertEqual(result['warnings'], ['Invalid document'])
+
+    def test_converter_reports_output_limit(self):
+        with patch.object(documents, '_WRITER_MAX_OUTPUT', 32):
+            result = self._convert(b'a' * 32, b'File too large\n', returncode=1)
+        self.assertFalse(result['success'])
+        self.assertNotIn('text', result)
+        self.assertEqual(result['error'], 'Writer output exceeded the conversion limit')
 
 
 class TestImpressionWiring(unittest.TestCase):

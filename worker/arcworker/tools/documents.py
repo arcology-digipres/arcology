@@ -17,6 +17,7 @@ See ``doc/plans/DOCUMENT_FULLTEXT_PLAN.md``.
 
 import html.parser
 import re
+import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
@@ -27,6 +28,7 @@ from .base import (
     FileTooLargeError,
     exception_result,
     read_file_capped,
+    run_tool,
     run_tool_with_output,
     tool_result,
 )
@@ -330,6 +332,57 @@ def riscos_impression_to_text(path: Path, *, defer_font_scan: bool = False) -> d
         raise
     except Exception:  # noqa: BLE001 - untrusted document decoder
         return exception_result('riscos-impression', 'Impression conversion failed')
+
+
+# A small input can expand through repeated references in the document tree.
+# Limit the helper's allocation and each stream before the worker reads it.
+_WRITER_MAX_INPUT = 64 * 1024 * 1024
+_WRITER_MAX_MEMORY = 512 * 1024 * 1024
+_WRITER_MAX_OUTPUT = 16 * 1024 * 1024
+_WRITER_DIAGNOSTIC_BYTES = 16 * 1024
+
+
+def riscos_techwriter_to_text(path: Path) -> dict:
+    """Extract UTF-8 text from an EasiWriter / TechWriter document."""
+    tool = 'tw2text'
+    try:
+        size = path.stat().st_size
+        if size > _WRITER_MAX_INPUT:
+            return tool_result(False, tool=tool, error=f'Writer document too large ({size} bytes)')
+        cmd = [
+            'prlimit', f'--as={_WRITER_MAX_MEMORY}', f'--fsize={_WRITER_MAX_OUTPUT}',
+            '--', tool, '--', str(path),
+        ]
+        with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as stderr:
+            result = run_tool(cmd, timeout=30, write_dirs=(), stdout_file=output, stderr_file=stderr)
+            output_size = output.seek(0, 2)
+            stderr_size = stderr.seek(0, 2)
+            if result.returncode:
+                stderr.seek(max(0, stderr_size - _WRITER_DIAGNOSTIC_BYTES))
+                lines = stderr.read(_WRITER_DIAGNOSTIC_BYTES).decode('utf-8', errors='replace').splitlines()
+                warnings = [lines[-1][:500]] if lines else []
+                error = 'Writer text extraction failed'
+                if max(output_size, stderr_size) >= _WRITER_MAX_OUTPUT:
+                    error = 'Writer output exceeded the conversion limit'
+                elif warnings:
+                    error = f'{error}: {warnings[0]}'
+                return tool_result(False, tool=tool, error=error, warnings=warnings)
+
+            output.seek(0)
+            text = output.read(_WRITER_MAX_OUTPUT).decode('utf-8', errors='replace')
+            stderr.seek(0)
+            lines = stderr.read(_WRITER_DIAGNOSTIC_BYTES).decode('utf-8', errors='replace').splitlines()
+    except FileNotFoundError as exc:
+        return tool_result(False, tool=tool, error=str(exc))
+    except subprocess.TimeoutExpired:
+        return tool_result(False, tool=tool, error='Writer text extraction timed out')
+    except OSError:
+        return exception_result(tool, 'Could not run Writer text extraction')
+
+    warnings = [line[:500] for line in dict.fromkeys(lines[:20])]
+    if len(lines) > 20 or stderr_size > _WRITER_DIAGNOSTIC_BYTES:
+        warnings.append('Additional Writer diagnostics omitted')
+    return tool_result(True, tool=tool, text=text, warnings=warnings)
 
 
 def word_to_text(path: Path) -> dict:
