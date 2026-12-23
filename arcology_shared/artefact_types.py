@@ -78,6 +78,7 @@ EXTENSION_MAP = {
     # Fallback names for transfers that lost native RISC OS filetype metadata.
     '.imp':  ArtefactType.ACORN_IMPRESSION,
     '.bc5':  ArtefactType.ACORN_IMPRESSION,
+    '.d01':  ArtefactType.ACORN_TECHWRITER,
 
     # Common raster images (browser-native pass-through or Pillow-converted)
     '.jpg':  ArtefactType.IMAGE,
@@ -248,6 +249,7 @@ RISCOS_VIEWABLE_SUFFIXES: dict[str, ArtefactType] = {
     ',ffe': ArtefactType.ACORN_TEXT,    # Command
     ',bc5': ArtefactType.ACORN_IMPRESSION,  # Impression single-file document
     ',d87': ArtefactType.ACORN_IMPRESSION,  # Impression !DocData directory entry
+    ',d01': ArtefactType.ACORN_TECHWRITER,  # EasiWriter / TechWriter document
     ',c85': ArtefactType.IMAGE,         # JPEG
     ',695': ArtefactType.IMAGE,         # GIF
     ',b60': ArtefactType.IMAGE,         # PNG
@@ -280,6 +282,7 @@ VIEWABLE_EXTENSIONS: dict[str, ArtefactType] = {
     # Fallback names for transfers that lost native RISC OS filetype metadata.
     '.imp':  ArtefactType.ACORN_IMPRESSION,
     '.bc5':  ArtefactType.ACORN_IMPRESSION,
+    '.d01':  ArtefactType.ACORN_TECHWRITER,
     '.pdf':  ArtefactType.PDF,
     '.xls':  ArtefactType.MS_EXCEL,
     '.ppt':  ArtefactType.MS_POWERPOINT,
@@ -287,9 +290,8 @@ VIEWABLE_EXTENSIONS: dict[str, ArtefactType] = {
     '.html': ArtefactType.HTML,
     '.htm':  ArtefactType.HTML,
 }
-# &D94 (ArtWorks), &D88 (Impression Stories companion), &D01 (TechWriter) are
-# intentionally omitted — ArtWorks/TechWriter require bespoke rendering tools,
-# and D88 is a companion file converted as part of its !DocData parent.
+# &D94 (ArtWorks) requires a bespoke renderer. &D88 (Impression Stories)
+# is a companion file converted as part of its !DocData parent.
 # MS Word documents are detected by extension above; RISC OS filetype detection
 # (&AE6) awaits content/magic sniffing (issue #607) for metadata-less
 # extractions.
@@ -301,6 +303,7 @@ RISCOS_VIEWABLE_FILETYPES: dict[str, ArtefactType] = {
     'ffe': ArtefactType.ACORN_TEXT,
     'bc5': ArtefactType.ACORN_IMPRESSION,
     'd87': ArtefactType.ACORN_IMPRESSION,
+    'd01': ArtefactType.ACORN_TECHWRITER,
     'c85': ArtefactType.IMAGE,  # JPEG
     '695': ArtefactType.IMAGE,  # GIF
     'b60': ArtefactType.IMAGE,  # PNG

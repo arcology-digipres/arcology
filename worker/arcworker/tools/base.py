@@ -57,7 +57,8 @@ def is_cancelled() -> bool:
 
 
 def run_tool(cmd: list[str], timeout: int | None = None, cwd: str | None = None,
-             *, write_dirs: tuple[Path, ...], stdout_file: BinaryIO | None = None) -> subprocess.CompletedProcess:
+             *, write_dirs: tuple[Path, ...], stdout_file: BinaryIO | None = None,
+             stderr_file: BinaryIO | None = None) -> subprocess.CompletedProcess:
     """
     Run a tool command with logging.
 
@@ -66,6 +67,7 @@ def run_tool(cmd: list[str], timeout: int | None = None, cwd: str | None = None,
         timeout: Maximum execution time in seconds
         cwd: Working directory for the command (optional)
         write_dirs: Explicit writable output directories; () for stdout-only tools.
+        stdout_file, stderr_file: Optional files for output streams instead of in-memory capture.
 
     Returns:
         CompletedProcess with stdout, stderr, and returncode
@@ -82,7 +84,11 @@ def run_tool(cmd: list[str], timeout: int | None = None, cwd: str | None = None,
     if _cancel_event.is_set():
         raise JobCancelledException(f"Job cancelled before subprocess started: {' '.join(cmd)}")
 
-    output_options = {'stdout_file': stdout_file} if stdout_file is not None else {}
+    output_options = {}
+    if stdout_file is not None:
+        output_options['stdout_file'] = stdout_file
+    if stderr_file is not None:
+        output_options['stderr_file'] = stderr_file
     with sandboxed_process(cmd, write_dirs=write_dirs, cwd=cwd, **output_options) as proc:
         deadline = time.monotonic() + timeout
         while True:
@@ -100,8 +106,8 @@ def run_tool(cmd: list[str], timeout: int | None = None, cwd: str | None = None,
                     raise subprocess.TimeoutExpired(cmd, timeout) from None
                 # Still within wall-clock limit — loop and re-check cancel.
 
-    result = subprocess.CompletedProcess(cmd, proc.returncode, stdout or b'', stderr)
-    if result.returncode != 0:
+    result = subprocess.CompletedProcess(cmd, proc.returncode, stdout or b'', stderr or b'')
+    if result.returncode != 0 and stderr_file is None:
         log.warning(f"Tool returned {result.returncode}: {result.stderr.decode(errors='replace')[:500]}")
     return result
 

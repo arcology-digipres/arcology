@@ -15,7 +15,7 @@ from typing import BinaryIO
 @contextlib.contextmanager
 def sandboxed_process(
     cmd: list[str], *, write_dirs: Sequence[Path], cwd: str | Path | None = None,
-    stdout_file: BinaryIO | None = None,
+    stdout_file: BinaryIO | None = None, stderr_file: BinaryIO | None = None,
 ) -> Iterator[subprocess.Popen]:
     """Launch a confined tool with private scratch; stop its group before cleanup.
 
@@ -50,7 +50,7 @@ def sandboxed_process(
         wrapped.extend(['--', executable, *cmd[1:]])
         proc = subprocess.Popen(
             wrapped, stdout=stdout_file if stdout_file is not None else subprocess.PIPE,
-            stderr=subprocess.PIPE, cwd=cwd,
+            stderr=stderr_file if stderr_file is not None else subprocess.PIPE, cwd=cwd,
             env=env, start_new_session=True,
         )
         try:

@@ -347,6 +347,11 @@ ARG RISCOS_IMPRESSION_VERSION=93cde909522043de59e2ccf4ed7f6d30db2d6457
 RUN python3 -m pip install --break-system-packages \
 	"git+https://github.com/philpem/riscos-impression@${RISCOS_IMPRESSION_VERSION}"
 
+# EasiWriter / TechWriter text extraction via a standalone GPL-3.0-or-later tool.
+ARG TECHWRITER_VERSION=3ca978e987e2dff04acd4a963ad1623360265b0b
+RUN python3 -m pip install --break-system-packages \
+	"https://codeload.github.com/arcology-digipres/dboddie-techwriter/tar.gz/${TECHWRITER_VERSION}"
+
 # Install Sentry SDK for error and performance reporting (optional; enabled by SENTRY_DSN env var).
 RUN python3 -m pip install --break-system-packages sentry-sdk
 

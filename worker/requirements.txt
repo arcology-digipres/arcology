@@ -14,6 +14,9 @@
 # matching worker/Dockerfile's RISCOS_IMPRESSION_VERSION.
 riscos-impression @ https://codeload.github.com/philpem/riscos-impression/tar.gz/93cde909522043de59e2ccf4ed7f6d30db2d6457
 
+# Standalone UTF-8 text command, pinned as in worker/Dockerfile.
+TechWriter @ https://codeload.github.com/arcology-digipres/dboddie-techwriter/tar.gz/3ca978e987e2dff04acd4a963ad1623360265b0b
+
 requests>=2.31
 scour
 Pillow
