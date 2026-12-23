@@ -232,17 +232,52 @@ def _impression_source_path(path: Path) -> Path:
     return path
 
 
+def _collect_impression_used_fonts(document, converter, text_entry_type) -> list[str]:
+    """Return the distinct text-font names used by an Impression document.
+
+    Mirrors ``riscos-impression``'s own ``Converter.log_missing_fonts()`` style
+    walk: only fonts on actual text-run styles are collected (unused style-table
+    entries are ignored), and standard PDF base-font filtering is deliberately
+    *not* applied — this is a factual list of fonts referenced by the document,
+    independent of what is installed on the worker.
+    """
+    fonts: set[str] = set()
+    for entry in getattr(document, 'dictionary', ()):
+        if getattr(entry, 'type', None) is not text_entry_type:
+            continue
+        try:
+            story = document.story(entry)
+        except Exception:  # noqa: BLE001 - unreadable story is reported elsewhere
+            continue
+        for paragraph in getattr(story, 'paragraphs', ()):
+            for item in getattr(paragraph, 'items', ()):
+                slots = getattr(item, 'style_slots', None)
+                if slots is None:
+                    continue
+                try:
+                    style = converter.resolve_style(slots)
+                except Exception:  # noqa: BLE001 - bad style is reported elsewhere
+                    continue
+                name = getattr(style, 'font_style_name', None)
+                if name:
+                    fonts.add(name.strip())
+    fonts.discard('')
+    return sorted(fonts)
+
+
 def riscos_impression_to_text(path: Path) -> dict:
     """Extract readable text from a RISC OS Impression document as Markdown.
 
     Uses the optional pure-Python ``riscos-impression`` package (MIT).  Handles
     both single-file (``&BC5``) documents and directory-mode ``!DocData``
     trees (passing the parent directory to the library).  Conversion warnings
-    from the package's own log are returned in the result's ``warnings`` list.
+    from the package's own log are returned in the result's ``warnings`` list,
+    and the document's referenced text fonts are returned in ``fonts_used``.
     """
     try:
         from riscos_impression.io.reader import load_document
         from riscos_impression.log import LogLevel
+        from riscos_impression.model.dictionary import DictionaryEntryType
         from riscos_impression.output.markdown import MarkdownConverter
     except ImportError:
         return tool_result(
@@ -264,6 +299,8 @@ def riscos_impression_to_text(path: Path) -> dict:
                 error=f'Impression document too large ({total} bytes)')
         document = load_document(source)
         converter = MarkdownConverter(document)
+        fonts_used = _collect_impression_used_fonts(
+            document, converter, DictionaryEntryType.TEXT)
         with tempfile.TemporaryDirectory(prefix='riscos-impression-') as tmp:
             out_path = Path(tmp) / 'document.md'
             converter.convert(out_path)
@@ -275,7 +312,8 @@ def riscos_impression_to_text(path: Path) -> dict:
             location = f' ({entry.location})' if entry.location else ''
             warnings.append(f'[{entry.area}] {entry.message}{location}')
         return tool_result(
-            True, tool='riscos-impression', text=text, warnings=warnings)
+            True, tool='riscos-impression', text=text, warnings=warnings,
+            fonts_used=fonts_used)
     except Exception:  # noqa: BLE001 - untrusted document decoder
         return exception_result('riscos-impression', 'Impression conversion failed')
 

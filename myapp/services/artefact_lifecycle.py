@@ -27,6 +27,7 @@ from ..database import (
     ArtefactMastering,
     ArtefactProtection,
     ArtefactRestriction,
+    DocumentFont,
     ExternalReference,
     ExtractedFile,
     ExtractedFileRestriction,
@@ -244,6 +245,7 @@ def bulk_delete_artefact_dependents(artefact_ids: list[int], *,
     # the previous run's FORMAT_CONVERT text outputs) would otherwise keep
     # matching `content:` searches and point at extracted files the reset removed.
     SearchDocument.query.filter(SearchDocument.artefact_id.in_(artefact_ids)).delete(synchronize_session=False)
+    DocumentFont.query.filter(DocumentFont.artefact_id.in_(artefact_ids)).delete(synchronize_session=False)
     db.session.execute(artefact_tags.delete().where(artefact_tags.c.artefact_id.in_(artefact_ids)))
     return deleted
 

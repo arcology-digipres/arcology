@@ -680,12 +680,14 @@ def _register_error_handlers(app):
 def _register_cli_commands(app):
     from .cli.backfill_artefact_sha1 import backfill_artefact_sha1
     from .cli.backfill_blobs import backfill_blobs
+    from .cli.backfill_document_fonts import backfill_document_fonts
     from .cli.backfill_slugs import backfill_slugs
     from .cli.backfill_tlsh import backfill_tlsh
     from .cli.cancel_analysis import cancel_analysis
     from .cli.create_admin import create_admin
     from .cli.dedup_artefacts import dedup_artefacts
     from .cli.dedup_transcode_outputs import dedup_transcode_outputs_cmd
+    from .cli.document_fonts import document_fonts
     from .cli.reanalyse import reanalyse
     from .cli.reassign_ownership import reassign_ownership
     from .cli.rebuild_search_index import rebuild_search_index
@@ -713,8 +715,10 @@ def _register_cli_commands(app):
     app.cli.add_command(reassign_ownership)
     app.cli.add_command(backfill_slugs)
     app.cli.add_command(backfill_blobs)
+    app.cli.add_command(backfill_document_fonts)
     app.cli.add_command(backfill_tlsh)
     app.cli.add_command(backfill_artefact_sha1)
+    app.cli.add_command(document_fonts)
     app.cli.add_command(set_password)
     app.cli.add_command(taskrunner)
 

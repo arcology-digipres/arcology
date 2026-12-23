@@ -9,7 +9,8 @@ import re
 import traceback as _tb
 from pathlib import Path
 from ..config import log
-from .base import read_file_capped, tool_result
+from ..utils.text import decode_riscos_latin1
+from .base import open_sector_reader, read_file_capped, tool_result
 
 
 def _safe_sprite_name(name: str, index: int) -> str:
@@ -195,6 +196,155 @@ def convert_sprite(input_path: Path, output_dir: Path, analysis_uuid: str) -> di
     )
 
 
+# DrawFile object type IDs (low byte; DrawPlus stores flags in high bits).
+_DRAW_OBJ_FONT_TABLE = 0
+_DRAW_OBJ_TEXT = 1
+_DRAW_OBJ_GROUP = 6
+_DRAW_OBJ_TAGGED = 7
+_DRAW_OBJ_TEXT_AREA = 9
+_DRAW_OBJ_TRANSFORMED_TEXT = 12
+_DRAW_MAX_DEPTH = 32
+_DRAW_MAX_OBJECTS = 200_000
+_DRAW_FONT_TABLE_CAP = 65536
+
+
+def _draw_bytes(buf, start: int, end: int) -> bytes:
+    """Return bytes from *buf* bounded to [start, end), as a real bytes object."""
+    end = min(end, len(buf))
+    if start >= end:
+        return b''
+    chunk = buf[start:end]
+    return chunk if isinstance(chunk, bytes) else bytes(chunk)
+
+
+def _draw_u32(buf, offset: int, end: int) -> int | None:
+    if offset < 0 or offset + 4 > end:
+        return None
+    raw = _draw_bytes(buf, offset, offset + 4)
+    if len(raw) < 4:
+        return None
+    return int.from_bytes(raw, 'little')
+
+
+def _walk_drawfile_objects(buf, start: int, end: int, *, exit_on_zero: bool,
+                           depth: int = 0):
+    """Yield ``(position, type_id, size)`` for DrawFile objects in [start, end).
+
+    Descends into Group, Tagged and Text-area children using the same child
+    offsets drawfile-render uses.  Bounds-checked so corrupt/truncated files
+    terminate cleanly rather than raising or scanning past an object.
+    """
+    if depth > _DRAW_MAX_DEPTH:
+        return
+    pos = start
+    seen = 0
+    while pos + 8 <= end and seen < _DRAW_MAX_OBJECTS:
+        header = _draw_bytes(buf, pos, pos + 8)
+        if len(header) < 8:
+            break
+        type_word = int.from_bytes(header[:4], 'little')
+        type_id = type_word & 0xFF
+        if type_id == 0 and exit_on_zero:
+            break
+        size = int.from_bytes(header[4:8], 'little')
+        if size < 8 or pos + size > end:
+            break
+        seen += 1
+        yield pos, type_id, size
+
+        child_start = None
+        if type_id in (_DRAW_OBJ_GROUP, _DRAW_OBJ_TAGGED, _DRAW_OBJ_TEXT_AREA):
+            payload_start = pos + 24  # 8-byte header + 16-byte bbox
+            if type_id == _DRAW_OBJ_GROUP:
+                child_start = payload_start + 12  # 12-byte group name
+            elif type_id == _DRAW_OBJ_TAGGED:
+                child_start = payload_start + 4  # 4-byte tag id
+            else:
+                child_start = payload_start
+            if child_start < pos + size:
+                yield from _walk_drawfile_objects(
+                    buf, child_start, pos + size, exit_on_zero=True,
+                    depth=depth + 1)
+        pos += size
+
+
+def _parse_drawfile_font_table(buf, start: int, end: int,
+                               font_table: dict[int, str]) -> None:
+    pos = start + 8  # skip object header (no bbox on font table objects)
+    payload_end = min(end, start + 8 + _DRAW_FONT_TABLE_CAP)
+    while pos < payload_end:
+        font_id = _draw_bytes(buf, pos, pos + 1)
+        if not font_id:
+            break
+        font_id_int = font_id[0]
+        if font_id_int == 0:
+            break
+        pos += 1
+        raw = _draw_bytes(buf, pos, payload_end)
+        nul = raw.find(b'\x00')
+        if nul < 0:
+            break
+        name = decode_riscos_latin1(raw[:nul]).strip()
+        if name:
+            font_table[font_id_int] = name
+        pos += nul + 1
+
+
+def _drawfile_text_font_id(buf, pos: int, type_id: int, size: int) -> int | None:
+    """Return the font-table ID referenced by a non-empty text object."""
+    end = pos + size
+    payload = pos + 24  # object header + bbox
+    if type_id == _DRAW_OBJ_TEXT:
+        font_offset = payload + 8
+        text_offset = payload + 28
+    elif type_id == _DRAW_OBJ_TRANSFORMED_TEXT:
+        font_offset = payload + 36
+        text_offset = payload + 56
+    else:
+        return None
+    if text_offset >= end:
+        return None
+    # A text object only counts if it actually carries text.  Check a bounded
+    # prefix (stops at NUL) rather than loading a pathological long string.
+    raw = _draw_bytes(buf, text_offset, min(end, text_offset + 4096))
+    nul = raw.find(b'\x00')
+    if nul >= 0:
+        raw = raw[:nul]
+    if not raw.strip():
+        return None
+    return _draw_u32(buf, font_offset, end)
+
+
+def _drawfile_used_fonts_from_buffer(buf) -> list[str]:
+    """Extract used font names from a DrawFile buffer (bytes or SectorReader)."""
+    if len(buf) < 40 or _draw_bytes(buf, 0, 4) != b'Draw':
+        return []
+    font_table: dict[int, str] = {}
+    used_ids: set[int] = set()
+    for pos, type_id, size in _walk_drawfile_objects(
+            buf, 40, len(buf), exit_on_zero=False):
+        if type_id == _DRAW_OBJ_FONT_TABLE:
+            _parse_drawfile_font_table(buf, pos, pos + size, font_table)
+        elif type_id in (_DRAW_OBJ_TEXT, _DRAW_OBJ_TRANSFORMED_TEXT):
+            font_id = _drawfile_text_font_id(buf, pos, type_id, size)
+            if font_id is not None:
+                used_ids.add(font_id)
+    return sorted({font_table[fid] for fid in used_ids if fid in font_table})
+
+
+def drawfile_used_fonts(path: Path) -> list[str]:
+    """Return the distinct font-table names used by text in a DrawFile.
+
+    Uses bounded random-access reads (the file can carry large embedded sprite/
+    JPEG objects).  Never raises: malformed input returns an empty list.
+    """
+    try:
+        with open_sector_reader(Path(path)) as buf:
+            return _drawfile_used_fonts_from_buffer(buf)
+    except (OSError, ValueError, IndexError):
+        return []
+
+
 def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict:
     """
     Convert an Acorn Draw file to SVG using drawfile_render.
@@ -214,9 +364,11 @@ def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict
             svg_path (Path | None)
             error (str | None)
             process_output (dict)
+            fonts_used (list[str])
     """
     _DRAWFILE_RENDER_DIR = '/opt/drawfile_render'
 
+    fonts_used = drawfile_used_fonts(input_path)
     output_dir.mkdir(parents=True, exist_ok=True)
     output_base = str(output_dir / f'{analysis_uuid}_draw')
     svg_candidate = Path(output_base + '.svg')
@@ -234,6 +386,7 @@ def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict
         return tool_result(
             False, tool='drawfile_render', error=str(e),
             process_output=process_output, svg_path=None,
+            fonts_used=fonts_used,
         )
 
     if not svg_candidate.exists():
@@ -242,11 +395,13 @@ def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict
             False, tool='drawfile_render',
             error='drawfile_render produced no output',
             process_output=process_output, svg_path=None,
+            fonts_used=fonts_used,
         )
 
     return tool_result(
         True, tool='drawfile_render',
         process_output=process_output, svg_path=svg_candidate,
+        fonts_used=fonts_used,
     )
 
 # vim: ts=4 sw=4 et

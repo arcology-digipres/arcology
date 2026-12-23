@@ -1231,6 +1231,40 @@ class SearchDocument(db.Model):
     artefact: Mapped["Artefact"] = relationship()
 
 
+class DocumentFont(db.Model):
+    """A font referenced by a converted document/source file.
+
+    Populated from FORMAT_CONVERT outputs' ``fonts_used`` lists (see
+    ``services/document_fonts.py``).  This records intrinsic document usage —
+    what fonts the file asks for — independent of which fonts the worker image
+    happens to have installed; missing-font reports are derived by comparing
+    these rows with the current font manifest.
+
+    One row per (artefact, file_path, converter, font_name).  ``file_path`` is
+    NULL for a directly-uploaded artefact, or the ``ExtractedFile.path`` for a
+    file inside a disc image / archive.  ``family``/``weight``/``slant`` are a
+    lightweight parse of ``font_name`` for grouping/filtering.
+    """
+    __tablename__ = "document_fonts"
+    __table_args__ = (
+        Index("ix_document_fonts_artefact_path", "artefact_id", "file_path"),
+        Index("ix_document_fonts_font_name", "font_name"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    artefact_id: Mapped[int] = mapped_column(
+        ForeignKey("artefacts.id", ondelete="CASCADE"), nullable=False)
+    file_path: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    # Normalised source format, e.g. 'impression' / 'drawfile'.
+    converter: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    font_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    family: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    weight: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    slant: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+    artefact: Mapped["Artefact"] = relationship()
+
+
 # =============================================================================
 # Download Restrictions
 # =============================================================================

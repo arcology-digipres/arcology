@@ -34,12 +34,45 @@ flask create-admin --username admin --password 'mysecurepassword'
 
 ## rebuild-search-index
 
-Rebuild the search index tables (protection, mastering, partition detection)
-from completed analysis results. Run after migrations or to fix
-inconsistencies.
+Rebuild the search index tables (protection, mastering, partition detection,
+document full-text index, document font usage) from completed analysis results.
+Run after migrations or to fix inconsistencies.
 
 ```bash
 flask rebuild-search-index
+```
+
+## document-fonts
+
+Report fonts referenced by converted documents (Impression text styles and
+DrawFile text objects), read from the normalised `document_fonts` table. A
+"missing" font is derived at query time by comparing usage with the current
+font manifest (mapping keys from `font-mapping.json` whose candidates exist,
+font files in the font roots, and standard PDF base fonts) — adding a mapped
+font does not require re-converting historical documents.
+
+```bash
+flask document-fonts                               # used fonts table
+flask document-fonts --missing                     # only fonts absent from manifest
+flask document-fonts --format drawfile             # filter impression/drawfile
+flask document-fonts --font Plantin --json         # JSON report
+flask document-fonts --font-dir worker/build/fonts # explicit font manifest root
+```
+
+By default font roots are `RISCOS_IMPRESSION_FONT_DIR`, `/usr/share/fonts/arcology`
+and (when running from the repo) `worker/build/fonts`. When no mapping/font
+files are found, availability is reported as unknown unless `--font-dir` is
+given.
+
+## backfill-document-fonts
+
+Rebuild `document_fonts` from completed `FORMAT_CONVERT` analysis details that
+already carry `fonts_used` (e.g. after deploying used-font extraction or
+migrating an existing database). This does not re-run conversions; documents
+converted before used-font extraction was added need a re-analysis first.
+
+```bash
+flask backfill-document-fonts
 ```
 
 ## rebuild-similarity

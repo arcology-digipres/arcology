@@ -232,6 +232,7 @@ def _convert_file_to_outputs_inner(
         tmp_out = work_dir / f'draw_{file_index}'
         with _conversion_timeout(_PER_FILE_CONVERT_TIMEOUT, input_path.name):
             result = convert_draw(input_path, tmp_out, analysis_uuid)
+        warnings.extend(result.get('warnings', []))
         if not result['success']:
             return None, result.get('error') or 'Conversion failed', warnings
         # Include file_index so multiple Draw files in the same archive
@@ -241,13 +242,17 @@ def _convert_file_to_outputs_inner(
             f'{analysis_uuid}_{file_index}_draw.svg',
             subdir=output_subdir,
         )
-        outputs.append({
+        out = {
             'type': 'image',
             'filename': saved_svg,
             'name': true_name,
             'description': true_name,
             'tool': 'drawfile_render',
-        })
+        }
+        fonts_used = result.get('fonts_used') or []
+        if fonts_used:
+            out['fonts_used'] = list(fonts_used)
+        outputs.append(out)
 
     elif artefact_type == ArtefactType.ACORN_TEXT:
         true_name, _ = parse_acorn_filename(input_path.name)
@@ -282,11 +287,15 @@ def _convert_file_to_outputs_inner(
         # (e.g. an image-only scanned PDF) rather than emit an empty .txt.
         text = (result.get('text') or '').replace('\r\n', '\n').replace('\r', '\n')
         if text.strip():
-            outputs.append(_text_output(
+            out = _text_output(
                 self, text, name=true_name, work_dir=work_dir,
                 output_subdir=output_subdir, analysis_uuid=analysis_uuid,
                 file_index=file_index, tool=result.get('tool', artefact_type.value),
-            ))
+            )
+            fonts_used = result.get('fonts_used') or []
+            if fonts_used:
+                out['fonts_used'] = list(fonts_used)
+            outputs.append(out)
 
     elif artefact_type == ArtefactType.IMAGE:
         from ..tools.images_common import convert_image  # numpy/scour: worker-only
@@ -656,14 +665,20 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
                 f'Conversion failed for {artefact_type_str}: {error or "unknown error"}',
             )
             return
+        details = {
+            'artefact_type': artefact_type_str,
+            'outputs': outputs,
+            'warnings': file_warnings,
+        }
+        fonts_used = sorted({
+            font for out in outputs for font in out.get('fonts_used', [])
+        })
+        if fonts_used:
+            details['fonts_used'] = fonts_used
         self.complete_analysis(
             analysis_id,
             summary=f'Converted {len(outputs)} output(s) for {artefact_type_str}',
-            details=json.dumps({
-                'artefact_type': artefact_type_str,
-                'outputs': outputs,
-                'warnings': file_warnings,
-            }),
+            details=json.dumps(details),
         )
         return
 
@@ -791,13 +806,19 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
         all_outputs.extend(file_outputs)
 
     failed_suffix = f' ({len(failed_conversions)} failed)' if failed_conversions else ''
+    details = {
+        'mode': 'extraction_scan',
+        'outputs': all_outputs,
+        'failed_conversions': failed_conversions,
+    }
+    fonts_used = sorted({
+        font for out in all_outputs for font in out.get('fonts_used', [])
+    })
+    if fonts_used:
+        details['fonts_used'] = fonts_used
     self.complete_analysis(
         analysis_id,
         summary=f'Converted {len(all_outputs)} output(s) from {file_index} viewable file(s){failed_suffix}',
-        details=json.dumps({
-            'mode': 'extraction_scan',
-            'outputs': all_outputs,
-            'failed_conversions': failed_conversions,
-        }),
+        details=json.dumps(details),
     )
 # vim: ts=4 sw=4 et

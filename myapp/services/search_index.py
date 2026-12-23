@@ -9,6 +9,7 @@ tables that power the web search and the analysis detail views:
   Partition.gnu_file_type ← PARTITION_DETECT
   RiscosModule         ← RISCOS_MODULE_PARSE
   SearchDocument       ← FORMAT_CONVERT (converted text, for content: search)
+  DocumentFont         ← FORMAT_CONVERT (fonts referenced by converted documents)
 
 The low-level per-type handlers are exposed individually so the
 ``rebuild-search-index`` CLI command can batch-process all historical
@@ -29,6 +30,7 @@ from ..database import (
     AnalysisStatus,
     ArtefactMastering,
     ArtefactProtection,
+    DocumentFont,
     MediaFile,
     OutputBlob,
     Partition,
@@ -40,6 +42,7 @@ from ..database import (
 from ..extensions import db
 from ..utils.blobs import get_or_create_blob
 from ..utils.enum_display import enum_value
+from .document_fonts import handle_document_fonts
 
 # Byte cap on the converted text pulled into search_documents when reading a
 # .txt output back from storage (the rebuild fallback below).  Mirrors the
@@ -458,6 +461,17 @@ def handle_search_documents(analysis: Analysis, details: dict,
         ))
 
 
+def handle_format_convert(analysis: Analysis, details: dict,
+                          full_rebuild: bool = False) -> None:
+    """Populate all FORMAT_CONVERT-derived tables.
+
+    Currently: converted text (SearchDocument) and document font usage
+    (DocumentFont).  Both are scoped per (artefact, source path).
+    """
+    handle_search_documents(analysis, details, full_rebuild=full_rebuild)
+    handle_document_fonts(analysis, details, full_rebuild=full_rebuild)
+
+
 # =============================================================================
 # High-level entry point (used by the API on analysis completion)
 # =============================================================================
@@ -470,8 +484,8 @@ _HANDLER_MAP = {
     # Parses metadata AND attaches transcoded MP4/poster in one pass.
     AnalysisType.REPLAY_PROCESS:         handle_replay_movies,
     AnalysisType.MEDIA_TRANSCODE:        handle_media_transcode,
-    # Indexes converted text into search_documents for the content: search.
-    AnalysisType.FORMAT_CONVERT:         handle_search_documents,
+    # Indexes converted text + document font usage from FORMAT_CONVERT outputs.
+    AnalysisType.FORMAT_CONVERT:         handle_format_convert,
 }
 
 
@@ -561,6 +575,7 @@ def rebuild_all(echo=None) -> dict:
     # means it can't clear stale rows on its own.  Wipe the whole document index
     # once so this full rebuild starts clean, then let each analysis reinsert.
     SearchDocument.query.delete()
+    DocumentFont.query.delete()
 
     counts = {}
     for analysis_type, handler in _HANDLER_MAP.items():

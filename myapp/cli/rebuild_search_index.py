@@ -15,6 +15,8 @@ def rebuild_search_index():
       - partitions.gnu_file_type
       - riscos_modules
       - replay_movies
+      - search_documents
+      - document_fonts
 
     The command is idempotent: existing rows are replaced on each run.
     Run this after applying the 20260309_000000 migration, or any time
@@ -29,7 +31,7 @@ def rebuild_search_index():
         f"mastering indicators: {counts.get('DISC_MASTERING_DETECT', 0)}, "
         f"partitions updated: {counts.get('PARTITION_DETECT', 0)}, "
         f"RISC OS modules: {counts.get('RISCOS_MODULE_PARSE', 0)}, "
-        f"documents indexed: {counts.get('FORMAT_CONVERT', 0)}."
+        f"FORMAT_CONVERT analyses processed: {counts.get('FORMAT_CONVERT', 0)}."
     )
 
 # vim: ts=4 sw=4 et

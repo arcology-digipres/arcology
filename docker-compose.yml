@@ -48,6 +48,10 @@ services:
       # workers never recompile templates after a redeploy (#447). This is the
       # default JINJA_BYTECODE_CACHE_DIR (instance/jinja_cache).
       - ./data/jinja_cache:/app/instance/jinja_cache
+      # Read-only font manifest (font-mapping.json + bundled/installed font
+      # filenames) so `flask document-fonts` can derive missing fonts using the
+      # same font set the worker image was built with.
+      - ./worker/build/fonts:/usr/share/fonts/arcology:ro
     env_file:
       - .env
     healthcheck:
