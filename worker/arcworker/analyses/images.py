@@ -15,6 +15,7 @@ Renders RISC OS Sprite, DrawFile and Text artefacts, documents (MS Word, PDF,
 import json
 import re
 import signal
+import subprocess
 from contextlib import contextmanager
 from pathlib import Path
 from arcology_shared.artefact_types import (
@@ -41,6 +42,7 @@ from ..tools import (
     word_to_text,
     xls_to_text,
 )
+from ..tools.document_pdf import render_document_pdf
 from ..tools.documents import _impression_source_path, _riscos_base
 from ..tools.images_acorn import drawfile_used_fonts
 from ..utils.paths import artefact_output_subdir
@@ -325,6 +327,20 @@ def _convert_file_to_outputs_inner(
             if scan_fonts := result.get('scan_fonts'):
                 _collect_output_font_usage(out, scan_fonts, warnings, input_path, 'Impression')
             outputs.append(out)
+
+        if artefact_type in (ArtefactType.ACORN_IMPRESSION, ArtefactType.ACORN_TECHWRITER):
+            impression = artefact_type == ArtefactType.ACORN_IMPRESSION
+            source = _impression_source_path(input_path) if impression else input_path
+            pdf_name = f'{analysis_uuid}_{file_index}_document.pdf'
+            pdf_path = work_dir / pdf_name
+            try:
+                render_document_pdf(source, pdf_path, impression=impression)
+                saved = self.save_output_file(pdf_path, pdf_name, subdir=output_subdir)
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                warnings.append(f'PDF export failed: {exc}')
+            else:
+                outputs.append({'type': 'document_pdf', 'filename': saved, 'name': f'{true_name}.pdf',
+                                'source_directory': source.is_dir()})
 
     elif artefact_type == ArtefactType.IMAGE:
         from ..tools.images_common import convert_image  # numpy/scour: worker-only
@@ -830,6 +846,8 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
             continue
         for out in file_outputs:
             out['source_file'] = display_path
+            if out.get('type') == 'document_pdf':
+                out['source_file_id'] = file_data['id']
             if file_warnings:
                 out['warnings'] = file_warnings
         all_outputs.extend(file_outputs)

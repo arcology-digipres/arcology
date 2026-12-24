@@ -329,7 +329,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 		default-jre \
 		antiword catdoc poppler-utils unrtf \
 		ffmpeg \
-		libcairo2 libfontconfig1 fontconfig python3-cairo python3-cairocffi python3-pillow \
+		libcairo2 libfontconfig1 fontconfig python3-cairo python3-cairocffi python3-pillow python3-weasyprint \
 		imagemagick \
 		fonts-freefont-ttf \
 		scour

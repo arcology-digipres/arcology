@@ -134,6 +134,9 @@ jobs:
         # component. Keep this in sync with the Jenkinsfile "Application
         # Tests" stage.
         run: |
+          # WeasyPrint needs HarfBuzz-Subset alongside the runner's Pango libraries.
+          sudo apt-get update
+          sudo apt-get install -y libharfbuzz-subset0
           pip install -r requirements.txt -r worker/requirements.txt
           pip install ./cli
 

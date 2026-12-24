@@ -203,6 +203,11 @@
                                         data-restrictions="{{ _rd.items | tojson | forceescape }}"
                                         title="Manage file restrictions"><i class="bi bi-shield{% if file.restrictions %}-fill{% endif %}"></i></button>
                                 {% endif %}
+                                {% set pdf = downloadable_pdfs.get(file.id) %}
+                                {% if pdf %}
+                                <a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=pdf.filename, download=pdf.name) }}"
+                                   class="text-muted ms-1" title="Download PDF">PDF</a>
+                                {% endif %}
                                 {% if file.path in viewable_filenames %}
                                 <a href="{{ artefact_url(artefact, 'viewer') }}?file={{ file.path | urlencode }}{% if file_form.filename.data %}&amp;filename={{ file_form.filename.data | urlencode }}{% endif %}"
                                    class="text-muted ms-1" title="View"><i class="bi bi-search"></i></a>
