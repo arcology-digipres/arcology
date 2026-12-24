@@ -385,6 +385,21 @@ def riscos_techwriter_to_text(path: Path) -> dict:
     return tool_result(True, tool=tool, text=text, warnings=warnings)
 
 
+def riscos_onewp_to_text(path: Path) -> dict:
+    """Extract text from a 1st Word Plus document for viewing and indexing."""
+    from ..onewp import convert_text
+
+    try:
+        # Native documents are small and contain no embedded picture payload.
+        data = read_file_capped(path, max_bytes=8 * 1024 * 1024)
+        text, warnings = convert_text(data)
+    except (FileTooLargeError, ValueError) as exc:
+        return tool_result(False, tool='onewp', error=str(exc))
+    except OSError:
+        return exception_result('onewp', 'Could not read 1st Word Plus document')
+    return tool_result(True, tool='onewp', text=text, warnings=warnings)
+
+
 def word_to_text(path: Path) -> dict:
     """Extract plain text from a Microsoft Word document (.doc or .docx).
 

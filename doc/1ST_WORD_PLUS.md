@@ -4,6 +4,10 @@ The standalone converter reads Acorn RISC OS 1st Word Plus documents
 (`1WPDoc`, filetype `&AF8`). The output extension selects self-contained HTML
 or a PDF with selectable text.
 
+Arcology also extracts the document text for the viewer and `content:` search,
+including documents found inside discs and archives. To select existing
+artefacts for reanalysis, use `flask reanalyse --contains-format 1wp --dry-run`.
+
 Run from the Arcology checkout in an environment with the worker's Python
 dependencies. For text-only HTML, `requests` is sufficient in a fresh virtual
 environment. PDF output also requires

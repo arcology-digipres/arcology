@@ -139,7 +139,9 @@ blueprint = Blueprint(ROUTENAME, __name__, url_prefix='', template_folder='templ
 
 
 # Artefact types that have a dedicated viewer page (sprite/draw/text rendering).
-VIEWER_ARTEFACT_TYPES = (ArtefactType.ACORN_SPRITE, ArtefactType.ACORN_DRAW, ArtefactType.ACORN_TEXT)
+VIEWER_ARTEFACT_TYPES = (
+    ArtefactType.ACORN_SPRITE, ArtefactType.ACORN_DRAW, ArtefactType.ACORN_TEXT, ArtefactType.ACORN_1WP,
+)
 
 
 # Human-readable labels for disc-protection indicator types, shared between the
@@ -184,6 +186,7 @@ _ARTEFACT_TYPE_DISPLAY_NAMES = {
     ArtefactType.ACORN_TEXT:   "Acorn Text / Script",
     ArtefactType.ACORN_IMPRESSION: "Acorn Impression Document",
     ArtefactType.ACORN_TECHWRITER: "Acorn EasiWriter / TechWriter Document",
+    ArtefactType.ACORN_1WP: "Acorn 1st Word Plus Document",
     ArtefactType.IMAGE:        "Raster / Vector Image",
     ArtefactType.SIDECAR:      "Sidecar / Companion File",
     ArtefactType.UNKNOWN:      "Unknown",

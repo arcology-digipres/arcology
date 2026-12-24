@@ -30,10 +30,13 @@ FILETYPE_MAP = {
     'cb8': '7Script (ArcTerm7)',
 
     # Documents and DTP
+    'af8': '1WPDoc (1st Word Plus)',
     'b27': 'OvnPro (Ovation Pro)',
     'bc5': 'ImpDoc (Impression)',
     'cdd': 'Ovation',
     'd01': 'EasiDoc (Easiwriter/Techwriter)',
+    'd0b': '1WPCfg (1st Word Plus)',
+    'd0c': '1WPDict (1st Word Plus)',
     'd87': 'DocData (Impression)',
     'd88': 'Stories (Impression)',
 
