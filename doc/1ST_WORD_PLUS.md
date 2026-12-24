@@ -52,6 +52,10 @@ Arcology uses the current partition's label for documents at disc level.
   gaps with colons instead of periods. The three trailing digits hold pitch
   (`0` Pica, `1` Elite, `2` Condensed, `3` Expanded), flags (the
   fixture verifies `0` left ragged and `1` justified), and line spacing.
+  With justification off and double spacing, the four pitches have suffixes
+  `002`, `102`, `202`, and `302`. Their default ruler lengths are
+  65, 78, 112, and 39 columns respectively. The saved ruler stores its actual
+  length independently of the pitch code.
   HTML records these settings and uses the line spacing. Existing text
   spaces, dotted leaders, and line breaks are preserved.
   [Release 2 manual, pp. 58–66](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=65)
