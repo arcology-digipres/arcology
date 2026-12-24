@@ -57,18 +57,18 @@ from .artefact_storage import (
 )
 
 
-def get_all_derived_artefact_ids(artefact: Artefact) -> list[int]:
-    """Collect all derived artefact IDs using a single recursive CTE query.
-
-    Replaces the previous recursive ORM walk which triggered N+1 queries
-    (one per level of the derivation tree).
-    """
-    base = select(Artefact.id).where(Artefact.parent_artefact_id == artefact.id)
+def derived_artefact_id_query(root_ids):
+    """Select descendants of the supplied artefact IDs in one recursive query."""
+    base = select(Artefact.id).where(Artefact.parent_artefact_id.in_(root_ids))
     cte = base.cte(name='derived', recursive=True)
     recursive = select(Artefact.id).where(Artefact.parent_artefact_id == cte.c.id)
     cte = cte.union_all(recursive)
-    rows = db.session.execute(select(cte.c.id)).all()
-    return [r[0] for r in rows]
+    return select(cte.c.id)
+
+
+def get_all_derived_artefact_ids(artefact: Artefact) -> list[int]:
+    """Collect all descendants of one artefact."""
+    return db.session.scalars(derived_artefact_id_query([artefact.id])).all()
 
 
 def visible_derived_artefact_ids(artefact: Artefact, user, sees_all: bool = False) -> list[int]:

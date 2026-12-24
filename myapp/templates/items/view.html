@@ -283,22 +283,12 @@
                                 <span class="badge bg-secondary">{{ (artefact.artefact_type | enum_value('unknown')).upper().replace('_', ' ') }}</span>
                                 <code>{{ artefact.original_filename }}</code>
                             </p>
-                            {% if artefact.derived_artefacts %}
-                            {% set ns = namespace(types=[]) %}
-                            {% for d in artefact.derived_artefacts recursive %}
-                            {% if not d.pending_deletion %}
-                            {% set _dt = d.artefact_type | enum_value('unknown') %}
-                            {# Sidecar/companion files are shown on the artefact page, not summarised here. #}
-                            {% if _dt != 'sidecar' and _dt not in ns.types %}{% set ns.types = ns.types + [_dt] %}{% endif %}
-                            {% if d.derived_artefacts %}{{ loop(d.derived_artefacts) }}{% endif %}
-                            {% endif %}
-                            {% endfor %}
-                            {% if ns.types %}
+                            {% set derived_types = derived_type_summaries.get(artefact.id) %}
+                            {% if derived_types %}
                             <div class="ms-3 mt-1 small">
                                 <i class="bi bi-arrow-return-right text-muted me-1"></i>
-                                {% for t in ns.types %}<span class="badge bg-info text-dark">{{ t.upper().replace('_', ' ') }}</span>{% endfor %}
+                                {% for t in derived_types %}<span class="badge bg-info text-dark">{{ t.upper().replace('_', ' ') }}</span>{% endfor %}
                             </div>
-                            {% endif %}
                             {% endif %}
                             </div>
                         </div>

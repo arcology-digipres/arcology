@@ -1740,9 +1740,9 @@ def _render_viewer(artefact):
     return render_template('artefacts/viewer.html', **ctx)
 
 
-def _build_derived_entries(artefact):
+def _build_derived_entries(artefact, visible_ids):
     """Build the sidebar from a single batch of descendants and restrictions."""
-    derived_ids = get_all_derived_artefact_ids(artefact)
+    derived_ids = [aid for aid in visible_ids if aid != artefact.id]
     if not derived_ids:
         return []
 
@@ -1773,6 +1773,7 @@ def _build_derived_entries(artefact):
             entries.append({
                 'artefact': child,
                 'depth': depth,
+                'view_url': url_for(f'{ROUTENAME}.view_nested', **route_args),
                 'download_url': url_for(f'{ROUTENAME}.download_nested', **route_args),
                 'viewer_url': url_for(f'{ROUTENAME}.viewer_nested', **route_args) if has_viewer else None,
                 'restricted': restricted,
@@ -2634,9 +2635,9 @@ def _view_restriction_maps(all_artefact_ids, files_pagination):
     )
 
 
-def _view_derived_entries(artefact):
+def _view_derived_entries(artefact, visible_ids):
     """Derived-artefact and sidecar sections in the sidebar."""
-    _all_derived = _build_derived_entries(artefact)
+    _all_derived = _build_derived_entries(artefact, visible_ids)
     # Sidecar/companion files (a disk image's ddrescue .map, readme, checksums)
     # are shown in their own section, not mixed into the derived-artefact tree.
     sidecar_entries = [e for e in _all_derived
@@ -2729,7 +2730,7 @@ def _render_artefact_view(artefact):
             if pdf and output_access_decision(pdf['filename'], current_user,
                                               restriction_cache=output_restriction_cache) == 'ok':
                 downloadable_pdfs[file.id] = pdf
-    derived_entries, sidecar_entries = _view_derived_entries(artefact)
+    derived_entries, sidecar_entries = _view_derived_entries(artefact, all_artefact_ids)
     bypass_ctx = _view_admin_bypass(artefact, all_artefact_ids)
     similar_preview = similar_artefacts(artefact, current_user, limit=SIMILAR_SIDEBAR_LIMIT)
     similar_folder_counts = component_match_counts(all_artefact_ids, current_user)
