@@ -21,18 +21,21 @@ def upgrade():
     bind = op.get_bind()
     columns = [sa.text('coalesce(sha256, md5)'), 'partition_id']
     if bind.dialect.name == 'postgresql':
-        with op.get_context().autocommit_block():
-            # PostgreSQL can leave an invalid index after an interrupted build.
-            valid = bind.scalar(sa.text("""
-                SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:name)
-            """), {'name': INDEX})
-            if valid is False:
-                op.drop_index(INDEX, table_name=TABLE, postgresql_concurrently=True)
-            if not valid:
-                op.create_index(
-                    INDEX, TABLE, columns, postgresql_concurrently=True,
-                    postgresql_where=sa.text('is_directory IS FALSE'),
-                )
+        migration = op.get_context()
+        with migration.autocommit_block():
+            if not migration.as_sql:
+                # PostgreSQL can leave an invalid index after an interrupted build.
+                valid = bind.scalar(sa.text("""
+                    SELECT indisvalid FROM pg_index WHERE indexrelid = to_regclass(:name)
+                """), {'name': INDEX})
+                if valid:
+                    return
+                if valid is False:
+                    op.drop_index(INDEX, table_name=TABLE, postgresql_concurrently=True)
+            op.create_index(
+                INDEX, TABLE, columns, postgresql_concurrently=True,
+                postgresql_where=sa.text('is_directory IS FALSE'),
+            )
     else:
         op.create_index(INDEX, TABLE, columns, sqlite_where=sa.text('is_directory IS 0'))
 
