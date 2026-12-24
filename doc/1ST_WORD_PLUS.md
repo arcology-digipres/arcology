@@ -89,8 +89,12 @@ Arcology uses the current partition's label for documents at disc level.
   four-digit fields. In this fixture those fields match the reference column,
   document text line, and note length. A `0x1F E` record ends the block.
   The converter links references to the recovered notes in HTML and includes
-  their text in indexing. Exact footnote separator and page-bottom positioning
-  are approximations. The shorter reference described in the Fancy Text
-  printing appendix still yields a superscript when its body is absent.
+  their text in indexing. The separator record in `1WpDocFN` is
+  `0x1F F 0 2 3 0017`: after the unresolved leading zero, it stores two
+  lines above, three lines below, and a 17-character rule. HTML applies
+  these settings at the start of each footnote block. Exact placement at
+  the bottom of the printed page remains approximate. The shorter reference
+  described in the Fancy Text printing appendix still yields a superscript
+  when its body is absent.
   [Release 2 manual, pp. 31–36](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=38)
   [Fancy Text appendix transcription](https://groups.google.com/g/comp.sys.acorn.programmer/c/m8ZtdeMJEJo)

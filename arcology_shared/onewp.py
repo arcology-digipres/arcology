@@ -15,6 +15,7 @@ _RULER = re.compile(rb'\x1f9( {0,160}\[[^\]\r\n]{0,160}\])([0-3])([0-9])([1-9])'
 _PITCHES = ('pica', 'elite', 'condensed', 'expanded')
 _NOTE_REFERENCE = re.compile(rb'\x18[0-9]{2,4},([0-9]{1,3})\x18')
 _NOTE_RECORD = re.compile(rb'\x1fN([0-9]{3}):[0-9]{12}')
+_NOTE_FORMAT = re.compile(rb'\x1fF[0-9]([0-9])([0-9])([0-9]{4})')
 _ADFS_PICTURE_PATH = re.compile(r'ADFS::([^.]+)\.\$\.(.+)', re.IGNORECASE)
 _TOKENS = re.compile(
     # A record can follow a hard break or a two-byte conditional break.
@@ -34,7 +35,16 @@ body { margin: 2rem auto; max-width: 90ch; padding: 0 1rem; color: #171717; }
 .light { font-weight: 300; }
 header, footer { margin-block: 1rem; }
 .footnote { margin: 0.75em 0; break-inside: avoid; }
-.footnote + .footnote { margin-top: 0; }
+.footnote + .footnote, .footnote-separator + .footnote { margin-top: 0; }
+.footnote-separator {
+    border: 0;
+    border-top: 1px solid currentColor;
+    width: var(--onewp-note-rule);
+    max-width: 100%;
+    margin: calc(1em * var(--onewp-leading) * var(--onewp-note-above)) 0
+        calc(1em * var(--onewp-leading) * var(--onewp-note-below));
+    break-after: avoid;
+}
 figure { margin: 1rem 0; break-inside: avoid; white-space: normal; }
 figure img { max-width: 100%; max-height: 220mm; object-fit: contain; }
 .page-break { border-top: 1px solid #bbb; margin-block: 1em; }
@@ -111,26 +121,42 @@ def _ruler_start(record: bytes) -> str:
     )
 
 
+def _footnote_separator(record: bytes) -> str:
+    match = _NOTE_FORMAT.fullmatch(record)
+    if not match:
+        return ''
+    above, below, length = map(int, match.groups())
+    if above == 0 or not 1 <= length <= 160:
+        return ''
+    return (f'<hr class="footnote-separator" style="--onewp-note-rule: {length}ch; '
+            f'--onewp-note-above: {above}; --onewp-note-below: {below}">')
+
+
 def _render_text(
     tokens: Iterable[bytes | _Footnote], record: Callable[[bytes], str], warnings: set[str],
-    *, html: bool, footnotes: set[int], body_rulers: bool = False,
+    *, html: bool, footnotes: set[int], body_rulers: bool = False, note_separator: str = '',
 ) -> str:
     parts = []
     style = 0
     ruler_open = False
+    in_notes = False
     rendered_notes = set()
     for token in tokens:
         if isinstance(token, _Footnote):
             content = _render_text(token.tokens, record, warnings, html=html, footnotes=footnotes).rstrip('\n')
             number = token.number
             if html:
+                if not in_notes:
+                    parts.append(note_separator)
                 anchor = f' id="footnote-{number}"' if number not in rendered_notes else ''
                 parts.append(f'<aside class="footnote"{anchor} role="doc-footnote">'
                              f'<strong>[{number}]</strong>{content}</aside>')
             else:
                 parts.append(f'\n[{number}] {content.lstrip()}\n')
             rendered_notes.add(number)
+            in_notes = True
             continue
+        in_notes = False
         code = token[0]
         if code == 31:
             line = token.rstrip(b'\r\n')
@@ -191,6 +217,12 @@ def _document_content(
     warnings: set[str] = set()
     margins: dict[int, str] = {}
     tokens, footnotes = _collect_notes(data[header.end():], warnings)
+    note_separator = ''
+    if html and footnotes:
+        note_format = next(
+            (token for token in tokens if isinstance(token, bytes) and token.startswith(b'\x1fF')), b'',
+        )
+        note_separator = _footnote_separator(note_format.rstrip(b'\r\n'))
 
     def unknown_record(record: bytes) -> str:
         warnings.add(f'Omitted unrecognised format record {record[1:2].hex() or "(empty)"}.')
@@ -215,7 +247,8 @@ def _document_content(
             return unknown_record(record)
         return ''
 
-    body = _render_text(tokens, handle_record, warnings, html=html, footnotes=footnotes, body_rulers=html)
+    body = _render_text(tokens, handle_record, warnings, html=html, footnotes=footnotes,
+                        body_rulers=html, note_separator=note_separator)
     return margins.get(1, ''), body, margins.get(2, ''), sorted(warnings)
 
 

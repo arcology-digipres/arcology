@@ -33,6 +33,21 @@ class TestOneWordPlus(unittest.TestCase):
         self.assertIn('NOTE ONE START\n   NOTE ONE END', text)
         self.assertIn('NOTE THREE ONLY', text)
 
+    def test_native_footnote_separator_between_body_and_note_block(self):
+        data = (Path(__file__).parent / 'fixtures' / '1WpDocFN,af8').read_bytes()
+        html, warnings = convert_document(data, 'Footnote format fixture', lambda name, origin: name.encode())
+        self.assertEqual(warnings, [])
+        separator = ('<hr class="footnote-separator" style="--onewp-note-rule: 17ch; '
+                     '--onewp-note-above: 2; --onewp-note-below: 3">')
+        self.assertEqual(html.count(separator), 2)
+        self.assertLess(html.index(separator), html.index('NOTE ONE START'))
+        self.assertGreater(html.rindex(separator), html.index('REF THREE'))
+        self.assertLess(html.rindex(separator), html.index('NOTE THREE ONLY'))
+
+        disabled = data.replace(b'\x1fF0230017', b'\x1fF0030017')
+        html, _ = convert_document(disabled, 'No rule', lambda name, origin: name.encode())
+        self.assertNotIn('<hr class="footnote-separator"', html)
+
     def test_picture_records_after_conditional_page_breaks(self):
         data = (Path(__file__).parent / 'fixtures' / '1WpDoc2,af8').read_bytes()
         pictures = []
