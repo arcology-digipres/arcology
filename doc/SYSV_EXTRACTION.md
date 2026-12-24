@@ -50,12 +50,13 @@ schemes) because the `XpArTiTiOnS` magic is unambiguous at sector zero.
 - `cdc-torch4src` (78,721,024 bytes, SHA-256
   `0010472f7ff841a244ff434f0f4461badc1ddc117dab66254febe154144d4717`)
   declares slot 3 through sector 158,450, beyond the truncated image. The slot
-  is clipped with a warning; its filesystem is not extracted. Slot 1 has a valid
+  is clipped with a warning. Its readable inode table and primary superblock
+  support salvage with the missing tail marked as damaged. Slot 1 has a valid
   primary superblock and inode table, but its root directory block falls in a
-  ddrescue-damaged region. Salvage extraction recovers the surviving directory
-  tree and orphaned inodes under `lost+found/` rather than failing the whole
-  partition. Slot 3 has scattered damaged directory blocks; salvage skips those
-  blocks and recovers the rest of the filesystem.
+  ddrescue-damaged region. Salvage recovers surviving directory entries and
+  places orphaned inodes under `lost+found/`. Slot 3 is also missing its root
+  directory data in this capture. Surviving directory entries in its
+  disconnected subtrees supply 44 regular-file names.
 
 ## AT&T UNIX PC partition header and logical slices
 
@@ -168,11 +169,18 @@ disabled by the caller:
 
 - The reader tries the primary superblock, then validated alternate copies
   found by scanning the image, then geometry carved from the inode table.
-  Recognised-but-truncated superblocks still fail rather than being treated as
-  absent.
-- The root directory is traversed when readable. Damaged directory blocks are
-  skipped with warnings, and their unreferenced child inodes are recovered from
-  the inode table.
+  A clipped Torch partition can be salvaged when the primary superblock fits
+  the partition table's declared extent and the available bytes contain the
+  inode table and a valid root inode. Both the primary superblock and the
+  root inode must be readable according to any supplied ddrescue map. The
+  reader marks the missing tail as damaged. The captured byte count limits
+  total regular-file output, including each hard-link path, and independently
+  bounds directory salvage and auditing. Truncated images without such a
+  partition bound still fail.
+- The root directory is traversed when readable. Salvage skips directory
+  records that overlap unreadable bytes and keeps records in readable parts
+  of the same block. Unreferenced child inodes are recovered from the inode
+  table.
 - Inodes whose names were lost (for example because the root or parent
   directory block was zeroed) are published under `lost+found/inode_<n>`, with
   their original relative subtree names preserved where those directory blocks

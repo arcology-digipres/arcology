@@ -775,7 +775,10 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
         elif 'acorn' in container_lower:
             route_hints.append('acorn')
 
-    identification = identify_filesystem(input_path, hints=route_hints)
+    sysv_geometry = hints.get(HintKey.SYSV_GEOMETRY)
+    identification = identify_filesystem(
+        input_path, hints=route_hints,
+        declared_torch_size=(sysv_geometry or {}).get('declared_torch_size'))
     fs_type = identification.filesystem
     # Recovery has selected a specific independently readable view, rather than
     # claiming that other filesystems cannot coexist in these bytes. Require
@@ -824,7 +827,7 @@ def process_file_extraction(self, analysis: dict, artefact: dict, work_dir: Path
             ddrescue_map=ddrescue_map,
             map_offset=map_offset,
             damaged_fill=hints.get(HintKey.DAMAGED_BLOCK_FILL),
-            map_geometry=hints.get(HintKey.SYSV_GEOMETRY),
+            map_geometry=sysv_geometry,
         )
         all_results['sysv'] = result
     elif identification.backend == 'cpio':

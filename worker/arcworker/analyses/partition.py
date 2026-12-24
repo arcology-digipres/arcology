@@ -46,9 +46,13 @@ def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str)
     declared_type = partition.get('partition_type', {})
     riscix_type = declared_type.get('value') if declared_type.get('scheme') == 'riscix' else None
     previous_fs = partition.get('filesystem', 'unknown')
+    torch_size = (partition.get('declared_size_bytes')
+                  if declared_type.get('scheme') == 'torch' else None)
     decision = identify_filesystem(image_path, hints=(
         *partition.get('filesystem_hints', ()), previous_fs, filesystem_hint,
-    ))
+    ), declared_torch_size=torch_size)
+    if decision.selected and decision.selected.probe == 'sysv_truncated_torch':
+        partition['sysv_geometry'] = {'declared_torch_size': torch_size}
     if (partition.get('extraction_skip_reason') and riscix_type in ('unix', 'swap')
             and (not decision.selected or decision.selected.level < EvidenceLevel.SIGNATURE)):
         # Keep weak candidates for diagnostics, without publishing a selected
@@ -341,7 +345,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                         container_format=part_cf,
                         partition_start_byte=start_byte,
                         damaged_fill=damaged_fill,
-                        sysv_geometry=partition.get('vhb_geometry'),
+                        sysv_geometry=partition.get('sysv_geometry', partition.get('vhb_geometry')),
                     )
             else:
                 log.error(f"Failed to register partition {idx} as derived artefact")
@@ -448,7 +452,7 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 partition_image_path=cached,
                 partition_start_byte=partition.get('start_byte', 0),
                 damaged_fill=damaged_fill,
-                sysv_geometry=partition.get('vhb_geometry'),
+                sysv_geometry=partition.get('sysv_geometry', partition.get('vhb_geometry')),
             )
 
     # -----------------------------------------------------------------

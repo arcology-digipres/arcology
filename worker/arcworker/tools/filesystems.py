@@ -536,7 +536,8 @@ def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
                         adfs_result: dict | None = None,
                         volume_result: dict | None = None,
                         signatures: tuple[list[Candidate], list[dict]] | None = None,
-                        require_volume: bool = False) -> Identification:
+                        require_volume: bool = False,
+                        declared_torch_size: int | None = None) -> Identification:
     """Collect evidence from all filesystem families, then resolve once.
 
     Optional adapter results let the partition handler reuse metadata probes.
@@ -550,6 +551,24 @@ def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
         (p.get('status') for p in outcomes if p.get('probe') == 'sysv_superblock'),
         None,
     )
+    if declared_torch_size and not require_volume and sysv_primary_status == 'invalid':
+        from .sysv import truncated_torch_geometry
+        try:
+            with path.open('rb') as stream:
+                geometry = truncated_torch_geometry(stream, path.stat().st_size, declared_torch_size)
+        except OSError as exc:
+            geometry = None
+            outcomes.append({'probe': 'sysv_truncated_torch', 'status': 'error', 'error': str(exc)})
+        if geometry:
+            # Alternate copies are fallback geometry when the primary is unusable.
+            candidates = [c for c in candidates if c.probe not in (
+                'sysv_backup_superblock', 'sysv_block1_superblock', 'v7_superblock',
+            )]
+            candidates.append(Candidate(
+                ('sysv',), EvidenceLevel.RECOVERY, 'sysv_truncated_torch',
+                ('Primary System V superblock bounded by the Torch partition and a valid root inode',),
+                container_format='System V',
+            ))
     if (not any(c.filesystems == ('sysv',) for c in candidates)
             and sysv_primary_status is None):
         carved, outcome = _sysv_carved_candidate(path, require_volume)
