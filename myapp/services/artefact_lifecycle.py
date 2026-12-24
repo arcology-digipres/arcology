@@ -16,6 +16,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from flask import current_app
 from sqlalchemy import or_, select
+from sqlalchemy.orm import joinedload
 from arcology_shared.enums import ArtefactType
 from arcology_shared.hints import HintKey
 from arcology_shared.storage import S3Storage
@@ -444,12 +445,7 @@ def reset_artefact_for_reanalysis(artefact: Artefact, commit: bool = True,
     # when sibling artefacts share the same blob object.
     all_derived_ids = get_all_derived_artefact_ids(artefact)
 
-    # Delete storage files for all derived artefacts (recursively).
-    # Must happen before the DB delete so we can still walk the ORM tree.
-    deleting_ids: set = set(all_derived_ids)
-    processed_blobs: set = set()
-    for derived in artefact.derived_artefacts:
-        delete_artefact_files(derived, deleting_ids=deleting_ids, processed_blobs=processed_blobs)
+    deleted_blobs = _delete_reanalysis_files(all_derived_ids)
 
     # Collect all artefact IDs to clean (derived + root) for bulk operations.
     all_ids = all_derived_ids + [artefact.id]
@@ -474,6 +470,9 @@ def reset_artefact_for_reanalysis(artefact: Artefact, commit: bool = True,
     # Delete derived artefacts: break self-referential FK, then delete.
     if all_derived_ids:
         bulk_delete_artefacts(all_derived_ids)
+        for model, blob_ids in deleted_blobs.items():
+            if blob_ids:
+                model.query.filter(model.id.in_(blob_ids)).delete(synchronize_session='fetch')
 
     if commit:
         db.session.commit()
@@ -577,6 +576,57 @@ def cleanup_artefact_outputs(artefact: Artefact, logger) -> None:
         cleanup['cache_dir'],
         logger,
     )
+
+
+def _delete_reanalysis_files(deleting_ids):
+    """Remove derived files and return blobs to delete after their artefacts."""
+    if not deleting_ids:
+        return {}
+
+    artefacts = db.session.scalars(
+        select(Artefact).where(Artefact.id.in_(deleting_ids))
+        .options(joinedload(Artefact.upload_blob), joinedload(Artefact.output_blob))
+    ).all()
+    candidates = {UploadBlob: set(), OutputBlob: set()}
+    for artefact in artefacts:
+        blob = artefact_blob(artefact)
+        if blob is not None:
+            candidates[type(blob)].add(blob.id)
+
+    for model, ids in candidates.items():
+        if ids:
+            # Block new PostgreSQL FK references while checking for survivors
+            # and removing the corresponding storage objects.
+            db.session.scalars(
+                select(model.id).where(model.id.in_(ids)).order_by(model.id).with_for_update()
+            ).all()
+
+    upload_ids = candidates[UploadBlob]
+    if upload_ids:
+        upload_ids.difference_update(db.session.scalars(
+            select(Artefact.upload_blob_id).where(
+                Artefact.upload_blob_id.in_(upload_ids), ~Artefact.id.in_(deleting_ids))
+        ))
+    output_ids = candidates[OutputBlob]
+    output_ids.difference_update(_transcode_blobs_externally_referenced(output_ids, deleting_ids))
+
+    storage = current_app.storage
+    deleted = {UploadBlob: set(), OutputBlob: set()}
+    processed = {UploadBlob: set(), OutputBlob: set()}
+    for artefact in artefacts:
+        blob = artefact_blob(artefact)
+        if blob is not None:
+            model = type(blob)
+            if blob.id not in candidates[model] or blob.id in processed[model]:
+                continue
+            processed[model].add(blob.id)
+        try:
+            storage.delete(get_artefact_storage_key(artefact))
+            if blob is not None:
+                deleted[model].add(blob.id)
+        except Exception as exc:
+            current_app.logger.warning(f"Failed to delete file for artefact {artefact.uuid}: {exc}")
+    return deleted
 
 
 def delete_artefact_files(artefact, deleting_ids=None, processed_blobs=None):

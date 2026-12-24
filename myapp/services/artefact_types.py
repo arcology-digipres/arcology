@@ -143,15 +143,22 @@ def queue_analyses_for_artefact(artefact: Artefact, hints: dict | None = None,
     analysis_types = [t for t in analysis_types if t.name not in skip_set]
     hints_json = json.dumps(hints) if hints else None
 
+    existing_types = set()
+    if analysis_types and not skip_duplicate_check:
+        existing_types.update(db.session.scalars(
+            db.select(Analysis.analysis_type).where(
+                Analysis.artefact_id == artefact.id,
+                Analysis.analysis_type.in_(analysis_types),
+                Analysis.status.in_([AnalysisStatus.PENDING, AnalysisStatus.RUNNING]),
+            )
+        ))
+
     queued = []
     for analysis_type in analysis_types:
+        if analysis_type in existing_types:
+            continue
         if not skip_duplicate_check:
-            existing = Analysis.query.filter_by(
-                artefact_id=artefact.id,
-                analysis_type=analysis_type
-            ).filter(Analysis.status.in_([AnalysisStatus.PENDING, AnalysisStatus.RUNNING])).first()
-            if existing:
-                continue
+            existing_types.add(analysis_type)
 
         analysis = Analysis(
             artefact_id=artefact.id,
