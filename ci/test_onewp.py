@@ -1,10 +1,12 @@
 """Regression tests for the standalone 1st Word Plus converter."""
 
 import unittest
+from contextlib import redirect_stderr
 from html.parser import HTMLParser
+from io import StringIO
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from arcology_shared.onewp import convert_text, sprite_reference_paths
+from arcology_shared.onewp import MAX_DOCUMENT_BYTES, convert_text, sprite_reference_paths
 from worker.arcworker.onewp import _find_sprite, convert_document, main
 
 _SETUP = b'\x1f06601030305800\n'
@@ -228,6 +230,19 @@ class TestOneWordPlus(unittest.TestCase):
             self.assertIn('Example text', output.read_text(encoding='utf-8'))
         with self.assertRaisesRegex(ValueError, 'page setup record'):
             convert_document(b'Draw\x00\x00', 'Mistyped Draw file')
+
+    def test_cli_rejects_oversized_documents(self):
+        with TemporaryDirectory() as temp:
+            source = Path(temp) / 'large,af8'
+            output = Path(temp) / 'large.html'
+            with source.open('wb') as stream:
+                stream.write(_SETUP)
+                stream.truncate(MAX_DOCUMENT_BYTES + 1)
+            with redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit) as result:
+                main([str(source), str(output)])
+            self.assertEqual(result.exception.code, 1)
+            self.assertIn('exceeds the', errors.getvalue())
+            self.assertFalse(output.exists())
 
 
 if __name__ == '__main__':

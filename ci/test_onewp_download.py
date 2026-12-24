@@ -4,6 +4,7 @@ import base64
 import json
 import os
 import unittest
+from html import escape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from flask import url_for
@@ -19,6 +20,8 @@ from myapp.database import (
     Item,
     Partition,
     RestrictionType,
+    User,
+    UserArtefactBypass,
 )
 
 os.environ.setdefault('SQLALCHEMY_DATABASE_URI', 'sqlite:///:memory:')
@@ -61,10 +64,12 @@ class TestOneWordPlusDownload(unittest.TestCase):
                                risc_os_filetype='ff9')
         db.session.add_all([document, sprite])
         db.session.flush()
+        self.artefact_id, self.partition_id = artefact.id, partition.id
         self.document_id, self.sprite_id = document.id, sprite.id
 
         layout = f'{item.uuid}/{artefact.uuid}'
         extraction = layout + '/extraction'
+        self.extraction_dir = outputs / extraction
         sprite_output = layout + '/testcard.png'
         path = outputs / extraction / (document.path + ',af8')
         path.parent.mkdir(parents=True)
@@ -117,3 +122,54 @@ class TestOneWordPlusDownload(unittest.TestCase):
             with self.client.get(url) as blocked:
                 self.assertEqual(blocked.status_code, 302)
                 self.assertNotIn('Expected text', blocked.text)
+
+    def test_per_artefact_grant_exposes_both_confirmed_downloads(self):
+        user = User(username='reader', password_hash='unused')
+        db.session.add(user)
+        db.session.flush()
+        db.session.add_all([
+            ExtractedFileRestriction(extracted_file_id=self.document_id, restriction_type=RestrictionType.COPYRIGHT),
+            UserArtefactBypass(user_id=user.id, artefact_id=self.artefact_id, restriction_type=RestrictionType.COPYRIGHT),
+        ])
+        db.session.commit()
+        with self.client.session_transaction() as session:
+            session['_user_id'] = str(user.id)
+            session['_fresh'] = True
+
+        original = self.original + '?confirm_bypass=1'
+        html = self.export + '&confirm_bypass=1'
+        with self.client.get(self.file_list, follow_redirects=True) as listing:
+            self.assertEqual(listing.status_code, 200)
+            for url in (original, html):
+                self.assertIn(f'href="{escape(url)}"', listing.text)
+        with self.client.get(self.export) as blocked:
+            self.assertEqual(blocked.status_code, 302)
+        with self.client.get(original) as response:
+            self.assertEqual(response.data, _DOC)
+        with self.client.get(html) as response:
+            self.assertIn('Expected text', response.text)
+
+    def test_impression_and_techwriter_file_list_downloads_originals(self):
+        for name, filetype in (('Impression', 'bc5'), ('Directory/!DocData', 'd87'), ('TechWriter', 'd01')):
+            with self.subTest(filetype=filetype):
+                data = (name + ' original').encode()
+                relative_path = Path('1WP_docs') / name
+                row = ExtractedFile(partition_id=self.partition_id, filename=relative_path.name,
+                                    path=relative_path.as_posix(), risc_os_filetype=filetype, file_size=len(data))
+                db.session.add(row)
+                db.session.commit()
+                stored_path = self.extraction_dir / f'{relative_path},{filetype}'
+                stored_path.parent.mkdir(exist_ok=True)
+                stored_path.write_bytes(data)
+                with self.app.test_request_context():
+                    original = url_for('myapp_blueprints_artefacts.download_file', uuid=row.uuid)
+                    artefact = row.partition.artefact
+                    file_list = url_for('myapp_blueprints_artefacts.view', item_id=artefact.item.uuid,
+                                        artefact_id=artefact.uuid, path=f'{relative_path.parent.as_posix()}/')
+                with self.client.get(file_list, follow_redirects=True) as listing:
+                    self.assertEqual(listing.status_code, 200)
+                    self.assertIn(f'href="{original}"', listing.text)
+                    self.assertNotIn(f'href="{original}?format=html"', listing.text)
+                with self.client.get(original) as response:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.data, data)

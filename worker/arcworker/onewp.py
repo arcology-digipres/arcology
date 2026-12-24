@@ -4,7 +4,7 @@ import argparse
 import sys
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from arcology_shared.onewp import convert_document, sprite_reference_paths
+from arcology_shared.onewp import MAX_DOCUMENT_BYTES, convert_document, sprite_reference_paths
 
 
 def _find_sprite(
@@ -62,8 +62,12 @@ def main(argv: list[str] | None = None) -> int:
     if source == args.output.resolve():
         parser.error('source and output must be different files')
     try:
+        with source.open('rb') as stream:
+            data = stream.read(MAX_DOCUMENT_BYTES + 1)
+        if len(data) > MAX_DOCUMENT_BYTES:
+            raise ValueError('1st Word Plus document exceeds the conversion limit.')
         html, warnings = convert_document(
-            source.read_bytes(), source.name,
+            data, source.name,
             lambda reference, origin: _load_sprite(reference, source, root, origin=origin, volume=args.sprite_volume),
         )
         if output_format == '.pdf':
