@@ -20,6 +20,7 @@ from myapp.database import (
     Partition,
     RestrictionType,
 )
+from myapp.services.search_index import populate_search_index_from_analysis
 
 os.environ.setdefault('SQLALCHEMY_DATABASE_URI', 'sqlite:///:memory:')
 os.environ.setdefault('SECRET_KEY', 'ci-document-pdf-download-test-secret')
@@ -67,13 +68,23 @@ class TestDocumentPdfDownload(unittest.TestCase):
         source.write_bytes(_ORIGINAL)
         filename = f'{self.layout}/{row.id}_document.pdf'
         (self.outputs / filename).write_bytes(_PDF)
-        db.session.add(Analysis(artefact_id=self.artefact.id, analysis_type=AnalysisType.FORMAT_CONVERT,
-                                status=AnalysisStatus.COMPLETED, success=True, details=json.dumps({
-                                    'partition_uuid': self.partition.uuid,
-                                    'outputs': [{'type': 'document_pdf', 'filename': filename, 'name': title,
-                                                 'source_directory': document_directory,
-                                                 'source_file': path, 'source_file_id': row.id}],
-                                })))
+        conversion = Analysis(
+            artefact_id=self.artefact.id,
+            analysis_type=AnalysisType.FORMAT_CONVERT,
+            status=AnalysisStatus.COMPLETED,
+            success=True,
+            details=json.dumps({
+                'partition_uuid': self.partition.uuid,
+                'outputs': [{
+                    'type': 'document_pdf', 'filename': filename, 'name': title,
+                    'source_directory': document_directory, 'source_file': path, 'source_file_id': row.id,
+                }],
+            }),
+        )
+        db.session.add(conversion)
+        db.session.flush()
+        populate_search_index_from_analysis(conversion)
+        self.assertEqual(conversion.output_sources_indexed, not document_directory)
         db.session.commit()
         with self.app.test_request_context():
             original = url_for('myapp_blueprints_artefacts.download_file', uuid=row.uuid)

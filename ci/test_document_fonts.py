@@ -486,8 +486,8 @@ class TestDocumentFontStorage(_Base):
         from myapp.services.document_fonts import (
             collect_document_font_report,
             handle_document_fonts,
-            rebuild_document_fonts,
         )
+        from myapp.services.search_index import rebuild_all
 
         _, artefact = self._item_artefact()
         left, right = [
@@ -521,7 +521,7 @@ class TestDocumentFontStorage(_Base):
             (right.id, 'Shared.Font'), (right.id, 'Right.Font'),
         }
         self.assertEqual({(row.partition_id, row.font_name) for row in DocumentFont.query}, expected)
-        rebuild_document_fonts()
+        rebuild_all()
         self.assertEqual({(row.partition_id, row.font_name) for row in DocumentFont.query}, expected)
         with tempfile.TemporaryDirectory() as empty:
             report = collect_document_font_report(font_filter='Shared.Font', font_dirs=[empty])

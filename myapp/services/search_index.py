@@ -32,7 +32,6 @@ from ..database import (
     AnalysisStatus,
     ArtefactMastering,
     ArtefactProtection,
-    DocumentFont,
     MediaFile,
     OutputBlob,
     Partition,
@@ -45,7 +44,7 @@ from ..extensions import db
 from ..utils.blobs import get_or_create_blob
 from ..utils.enum_display import enum_value
 from .conversion_outputs import replace_conversion_output_sources
-from .document_fonts import handle_document_fonts
+from .document_fonts import handle_document_fonts, rebuild_document_fonts
 
 # Character cap on the converted text pulled into search_documents when reading
 # a .txt output back from storage (the rebuild fallback below). Mirrors the
@@ -648,7 +647,6 @@ def rebuild_all(echo=None) -> dict:
     initial_document_ids = set(db.session.scalars(db.select(SearchDocument.id)))
     last_existing_document = max(initial_document_ids, default=0)
     active_documents = set()
-    DocumentFont.query.delete()
 
     counts = {}
     for analysis_type, handler in _HANDLER_MAP.items():
@@ -689,7 +687,7 @@ def rebuild_all(echo=None) -> dict:
                 )
                 if unchanged is None:
                     continue
-                handler(analysis, {'outputs': outputs}, full_rebuild=True)
+                handle_search_documents(analysis, {'outputs': outputs}, full_rebuild=True)
                 if not analysis.output_sources_indexed:
                     replace_conversion_output_sources(analysis, details)
                 if compact_conversion_details(details, verify_storage=True):
@@ -720,6 +718,7 @@ def rebuild_all(echo=None) -> dict:
             db.session.execute(db.delete(SearchDocument).where(SearchDocument.id.in_(obsolete)))
         last_id = batch[-1].id
 
+    rebuild_document_fonts(echo=echo)
     return counts
 
 # vim: ts=4 sw=4 et
