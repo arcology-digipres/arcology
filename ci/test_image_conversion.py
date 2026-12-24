@@ -277,6 +277,15 @@ class TestCommonImageConversion(unittest.TestCase):
         self.assertFalse(result['success'])
         self.assertIsNotNone(result['error'])
 
+    def test_pillow_pixel_limit_is_reported_as_a_conversion_failure(self):
+        src = self.tmpdir / 'limited.bmp'
+        Image.new('RGB', (10, 10)).save(src)
+        with patch.object(Image, 'open', side_effect=Image.DecompressionBombError('Image exceeds pixel limit')):
+            result = self._convert(src)
+        self.assertFalse(result['success'])
+        self.assertIn('pixel limit', result['error'])
+        self.assertFalse((self.outdir / f'{self.uuid}_image.png').exists())
+
     def test_pillow_codec_integer_error_is_translated(self):
         # Simulate the OSError(-2) that Ubuntu's Pillow raises when the C
         # codec fails (e.g. malformed TIFF missing StripByteCounts).

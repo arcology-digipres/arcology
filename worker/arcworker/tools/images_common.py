@@ -258,7 +258,7 @@ def _convert_pillow(input_path: Path, output_dir: Path,
             if img.mode not in ('RGB', 'RGBA', 'L', 'P'):
                 img = img.convert('RGBA')
             img.save(str(out_path), 'PNG')
-    except (OSError, UnidentifiedImageError) as e:
+    except (OSError, Image.DecompressionBombError) as e:
         _exc = e
     finally:
         # Restore fd 2 before any logging so worker output is not swallowed.
@@ -286,7 +286,7 @@ def _convert_pillow(input_path: Path, output_dir: Path,
             error=str(_exc),
         )
 
-    # Plain OSError — Ubuntu's Pillow raises OSError(negative_int) when the
+    # Ubuntu's Pillow raises OSError(negative_int) when the
     # C codec fails (e.g. OSError(-2) for a malformed TIFF), giving str(e)=="-2".
     # Translate via PIL.ImageFile.ERRORS and append any captured LibTIFF detail.
     msg = str(_exc)
