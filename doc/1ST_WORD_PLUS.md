@@ -69,11 +69,22 @@ Arcology uses the current partition's label for documents at disc level.
   HTML records these settings and uses the line spacing. Existing text
   spaces, dotted leaders, and line breaks are preserved.
   [Release 2 manual, pp. 58–66](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=65)
-- **Page setup.** The Release 2 reference fixture begins with
-  `0 66 01 03 04 05 800` (spaces added). The five pairs match paper length,
-  top-of-form, header, footer, and bottom-of-form in lines. Subtracting the
-  four margins from 66 gives the reported 53 lines per page. The trailing
-  settings remain unverified.
+- **Page setup.** The first record of `1WpDoc,af8` is
+  `0x1F 066 01 03 04 05 800 LF` (spaces added). At zero-based file offsets
+  1–3 is the three-digit ASCII paper length. Offsets 4–5, 6–7, 8–9, and
+  10–11 hold the TOF, Head, Foot, and BOF margins respectively, all in
+  lines. The Page Layout dialogue calculates Lines/page as the paper length
+  minus the four margins, giving `66 − 1 − 3 − 4 − 5 = 53` for this
+  fixture. The bundled `Labelform` independently stores `009 00 00 00 00`,
+  matching the manual's nine-line example with no margins. The header line
+  counts toward the Head margin and the footer line toward the Foot margin.
+  The final three digits at offsets 12–14 are separate from these settings.
+  In 87 distinct local samples, all 73 records ending in `800` had a
+  `0x1F F` footnote-format record and all 14 ending in `000` lacked one.
+  The meaning of those digits is still unverified. PDF export currently
+  uses a fixed Letter page and does not apply the stored margins.
+  [Release 2 manual, pp. 55–58](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=62)
+  [Bundled label example, p. 123](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=130)
 - **Sprites and Draw.** The Release 2 manual describes external picture files
   and says Draw pictures cannot be imported. The original `Printtest` sample
   contains a standalone `0x1F 8` record followed by `000300002` and
