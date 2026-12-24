@@ -266,7 +266,7 @@ def _transcode_blobs_by_path(entries, file_path_limit):
 
 
 def _link_transcode_blobs(
-    entry: dict, blobs_by_path: dict[str, OutputBlob],
+    entry: dict, blobs_by_path: dict[str, OutputBlob] | None = None,
 ) -> tuple[int | None, int | None, str | None, str | None]:
     """Return ``(mp4_blob_id, poster_blob_id, mp4_path, poster_path)``.
 
@@ -296,13 +296,17 @@ def _link_transcode_blobs(
     def _link(path, file_size, sha256):
         if not path:
             return None, path
-        blob = blobs_by_path.get(path)
+        if blobs_by_path is None:
+            blob = OutputBlob.query.filter_by(storage_path=path).first()
+        else:
+            blob = blobs_by_path.get(path)
         if blob is None and file_size is not None and sha256:
             blob, _ = get_or_create_blob(
                 StorageDirectory.OUTPUTS, path, file_size, sha256)
         if blob is None:
             return None, path
-        blobs_by_path[blob.storage_path] = blob
+        if blobs_by_path is not None:
+            blobs_by_path[blob.storage_path] = blob
         return blob.id, blob.storage_path
 
     mp4_id, mp4_path = _link(
