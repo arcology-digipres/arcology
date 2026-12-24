@@ -190,10 +190,8 @@ class TestApiKeyLastUsedAtTimezone(unittest.TestCase):
 
     def test_request_still_reads_when_postgres_rejects_key_timestamp_update(self):
         from datetime import timedelta
-
         from sqlalchemy import event
         from sqlalchemy.exc import InternalError
-
         from myapp.database import ApiKey
         from myapp.extensions import db
 
