@@ -246,6 +246,28 @@ class TestCommonImageConversion(unittest.TestCase):
         with Image.open(out) as img:
             self.assertEqual(img.format, 'PNG')
 
+    def test_legacy_bitmap_formats_still_convert_by_content(self):
+        for format_name in ('DIB', 'PCX', 'TGA'):
+            with self.subTest(format_name=format_name):
+                src = self.tmpdir / 'legacy-image'
+                Image.new('RGB', (10, 10)).save(src, format=format_name)
+                result = self._convert(src)
+                self.assertTrue(result['success'])
+                self.assertEqual(result['format'], format_name)
+                with Image.open(result['output_path']) as img:
+                    self.assertEqual(img.format, 'PNG')
+
+    def test_raster_fallback_does_not_open_eps_plugin(self):
+        src = self.tmpdir / 'image.bmp'
+        Image.new('RGB', (10, 10)).save(src, format='EPS')
+
+        with patch('PIL.EpsImagePlugin.EpsImageFile._open') as open_eps:
+            result = self._convert(src)
+
+        self.assertFalse(result['success'])
+        open_eps.assert_not_called()
+        self.assertFalse((self.outdir / f'{self.uuid}_image.png').exists())
+
     # --- Error handling ---
 
     def test_corrupt_file_returns_failure(self):
@@ -254,6 +276,15 @@ class TestCommonImageConversion(unittest.TestCase):
         result = self._convert(src)
         self.assertFalse(result['success'])
         self.assertIsNotNone(result['error'])
+
+    def test_pillow_pixel_limit_is_reported_as_a_conversion_failure(self):
+        src = self.tmpdir / 'limited.bmp'
+        Image.new('RGB', (10, 10)).save(src)
+        with patch.object(Image, 'open', side_effect=Image.DecompressionBombError('Image exceeds pixel limit')):
+            result = self._convert(src)
+        self.assertFalse(result['success'])
+        self.assertIn('pixel limit', result['error'])
+        self.assertFalse((self.outdir / f'{self.uuid}_image.png').exists())
 
     def test_pillow_codec_integer_error_is_translated(self):
         # Simulate the OSError(-2) that Ubuntu's Pillow raises when the C
