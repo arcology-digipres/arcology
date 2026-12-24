@@ -137,17 +137,17 @@ class TestOneWordPlusDownload(unittest.TestCase):
         with self.client.get(self.original) as original:
             self.assertEqual(original.data, _DOC)
 
-    def test_file_and_sprite_restrictions(self):
+    def test_restricted_sprite_blocks_pdf_even_if_images_cannot_be_embedded(self):
         db.session.add(ExtractedFileRestriction(extracted_file_id=self.sprite_id,
                                                restriction_type=RestrictionType.COPYRIGHT))
         db.session.commit()
-        with self.client.get(self.export) as pdf:
-            self.assertEqual(pdf.status_code, 200)
-        source = self.render_pdf.call_args.args[0]
-        self.assertIn('Sprite unavailable', source)
-        self.assertNotIn('data:image/png', source)
-        self.render_pdf.reset_mock()
+        with patch('myapp.services.onewp_download._MAX_PICTURE_BYTES', 0), self.client.get(self.export) as pdf:
+            self.assertEqual(pdf.status_code, 403)
+        self.render_pdf.assert_not_called()
+        with self.client.get(self.original) as original:
+            self.assertEqual(original.data, _DOC)
 
+    def test_restricted_document_blocks_original_and_pdf(self):
         db.session.add(ExtractedFileRestriction(extracted_file_id=self.document_id,
                                                restriction_type=RestrictionType.COPYRIGHT))
         db.session.commit()
@@ -156,12 +156,12 @@ class TestOneWordPlusDownload(unittest.TestCase):
                 self.assertEqual(blocked.status_code, 302)
         self.render_pdf.assert_not_called()
 
-    def test_per_artefact_grant_exposes_both_confirmed_downloads(self):
+    def _grant_copyright_bypass_for(self, file_id):
         user = User(username='reader', password_hash='unused')
         db.session.add(user)
         db.session.flush()
         db.session.add_all([
-            ExtractedFileRestriction(extracted_file_id=self.document_id, restriction_type=RestrictionType.COPYRIGHT),
+            ExtractedFileRestriction(extracted_file_id=file_id, restriction_type=RestrictionType.COPYRIGHT),
             UserArtefactBypass(user_id=user.id, artefact_id=self.artefact_id, restriction_type=RestrictionType.COPYRIGHT),
         ])
         db.session.commit()
@@ -169,6 +169,20 @@ class TestOneWordPlusDownload(unittest.TestCase):
             session['_user_id'] = str(user.id)
             session['_fresh'] = True
 
+    def test_restricted_sprite_requires_confirmation_even_with_a_bypass(self):
+        self._grant_copyright_bypass_for(self.sprite_id)
+        confirmed = self.export + '&confirm_bypass=1'
+        with self.client.get(self.export) as response:
+            self.assertEqual(response.status_code, 403)
+            self.assertIn('Confirm PDF download', response.text)
+            self.assertIn(f'href="{escape(confirmed)}"', response.text)
+        self.render_pdf.assert_not_called()
+        with self.client.get(confirmed) as response:
+            self.assertEqual(response.data, _PDF)
+        self.assertIn('data:image/png;base64,' + base64.b64encode(_PNG).decode(), self.render_pdf.call_args.args[0])
+
+    def test_per_artefact_grant_exposes_both_confirmed_downloads(self):
+        self._grant_copyright_bypass_for(self.document_id)
         original = self.original + '?confirm_bypass=1'
         pdf = self.export + '&confirm_bypass=1'
         with self.client.get(self.file_list, follow_redirects=True) as listing:

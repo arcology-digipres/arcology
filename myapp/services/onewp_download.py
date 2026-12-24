@@ -5,7 +5,7 @@ import re
 import subprocess
 from io import BytesIO
 from pathlib import Path, PurePosixPath
-from flask import abort, current_app, request, send_file
+from flask import abort, current_app, make_response, render_template, request, send_file
 from flask_login import current_user
 from sqlalchemy import func, or_
 from arcology_shared.artefact_types import viewable_artefact_type
@@ -22,6 +22,10 @@ from .restrictions import collect_all_file_restrictions, collect_ancestor_file_r
 _PNG_HEADER = b'\x89PNG\r\n\x1a\n'
 _MAX_PICTURE_BYTES = 8 * 1024 * 1024
 _MAX_PICTURE_REFERENCES = 32
+
+
+class SpriteConfirmationRequired(Exception):
+    """The PDF includes a restricted Sprite that the requester may download."""
 
 
 def is_onewp_file(file) -> bool:
@@ -77,13 +81,10 @@ def _sprite_loader(document):
     outputs = None
     restriction_cache = {}
     remaining_bytes = _MAX_PICTURE_BYTES
-    remaining_references = _MAX_PICTURE_REFERENCES
+    pictures = {}
 
-    def load(reference, origin):
-        nonlocal outputs, remaining_bytes, remaining_references
-        if remaining_references <= 0 or remaining_bytes <= 0:
-            return None
-        remaining_references -= 1
+    def resolve(reference, origin):
+        nonlocal outputs
         for relative in sprite_reference_paths(reference, source, origin=origin, volume=volume):
             expected = (prefix / relative).as_posix().lower()
             matches = (ExtractedFile.query.filter_by(partition_id=document.partition_id,
@@ -98,15 +99,22 @@ def _sprite_loader(document):
                     sprite.filename, sprite.risc_os_filetype) is not ArtefactType.ACORN_SPRITE:
                 return None
             restrictions = collect_all_file_restrictions(sprite) + collect_ancestor_file_restrictions(sprite)
-            if restrictions and (
-                    not request.args.get('confirm_bypass')
-                    or not can_download_despite_restrictions(current_user, restrictions, document.partition.artefact)):
+            if restrictions:
+                if not can_download_despite_restrictions(current_user, restrictions, document.partition.artefact):
+                    abort(403, description='This PDF references a Sprite with download restrictions.')
+                if not request.args.get('confirm_bypass'):
+                    raise SpriteConfirmationRequired
+            if remaining_bytes <= 0:
                 return None
             if outputs is None:
                 outputs = _sprite_outputs(document.partition)
             filename = outputs.get(sprite.path)
-            if not filename or output_access_decision(
-                    filename, current_user, restriction_cache=restriction_cache) != 'ok':
+            if not filename:
+                return None
+            decision = output_access_decision(filename, current_user, restriction_cache=restriction_cache)
+            if decision == 'restricted':
+                abort(403, description='This PDF references a Sprite with download restrictions.')
+            if decision != 'ok':
                 return None
             storage = current_app.storage
             try:
@@ -114,8 +122,20 @@ def _sprite_loader(document):
                     data = stream.read(remaining_bytes + 1)
             except OSError:
                 return None
-            if len(data) > remaining_bytes or not data.startswith(_PNG_HEADER):
-                return None
+            if len(data) <= remaining_bytes and data.startswith(_PNG_HEADER):
+                return data
+            return None
+        return None
+
+    def load(reference, origin):
+        nonlocal remaining_bytes
+        key = (reference, origin)
+        if key not in pictures:
+            if len(pictures) >= _MAX_PICTURE_REFERENCES:
+                raise ValueError('This document has too many distinct Sprite references for PDF export.')
+            pictures[key] = resolve(reference, origin)
+        data = pictures[key]
+        if data is not None and len(data) <= remaining_bytes:
             remaining_bytes -= len(data)
             return data
         return None
@@ -143,6 +163,10 @@ def serve_onewp_pdf(file):
     name = safe_original_filename(re.sub(r'[,.]af8$', '', file.display_filename, flags=re.IGNORECASE))
     try:
         html, _warnings = convert_document(data, name, _sprite_loader(file))
+    except SpriteConfirmationRequired:
+        response = make_response(render_template('artefacts/confirm_document_pdf.html', file=file), 403)
+        response.cache_control.no_store = True
+        return response
     except ValueError as exc:
         abort(422, description=str(exc))
     try:
