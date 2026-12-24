@@ -9,6 +9,7 @@ import os
 import uuid
 from pathlib import Path
 from arcology_shared.config import parse_bool, parse_byte_size
+from arcology_shared.telemetry import sentry_data_collection
 
 
 def _int_env(name: str, default: str) -> int:
@@ -162,10 +163,16 @@ def configure_logging() -> None:
     )
 
 SENTRY_DSN = os.environ.get('SENTRY_WORKER_DSN') or os.environ.get('SENTRY_DSN', '')
-SENTRY_TRACES_SAMPLE_RATE = float(
-    os.environ.get('SENTRY_WORKER_TRACES_SAMPLE_RATE')
-    or os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '1.0')
-)
+try:
+    SENTRY_TRACES_SAMPLE_RATE = float(
+        os.environ.get('SENTRY_WORKER_TRACES_SAMPLE_RATE')
+        or os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '1.0')
+    )
+    if not 0.0 <= SENTRY_TRACES_SAMPLE_RATE <= 1.0:
+        raise ValueError('Sampling rate must be between zero and one')
+except ValueError:
+    SENTRY_TRACES_SAMPLE_RATE = 0.0
+    log.warning("Invalid Sentry trace sampling rate; tracing disabled")
 # Defaults on: Arcology is typically a private installation, and request/user
 # detail is what makes an error report actionable.  Same truth table as the web
 # app (arcology_shared.config), so the two agree on what counts as true.
@@ -174,14 +181,20 @@ SENTRY_SEND_DEFAULT_PII = parse_bool(
 )
 
 if SENTRY_DSN:
-    import sentry_sdk
-    from sentry_sdk.integrations.logging import LoggingIntegration
-    sentry_sdk.init(
-        dsn=SENTRY_DSN,
-        traces_sample_rate=SENTRY_TRACES_SAMPLE_RATE,
-        integrations=[LoggingIntegration(level=logging.INFO, event_level=logging.ERROR)],
-        send_default_pii=SENTRY_SEND_DEFAULT_PII,
-    )
-    log.info("Sentry initialised")
+    try:
+        import sentry_sdk
+        from sentry_sdk.integrations.logging import LoggingIntegration
+        sentry_sdk.init(
+            dsn=SENTRY_DSN,
+            traces_sample_rate=SENTRY_TRACES_SAMPLE_RATE,
+            integrations=[LoggingIntegration(
+                level=None, breadcrumb_level=logging.INFO, event_level=logging.ERROR,
+            )],
+            data_collection=sentry_data_collection(SENTRY_SEND_DEFAULT_PII),
+        )
+    except Exception:
+        log.warning("Could not initialise worker Sentry", exc_info=True)
+    else:
+        log.info("Sentry initialised")
 
 # vim: ts=4 sw=4 et

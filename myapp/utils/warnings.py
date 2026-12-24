@@ -22,6 +22,7 @@ layered on top when a DSN is configured.
 
 import logging
 import warnings
+from contextvars import ContextVar
 from sqlalchemy.exc import SAWarning
 
 # Categories that are made visible (un-hidden from CPython's default filters and
@@ -33,20 +34,23 @@ from sqlalchemy.exc import SAWarning
 _SURFACE_CATEGORIES = (SAWarning, DeprecationWarning, PendingDeprecationWarning)
 
 _installed = False
+_report_to_sentry = False
+_forwarding_warning = ContextVar('forwarding_warning', default=False)
 
 
 def install_warning_capture(report_to_sentry=False):
     """Route Python warnings into logging (always) and Sentry (optionally).
 
-    Idempotent: safe to call from ``create_app()`` even though the test suite
-    builds many apps in one process — only the first call installs anything.
+    Install the logging hook once and update forwarding each time the app
+    initializes Sentry.
 
     :param report_to_sentry: when true, the high-signal categories
         (``SAWarning``, ``DeprecationWarning``, ``PendingDeprecationWarning`` and
         their subclasses) are also reported to Sentry as ``warning``-level
         events.  Requires ``sentry_sdk`` to already be initialised by the caller.
     """
-    global _installed
+    global _installed, _report_to_sentry
+    _report_to_sentry = report_to_sentry
     if _installed:
         return
     _installed = True
@@ -65,11 +69,6 @@ def install_warning_capture(report_to_sentry=False):
     for category in _SURFACE_CATEGORIES:
         warnings.filterwarnings('always', category=category, append=True)
 
-    if not report_to_sentry:
-        return
-
-    import sentry_sdk
-
     # captureWarnings(True) replaced warnings.showwarning with logging's version.
     # Chain ours in front of it so warnings are still logged AND, for SAWarning,
     # also reported to Sentry as events (the SqlalchemyIntegration only captures
@@ -78,13 +77,21 @@ def install_warning_capture(report_to_sentry=False):
 
     def _showwarning(message, category, filename, lineno, file=None, line=None):
         _chained_showwarning(message, category, filename, lineno, file, line)
-        if issubclass(category, _SURFACE_CATEGORIES):
-            # Message string carries the origin so the event is actionable even
-            # without scope APIs (which differ across sentry-sdk 1.x / 2.x).
+        if (not _report_to_sentry or _forwarding_warning.get()
+                or not issubclass(category, _SURFACE_CATEGORIES)):
+            return
+        token = _forwarding_warning.set(True)
+        try:
+            import sentry_sdk
             sentry_sdk.capture_message(
                 f'{category.__name__}: {message} ({filename}:{lineno})',
                 level='warning',
             )
+        except Exception:
+            logging.getLogger(__name__).warning("Could not report warning to Sentry",
+                                               exc_info=True)
+        finally:
+            _forwarding_warning.reset(token)
 
     warnings.showwarning = _showwarning
 

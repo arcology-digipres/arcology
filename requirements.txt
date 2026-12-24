@@ -52,14 +52,8 @@ riscos-impression @ https://codeload.github.com/arcology-digipres/riscos-impress
 # Test reporting (JUnit XML output for CI)
 unittest-xml-reporting
 
-# Sentry API (optional)
-# Upper bound (against house style of leaving versions open) because the
-# traces_sampler in myapp/app.py reads the request path from the 2.x sampling
-# context key "wsgi_environ", set by the WSGI integration.  If that shape
-# changes the sampler silently stops matching and every worker poll gets traced
-# again -- which exhausts the span quota within days, with no error to notice.
-# Before lifting this, re-check what the sampler is handed and update it.
-sentry-sdk<3
+# Sentry API (optional, enabled by SENTRY_DSN)
+sentry-sdk~=3.0.0
 
 # Optional: byte-level fuzzy hashing (TLSH) for near-duplicate file detection.
 # Installed in the web and worker Docker images (which have a C++ toolchain);

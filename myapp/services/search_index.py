@@ -549,6 +549,9 @@ def populate_search_index_from_analysis(analysis: Analysis) -> None:
             sentry_sdk.capture_exception()
         except ImportError:
             pass
+        except Exception:
+            current_app.logger.warning("Could not report the search index error to Sentry",
+                                       exc_info=True)
         current_app.logger.exception(
             f"Error populating search index for analysis {analysis.uuid} "
             f"({enum_value(analysis.analysis_type)})"

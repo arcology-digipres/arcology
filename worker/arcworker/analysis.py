@@ -21,9 +21,8 @@ from arcology_shared.hints import HintKey
 
 try:
     import sentry_sdk
-except ImportError:
-    # Sentry is optional — only installed/initialised when SENTRY_DSN is set
-    # (see config.py).  Absence must not stop the worker from running.
+except Exception:
+    # Sentry initialization and its diagnostics are handled in config.py.
     sentry_sdk = None
 
 from . import analyses as _analyses
@@ -47,20 +46,35 @@ _COMPRESS_SUFFIXES = frozenset({'.gz', '.bz2', '.zst'})
 
 
 @contextlib.contextmanager
-def _analysis_transaction(analysis_type, artefact_uuid):
-    """Wrap one analysis job in a Sentry transaction; no-op when Sentry is absent.
-
-    sentry_sdk is an optional import (see top of module).  Even when it is
-    installed but not initialised (no SENTRY_DSN), start_transaction is itself a
-    no-op, so this only has to special-case the not-installed path.
-    """
+def _analysis_span(analysis_type, artefact_uuid):
+    """Run the job independently of optional Sentry tracing."""
     if sentry_sdk is None:
         yield
         return
-    with sentry_sdk.start_transaction(op="arcology.analysis", name=analysis_type) as txn:
-        txn.set_tag("analysis_type", analysis_type)
-        txn.set_tag("artefact_uuid", artefact_uuid)
+
+    telemetry = contextlib.ExitStack()
+    try:
+        try:
+            if sentry_sdk.is_initialized():
+                telemetry.enter_context(sentry_sdk.isolation_scope())
+                sentry_sdk.new_trace()
+                telemetry.enter_context(sentry_sdk.start_span(
+                    name=analysis_type,
+                    parent_span=None,
+                    attributes={
+                        'sentry.op': 'arcology.analysis',
+                        'analysis_type': analysis_type,
+                        'artefact_uuid': artefact_uuid,
+                    },
+                ))
+        except Exception:
+            log.warning("Could not start the Sentry analysis span", exc_info=True)
         yield
+    finally:
+        try:
+            telemetry.__exit__(*sys.exc_info())
+        except Exception:
+            log.warning("Could not finish the Sentry analysis span", exc_info=True)
 
 
 def _inner_format_extension(filename: str) -> str:
@@ -817,7 +831,7 @@ class AnalysisWorker:
                     # as ``self``)
                     handler = _analyses.HANDLERS.get(analysis_type)
                     if handler:
-                        with _analysis_transaction(analysis_type, artefact.get('uuid', '')):
+                        with _analysis_span(analysis_type, artefact.get('uuid', '')):
                             handler(self, analysis, artefact, work_path)
                     else:
                         log.warning(f"Unknown analysis type: {analysis_type}")
@@ -832,7 +846,10 @@ class AnalysisWorker:
                     )
                 except Exception as e:
                     if sentry_sdk is not None:
-                        sentry_sdk.capture_exception(e)
+                        try:
+                            sentry_sdk.capture_exception(e)
+                        except Exception:
+                            log.warning("Could not report the analysis exception to Sentry", exc_info=True)
                     log.exception(f"Analysis {analysis_id} ({analysis_uuid}) failed with exception")
                     try:
                         self.fail_analysis(analysis_id, str(e)[:1000])

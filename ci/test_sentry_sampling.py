@@ -23,6 +23,9 @@ Run:
 import os
 import sys
 import unittest
+import warnings
+from contextlib import nullcontext
+from unittest import mock
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
@@ -119,6 +122,44 @@ class TestTracesSampler(unittest.TestCase):
         self.assertEqual(self.sampler(dotted), 1.0)
         self.assertEqual(self.sampler({}), 1.0)
 
+    def test_real_sentry_wsgi_integration_passes_path_to_sampler(self):
+        import sentry_sdk
+        from sentry_sdk.integrations.wsgi import SentryWsgiMiddleware
+        from sentry_sdk.transport import Transport
+        from werkzeug.test import Client
+        from werkzeug.wrappers import Response
+
+        class DiscardTransport(Transport):
+            def capture_envelope(self, envelope):
+                pass
+
+        sampling = []
+
+        def record_rate(context):
+            path = context.get('wsgi_environ', {}).get('PATH_INFO')
+            rate = self.sampler(context)
+            sampling.append((path, rate))
+            return rate
+
+        sentry_client = sentry_sdk.Client(
+            dsn='https://public@example.invalid/1', transport=DiscardTransport,
+            default_integrations=False, auto_enabling_integrations=False,
+            traces_sampler=record_rate,
+        )
+        try:
+            with sentry_sdk.isolation_scope() as scope:
+                scope.set_client(sentry_client)
+                client = Client(SentryWsgiMiddleware(Response('OK')))
+                for path in ('/api/health', '/api/analysis/pending',
+                             '/analysis/queue/status.json', '/search'):
+                    self.assertEqual(client.get(path).status_code, 200)
+        finally:
+            sentry_client.close()
+        self.assertEqual(sampling, [
+            ('/api/health', 0.0), ('/api/analysis/pending', 0.01),
+            ('/analysis/queue/status.json', 0.05), ('/search', 1.0),
+        ])
+
     def test_rates_are_configurable(self):
         from myapp.app import build_traces_sampler
         sampler = build_traces_sampler({
@@ -160,43 +201,13 @@ class TestSentryInitWiring(unittest.TestCase):
     """The sampler is only worth anything if init() actually receives it."""
 
     def _captured_init_kwargs(self, **env):
-        import types
-        from unittest import mock
+        import sentry_sdk
+        from myapp.app import create_app
 
-        captured = {}
-
-        def fake_init(**kwargs):
-            captured.update(kwargs)
-
-        fake_sentry = types.ModuleType('sentry_sdk')
-        fake_sentry.init = fake_init
-        fake_sentry.capture_exception = lambda *a, **k: None
-        fake_sentry.capture_message = lambda *a, **k: None
-
-        flask_mod = types.ModuleType('sentry_sdk.integrations.flask')
-        flask_mod.FlaskIntegration = lambda *a, **k: object()
-        sa_mod = types.ModuleType('sentry_sdk.integrations.sqlalchemy')
-        sa_mod.SqlalchemyIntegration = lambda *a, **k: object()
-
-        modules = {
-            'sentry_sdk': fake_sentry,
-            'sentry_sdk.integrations.flask': flask_mod,
-            'sentry_sdk.integrations.sqlalchemy': sa_mod,
-        }
-
-        old = {k: os.environ.get(k) for k in env}
-        os.environ.update({k: str(v) for k, v in env.items()})
-        try:
-            with mock.patch.dict(sys.modules, modules):
-                from myapp.app import create_app
+        with mock.patch.dict(os.environ, {key: str(value) for key, value in env.items()}):
+            with mock.patch.object(sentry_sdk, 'init') as init:
                 create_app()
-        finally:
-            for k, v in old.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-        return captured
+        return init.call_args.kwargs
 
     def test_init_uses_sampler_and_disables_profiling(self):
         kwargs = self._captured_init_kwargs(
@@ -213,27 +224,61 @@ class TestSentryInitWiring(unittest.TestCase):
         self.assertEqual(sampler(_ctx('/artefacts/abc')), 1.0)
 
         # Profiling bills against a separate, previously-exhausted quota.
-        self.assertEqual(kwargs['profiles_sample_rate'], 0.0)
+        self.assertEqual(kwargs['profile_lifecycle'], 'trace')
+        self.assertEqual(kwargs['profile_session_sample_rate'], 0.0)
 
     def test_profiling_can_be_re_enabled_explicitly(self):
         kwargs = self._captured_init_kwargs(
             SENTRY_DSN='https://public@example.ingest.sentry.io/1',
             SENTRY_PROFILES_SAMPLE_RATE='0.1')
-        self.assertEqual(kwargs['profiles_sample_rate'], 0.1)
+        self.assertEqual(kwargs['profile_session_sample_rate'], 0.1)
 
     def test_send_default_pii_defaults_on_and_is_overridable(self):
         dsn = 'https://public@example.ingest.sentry.io/1'
         self.assertIs(
-            self._captured_init_kwargs(SENTRY_DSN=dsn)['send_default_pii'], True)
-        self.assertIs(
-            self._captured_init_kwargs(
-                SENTRY_DSN=dsn,
-                SENTRY_SEND_DEFAULT_PII='false')['send_default_pii'], False)
-        # A typo must fail closed rather than silently enabling PII.
-        self.assertIs(
-            self._captured_init_kwargs(
-                SENTRY_DSN=dsn,
-                SENTRY_SEND_DEFAULT_PII='ture')['send_default_pii'], False)
+            self._captured_init_kwargs(SENTRY_DSN=dsn)['data_collection']['user_info'], True)
+        for value in ('false', 'ture'):
+            with self.subTest(value=value):
+                collection = self._captured_init_kwargs(
+                    SENTRY_DSN=dsn, SENTRY_SEND_DEFAULT_PII=value)['data_collection']
+                self.assertFalse(collection['user_info'])
+                self.assertFalse(collection['database_query_data'])
+                self.assertEqual(collection['http_bodies'], [])
+                self.assertEqual(collection['cookies']['mode'], 'off')
+
+    def test_web_starts_when_sentry_init_fails(self):
+        import sentry_sdk
+        from myapp.app import create_app
+        with mock.patch.dict(os.environ, {'SENTRY_DSN': 'https://public@example.invalid/1'}):
+            with mock.patch.object(sentry_sdk, 'init', side_effect=RuntimeError('SDK unavailable')):
+                with mock.patch('myapp.utils.warnings.install_warning_capture') as install_warnings:
+                    with self.assertLogs('myapp.app', level='WARNING') as logs:
+                        app = create_app()
+        self.assertTrue(app.config['SQLALCHEMY_DATABASE_URI'])
+        install_warnings.assert_called_once_with(report_to_sentry=False)
+        self.assertTrue(any('Could not initialise web Sentry' in entry for entry in logs.output))
+
+    def test_warning_forwarding_recovers_after_failed_init_without_recursing(self):
+        import sentry_sdk
+        from myapp.utils import warnings as warning_capture
+
+        def capture_warning(*args, **kwargs):
+            warnings.showwarning('SDK warning', DeprecationWarning, __file__, 2)
+
+        with (mock.patch.object(warning_capture, '_installed', False),
+              mock.patch.object(warning_capture, '_report_to_sentry', False),
+              mock.patch.object(warning_capture.logging, 'captureWarnings'),
+              mock.patch.object(warnings, 'filterwarnings'),
+              mock.patch.object(warnings, 'showwarning') as chained_warning,
+              mock.patch.object(sentry_sdk, 'capture_message', side_effect=capture_warning) as capture):
+            warning_capture.install_warning_capture(report_to_sentry=False)
+            warnings.showwarning('before Sentry', DeprecationWarning, __file__, 1)
+            capture.assert_not_called()
+            warning_capture.install_warning_capture(report_to_sentry=True)
+            warnings.showwarning('after Sentry', DeprecationWarning, __file__, 1)
+        self.assertEqual(chained_warning.call_count, 3)
+        capture.assert_called_once_with(
+            f'DeprecationWarning: after Sentry ({__file__}:1)', level='warning')
 
 
 class TestWorkerSentryConfig(unittest.TestCase):
@@ -276,6 +321,83 @@ class TestWorkerSentryConfig(unittest.TestCase):
             self._worker_setting('SENTRY_TRACES_SAMPLE_RATE',
                                  SENTRY_WORKER_TRACES_SAMPLE_RATE='0',
                                  SENTRY_TRACES_SAMPLE_RATE='1.0'), 0.0)
+
+    def test_worker_starts_when_sentry_init_fails(self):
+        import sentry_sdk
+        with mock.patch.object(sentry_sdk, 'init', side_effect=RuntimeError('SDK unavailable')):
+            with self.assertLogs(level='WARNING') as logs:
+                self.assertEqual(
+                    self._worker_setting('SENTRY_TRACES_SAMPLE_RATE',
+                                         SENTRY_WORKER_DSN='https://public@example.invalid/1',
+                                         SENTRY_WORKER_TRACES_SAMPLE_RATE='0'), 0.0)
+        self.assertTrue(any('Could not initialise worker Sentry' in entry for entry in logs.output))
+
+    def test_invalid_worker_rate_disables_tracing(self):
+        for value in ('bad', 'nan', '1.5'):
+            with self.subTest(value=value), self.assertLogs(level='WARNING'):
+                self.assertEqual(
+                    self._worker_setting('SENTRY_TRACES_SAMPLE_RATE',
+                                         SENTRY_WORKER_TRACES_SAMPLE_RATE=value), 0.0)
+
+
+class TestWorkerSentryTracing(unittest.TestCase):
+    def run_job(self, sdk, handler):
+        from worker.arcworker import analysis
+
+        worker = mock.Mock()
+        job = {'id': 19, 'analysis_type': 'checksum_compute', 'artefact': {'uuid': 'artefact-uuid'}}
+        with mock.patch.object(analysis, 'sentry_sdk', sdk):
+            with mock.patch.dict(analysis._analyses.HANDLERS, {'checksum_compute': handler}):
+                analysis.AnalysisWorker.process_analysis(worker, job)
+        handler.assert_called_once()
+        return worker
+
+    def test_worker_uses_sentry_3_span(self):
+        sdk = mock.Mock(is_initialized=mock.Mock(return_value=True))
+        sdk.isolation_scope.return_value = nullcontext()
+        sdk.start_span.return_value = nullcontext()
+        worker = self.run_job(sdk, mock.Mock())
+        worker.fail_analysis.assert_not_called()
+        sdk.new_trace.assert_called_once_with()
+        sdk.start_span.assert_called_once_with(
+            name='checksum_compute', parent_span=None,
+            attributes={'sentry.op': 'arcology.analysis', 'analysis_type': 'checksum_compute',
+                        'artefact_uuid': 'artefact-uuid'},
+        )
+
+    def test_job_runs_without_sentry_or_when_sentry_cannot_open_or_close_span(self):
+        span = mock.MagicMock()
+        span.__exit__.side_effect = RuntimeError('cannot close span')
+        for fault in ('absent', 'disabled', 'start', 'finish'):
+            with self.subTest(fault=fault):
+                sdk = None
+                if fault != 'absent':
+                    sdk = mock.Mock(is_initialized=mock.Mock(return_value=fault != 'disabled'))
+                    sdk.isolation_scope.return_value = nullcontext()
+                    sdk.start_span.return_value = span
+                    if fault == 'start':
+                        sdk.start_span.side_effect = RuntimeError('cannot start span')
+                if fault in ('start', 'finish'):
+                    with self.assertLogs(level='WARNING'):
+                        worker = self.run_job(sdk, mock.Mock())
+                else:
+                    worker = self.run_job(sdk, mock.Mock())
+                worker.fail_analysis.assert_not_called()
+                if fault == 'disabled':
+                    sdk.start_span.assert_not_called()
+
+    def test_sentry_failure_preserves_the_original_job_error(self):
+        sdk = mock.Mock(is_initialized=mock.Mock(return_value=True))
+        sdk.isolation_scope.return_value = nullcontext()
+        span = mock.MagicMock()
+        span.__exit__.side_effect = RuntimeError('cannot close span')
+        sdk.start_span.return_value = span
+        sdk.capture_exception.side_effect = RuntimeError('cannot report exception')
+        error = ValueError('analysis failed')
+        with self.assertLogs(level='WARNING'):
+            worker = self.run_job(sdk, mock.Mock(side_effect=error))
+        self.assertIs(span.__exit__.call_args.args[-2], error)
+        worker.fail_analysis.assert_called_once_with(19, 'analysis failed')
 
 
 if __name__ == '__main__':
