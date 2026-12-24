@@ -966,6 +966,12 @@ class ExtractedFile(db.Model):
         Index("ix_extracted_files_parent", "parent_file_id", "extraction_depth"),
         Index("ix_extracted_files_partition_path", "partition_id", "path"),
         Index("ix_extracted_files_sha256_size", "sha256", "file_size"),
+        Index(
+            "ix_extracted_files_content_hash_partition",
+            sa_text("coalesce(sha256, md5)"), "partition_id",
+            postgresql_where=sa_text("is_directory IS FALSE"),
+            sqlite_where=sa_text("is_directory IS 0"),
+        ),
         # Supports the task runner's keyset-batched deletion
         # (WHERE partition_id IN (...) AND id > cursor ORDER BY id): each batch
         # is a cheap index range scan rather than a per-batch sort of the
