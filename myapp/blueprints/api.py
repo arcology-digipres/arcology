@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from sqlalchemy import and_, func, or_, select, true, update
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import contains_eager, joinedload, selectinload, undefer
 from sqlalchemy.orm.exc import StaleDataError
 from werkzeug.utils import secure_filename
@@ -225,7 +225,14 @@ def require_auth(permission: str = 'read_only'):
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             if not key.last_used_at or (now - key.last_used_at).total_seconds() > 60:
                 key.last_used_at = now
-                db.session.commit()
+                try:
+                    db.session.commit()
+                except DBAPIError as exc:
+                    # Authentication already succeeded. PostgreSQL can reject
+                    # this bookkeeping write while still allowing the API read.
+                    if getattr(exc.orig, 'sqlstate', None) != '25006':
+                        raise
+                    db.session.rollback()
             return f(*args, **kwargs)
 
         return wrapper
