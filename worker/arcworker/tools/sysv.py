@@ -801,7 +801,7 @@ class _SysVVolume:
 
     def iter_directory_blocks_salvage(self, inode: dict):
         """Yield directory spans, excluding only records that overlap damage."""
-        for data, damaged_ranges in self._iter_file_blocks_salvage(inode):
+        for data, damaged_ranges in self._iter_file_blocks_salvage(inode, allow_holes=False):
             cursor = 0
             for start, end in damaged_ranges:
                 first = start // DIRECTORY_ENTRY_SIZE * DIRECTORY_ENTRY_SIZE
@@ -814,7 +814,7 @@ class _SysVVolume:
             if cursor < len(data):
                 yield data[cursor:], False
 
-    def _iter_file_blocks_salvage(self, inode: dict):
+    def _iter_file_blocks_salvage(self, inode: dict, *, allow_holes: bool = True):
         """Yield each block with its damaged byte ranges relative to the block."""
         size = inode['size']
         if size > self.fs_size:
@@ -826,7 +826,7 @@ class _SysVVolume:
                 block = self._logical_block(inode, logical)
             except ValueError:
                 block = None
-            if block is None:
+            if block is None or (not allow_holes and block == 0):
                 yield self._damaged_block_bytes(count), [(0, count)]
             elif block == 0:
                 yield bytes(count), []
@@ -1005,7 +1005,10 @@ def validate_volume_integrity(volume) -> dict:
         entries: list[tuple[int, bytes]] = []
         dir_entries[number] = entries
         try:
-            for chunk in volume.iter_file_blocks(inode, allow_holes=False):
+            for chunk, damaged in volume.iter_directory_blocks_salvage(inode):
+                if damaged:
+                    add_issue(f'directory inode {number} has an unreadable data span')
+                    continue
                 for offset in range(0, len(chunk), DIRECTORY_ENTRY_SIZE):
                     raw = chunk[offset:offset + DIRECTORY_ENTRY_SIZE]
                     child = _read_u16(raw, 0, volume.byteorder)
@@ -1851,7 +1854,7 @@ class _DumpVolume:
             remaining -= count
             logical += 1
 
-    def iter_file_blocks_salvage(self, inode: dict):
+    def iter_file_blocks_salvage(self, inode: dict, *, allow_holes: bool = True):
         size = inode['size']
         if size > self.fs_size:
             raise ValueError('System V file size exceeds filesystem extent')
@@ -1863,7 +1866,7 @@ class _DumpVolume:
             count = min(self.block_size, remaining)
             offset = offsets[logical] if logical < len(offsets) else None
             if offset is None:
-                yield bytes(count), False
+                yield bytes(count), not allow_holes
             else:
                 try:
                     self.stream.seek(offset)
@@ -1877,7 +1880,8 @@ class _DumpVolume:
             logical += 1
 
     # The tape reader only has damage information at whole-block granularity.
-    iter_directory_blocks_salvage = iter_file_blocks_salvage
+    def iter_directory_blocks_salvage(self, inode: dict):
+        yield from self.iter_file_blocks_salvage(inode, allow_holes=False)
 
     def directory_entries(self, inode: dict) -> list[tuple[int, bytes]]:
         if stat.S_IFMT(inode['mode']) != stat.S_IFDIR:

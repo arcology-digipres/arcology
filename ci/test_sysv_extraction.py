@@ -498,6 +498,49 @@ class TestSysVExtraction(unittest.TestCase):
         self.assertEqual((self.output / 'file').read_bytes(), b'hello')
         self.assertEqual((self.output / 'lost+found/text').read_bytes(), DAMAGED_FILL_PATTERN[:5])
 
+    def test_clipped_torch_primary_takes_precedence_over_smaller_backup(self):
+        from worker.arcworker.analyses.partition import _identify_partition
+        from worker.arcworker.tools.sysv import extract_sysv
+        data = make_sysv_image()
+        backup_offset = 30 * BLOCK
+        data[backup_offset:backup_offset + 512] = data[0x200:0x400]
+        struct.pack_into('>I', data, backup_offset + 2, 36)
+        set_inode(data, 12, 0o100644, 5, (38,))
+        data[38 * BLOCK:38 * BLOCK + 5] = b'hello'
+        self.image.write_bytes(data[:40 * BLOCK])
+        partition = {
+            'partition_type': {'scheme': 'torch'},
+            'declared_size_bytes': FSIZE * BLOCK,
+        }
+        _identify_partition(partition, self.image, '')
+        self.assertIn({'probe': 'sysv_backup_superblock', 'status': 'match'},
+                      partition['identification']['probes'])
+        self.assertIn('sysv_geometry', partition)
+        mapfile = self.root / 'disc.map'
+        mapfile.write_text(f'{backup_offset:#x} 0x200 -\n')
+        result = extract_sysv(self.image, self.output, ddrescue_map=mapfile,
+                              map_geometry=partition['sysv_geometry'])
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['recovery']['superblock_source'], 'primary')
+        self.assertEqual((self.output / 'text').read_bytes(), b'hello')
+
+    def test_clipped_directory_record_is_excluded_from_integrity_audit(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        data = make_sysv_image()
+        entries = [(2, b'.'), (2, b'..'), (12, b'text'), (3, b'partial')]
+        set_inode(data, 2, 0o40755, len(entries) * 16, (40,), nlink=2)
+        set_directory(data, 40, entries)
+        self.image.write_bytes(data[:40 * BLOCK + 3 * 16 + 6])
+        result = extract_sysv(self.image, self.output, damaged_fill='null',
+                              map_geometry={'declared_torch_size': FSIZE * BLOCK})
+        self.assertTrue(result['success'], result)
+        self.assertTrue((self.output / 'text').is_file())
+        self.assertTrue((self.output / 'lost+found/inode_3').is_file())
+        self.assertIn(3, result['integrity']['orphan_inodes'])
+        self.assertNotIn(12, result['integrity']['orphan_inodes'])
+        self.assertIn('directory inode 2 has an unreadable data span',
+                      result['integrity']['issues'])
+
     def test_storage_collision_is_rejected_before_publication(self):
         from worker.arcworker.tools.sysv import extract_sysv
         with patch('worker.arcworker.tools.sysv.storage_component', return_value='collision'):
