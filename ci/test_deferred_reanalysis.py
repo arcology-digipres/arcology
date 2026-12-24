@@ -277,6 +277,30 @@ class TestApplyDeferredReset(_DeferredBase):
             self.assertIsNotNone(self.db.session.get(OutputBlob, shared_id))
             self.assertTrue(storage.exists('outputs/shared.scp'))
 
+    def test_database_delete_failure_preserves_derived_file(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from myapp.database import Artefact
+        from myapp.services.artefact_lifecycle import reset_artefact_for_reanalysis
+
+        with self.app.app_context():
+            ids = self._make_tree()
+            root = self.db.session.get(Artefact, ids['root_id'])
+            derived = self.db.session.get(Artefact, ids['derived_id'])
+            source = Path(self.tmpdir) / 'derived-source'
+            source.write_bytes(b'derived')
+            key = f'outputs/{derived.storage_path}'
+            self.app.storage.put(key, source)
+
+            with patch('myapp.services.artefact_lifecycle.bulk_delete_artefacts',
+                       side_effect=RuntimeError('database delete failed')):
+                with self.assertRaisesRegex(RuntimeError, 'database delete failed'):
+                    reset_artefact_for_reanalysis(root)
+            self.db.session.rollback()
+
+            self.assertIsNotNone(self.db.session.get(Artefact, ids['derived_id']))
+            self.assertTrue(self.app.storage.exists(key))
+
     def test_reset_is_idempotent(self):
         """A second apply (after a stale re-claim) must not re-run the reset and
         delete the freshly queued replacement analyses."""

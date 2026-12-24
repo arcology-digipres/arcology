@@ -312,6 +312,28 @@ class TestLinkTranscodeBlobsCanonicalPath(unittest.TestCase):
             finally:
                 self._db.session.rollback()
 
+    def test_path_registered_after_batch_read_remains_authoritative(self):
+        from myapp.database import OutputBlob
+        from myapp.services.search_index import _link_transcode_blobs, _transcode_blobs_by_path
+
+        path = f'media/{"3" * 64}/1/movie.mp4'
+        entry = {
+            'input_sha256': '3' * 64, 'mp4_output_path': path,
+            'mp4_file_size': 12, 'mp4_sha256': 'a' * 64,
+        }
+        with self.app.app_context():
+            try:
+                blobs = _transcode_blobs_by_path([entry], 1000)
+                self.assertEqual(blobs, {})
+                winner = OutputBlob(storage_path=path, file_size=10, sha256='b' * 64)
+                self._db.session.add(winner)
+                self._db.session.flush()
+
+                mp4_id, _, mp4_path, _ = _link_transcode_blobs(entry, blobs)
+                self.assertEqual((mp4_id, mp4_path), (winner.id, path))
+            finally:
+                self._db.session.rollback()
+
     def test_legacy_entry_without_input_sha_is_unlinked(self):
         from myapp.services.search_index import _link_transcode_blobs
         with self.app.app_context():
