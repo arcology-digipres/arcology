@@ -397,6 +397,56 @@ class TestTechWriterWiring(unittest.TestCase):
         self.assertEqual(result['error'], 'Writer output exceeded the conversion limit')
 
 
+class TestOneWordPlusWiring(unittest.TestCase):
+    def test_detection_and_queue_wiring(self):
+        from arcology_shared.artefact_types import detect_artefact_type, viewable_artefact_type
+        from arcology_shared.content_categories import ContentCategory, classify_content
+        from arcology_shared.enums import AnalysisType, ArtefactType
+        from myapp.services.artefact_types import ANALYSIS_MAP
+
+        kind = ArtefactType.ACORN_1WP
+        for name in ('Guide,AF8', 'Guide.AF8'):
+            self.assertEqual(detect_artefact_type(name), kind)
+            self.assertEqual(viewable_artefact_type(name, None), kind)
+        self.assertEqual(viewable_artefact_type('Guide', 'AF8'), kind)
+        self.assertIn(ContentCategory.CONVERTIBLE, classify_content('Guide', 'af8'))
+        self.assertIsNone(viewable_artefact_type('Printer config', 'd0b'))
+        self.assertIsNone(viewable_artefact_type('Dictionary', 'd0c'))
+        self.assertEqual(ANALYSIS_MAP[kind], [AnalysisType.FORMAT_CONVERT])
+
+    def test_conversion_emits_a_searchable_text_preview(self):
+        from types import SimpleNamespace
+        from arcology_shared.enums import ArtefactType
+        from worker.arcworker.analyses.images import _convert_file_to_outputs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'Guide,af8'
+            path.write_bytes(
+                b'\x1f06601030305800\n\x1f1\x1fA header\x1f\n'
+                b'\x1f9[....]011\n\x1b\x81Printer\x1eguide\x1b\x80\n'
+                b'\x1f80003000021WP_pics.Testcard\nIt\x91s ready.\n',
+            )
+            worker = SimpleNamespace(save_output_file=lambda path, name, **kwargs: name)
+            outputs, error, warnings = _convert_file_to_outputs(
+                worker, path, ArtefactType.ACORN_1WP, root, None, 'analysis',
+            )
+            self.assertIsNone(error)
+            self.assertEqual(warnings, [])
+            out, = outputs
+            self.assertEqual(out['type'], 'text')
+            self.assertEqual(out['name'], 'Guide')
+            self.assertEqual(out['text'], 'A header\n\nPrinter guide\nIt’s ready.')
+            self.assertEqual((root / out['filename']).read_text(encoding='utf-8'), out['text'])
+
+            path.write_bytes(b'Draw\x00\x00')
+            outputs, error, _ = _convert_file_to_outputs(
+                worker, path, ArtefactType.ACORN_1WP, root, None, 'analysis',
+            )
+            self.assertIsNone(outputs)
+            self.assertIn('page setup record', error)
+
+
 class TestImpressionWiring(unittest.TestCase):
     """RISC OS Impression detection + conversion wiring."""
 

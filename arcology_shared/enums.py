@@ -55,6 +55,7 @@ class ArtefactType(enum.Enum):
     ACORN_IMPRESSION = "acorn_impression"  # Impression document (&BC5 single-file or &D87 !DocData)
 
     ACORN_TECHWRITER = "acorn_techwriter"  # EasiWriter / TechWriter document (&D01)
+    ACORN_1WP = "acorn_1wp"  # 1st Word Plus document (&AF8)
 
     # Word-processor / DTP documents (converted to plain text for search + viewing)
     MS_WORD      = "ms_word"         # Microsoft Word (.doc legacy binary, .docx OOXML)

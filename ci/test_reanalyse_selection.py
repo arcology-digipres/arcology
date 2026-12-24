@@ -96,6 +96,14 @@ class TestReanalyseSelection(unittest.TestCase):
         self.techwriter = add_artefact('techwriter', [('Report', 'd01'), ('Letter', 'd01')])
         self.techwriter_filename = add_artefact('techwriter-filename', [('Report.D01', None)])
         add_artefact('techwriter-template', [('Template', 'd00')])
+        self.onewp = add_artefact('onewp', [('Report', 'af8')])
+        self.onewp_filename = add_artefact('onewp-filename', [('Report,AF8', None)])
+        add_artefact('onewp-companions', [('Driver', 'd0b'), ('Dictionary', 'd0c')])
+        self.onewp_upload = Artefact(
+            item_id=self.item.id, label='onewp-upload', artefact_type=ArtefactType.UNKNOWN,
+            original_filename='Report.AF8', storage_path='uploads/Report.AF8',
+        )
+        self.db.session.add(self.onewp_upload)
         self.draw = add_artefact('draw-only', [('Story,aff', 'aff'), ('Wrong.IMP', 'aff')])
         self.non_matches = {
             directory_holder,
@@ -146,6 +154,15 @@ class TestReanalyseSelection(unittest.TestCase):
         self.assertIn(self.techwriter.uuid, result.output)
         self.assertIn(self.techwriter_filename.uuid, result.output)
         self.assertNotIn('techwriter-template', result.output)
+
+    def test_onewp_dry_run_matches_documents_and_existing_uploads(self):
+        from myapp.cli.reanalyse import reanalyse
+
+        result = self.app.test_cli_runner().invoke(reanalyse, ['--contains-format', '1wp', '--dry-run'])
+        self.assertEqual(result.exit_code, 0, result.output)
+        for artefact in (self.onewp, self.onewp_filename, self.onewp_upload):
+            self.assertIn(artefact.uuid, result.output)
+        self.assertNotIn('onewp-companions', result.output)
 
     def test_selection_by_extracted_file_metadata(self):
         from arcology_shared.enums import ArtefactType

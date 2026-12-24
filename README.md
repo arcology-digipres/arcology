@@ -357,6 +357,11 @@ arco hashdb generate-riscos --item <uuid> --db-name "Apps" --output apps.json \
 Run `arco --help` or `arco <command> --help` for usage details. See the
 [CLI guide](doc/CLI.md) for configuration, commands, and examples.
 
+## 1st Word Plus conversion
+
+Convert Acorn `1WPDoc` documents to HTML or PDF with the
+[standalone converter](doc/1ST_WORD_PLUS.md).
+
 ## Project Structure
 
 ```

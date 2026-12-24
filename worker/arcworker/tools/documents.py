@@ -23,6 +23,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from functools import partial
 from pathlib import Path
+from arcology_shared.onewp import MAX_DOCUMENT_BYTES
+from arcology_shared.onewp import convert_text as extract_onewp_text
 from ..config import log
 from .base import (
     FileTooLargeError,
@@ -383,6 +385,19 @@ def riscos_techwriter_to_text(path: Path) -> dict:
     if len(lines) > 20 or stderr_size > _WRITER_DIAGNOSTIC_BYTES:
         warnings.append('Additional Writer diagnostics omitted')
     return tool_result(True, tool=tool, text=text, warnings=warnings)
+
+
+def riscos_onewp_to_text(path: Path) -> dict:
+    """Extract text from a 1st Word Plus document for viewing and indexing."""
+    try:
+        # Native documents are small and contain no embedded picture payload.
+        data = read_file_capped(path, max_bytes=MAX_DOCUMENT_BYTES)
+        text, warnings = extract_onewp_text(data)
+    except (FileTooLargeError, ValueError) as exc:
+        return tool_result(False, tool='onewp', error=str(exc))
+    except OSError:
+        return exception_result('onewp', 'Could not read 1st Word Plus document')
+    return tool_result(True, tool='onewp', text=text, warnings=warnings)
 
 
 def word_to_text(path: Path) -> dict:

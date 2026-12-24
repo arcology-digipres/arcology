@@ -17,33 +17,19 @@
     {%- else %} bg-secondary{% endif %}">{{ pct }}%</span>
 {% endmacro %}
 
-{# Download icon for an extracted-file row, honouring restrictions.
-
-   Renders one of:
-     - red download link with bypass confirm (user can bypass the restriction)
-     - greyed lock icon (restricted, no bypass)
-     - plain download link (unrestricted)
-
-   Artefact-level restrictions take priority over file-level ones.
-   file_restrictions should include inherited (ancestor-archive) restrictions
-   where the caller has them available.
-#}
-{% macro file_download_icon(file_uuid, artefact_restrictions, file_restrictions) -%}
-{%- if artefact_restrictions and current_user.is_authenticated and current_user.can_bypass_all_restrictions(artefact_restrictions) -%}
-<a href="{{ url_for('myapp_blueprints_artefacts.download_file', uuid=file_uuid, confirm_bypass='1') }}"
-   class="text-danger ms-1" title="Download file (restricted &mdash; bypass active)"
-   onclick="return confirm('This artefact has download restrictions. Download anyway?')"><i class="bi bi-download"></i></a>
-{%- elif artefact_restrictions -%}
+{# Include inherited and contained file restrictions when available. #}
+{% macro file_download_icon(file_uuid, artefact, file_restrictions, include_html=false) -%}
+{%- set restrictions = artefact.effective_restrictions + file_restrictions -%}
+{%- if restrictions and not (current_user.is_authenticated and current_user.can_bypass_all_restrictions(restrictions, artefact.ancestor_ids)) -%}
 <span class="text-muted ms-1 opacity-50" title="Download restricted"><i class="bi bi-lock-fill"></i></span>
-{%- elif file_restrictions and current_user.is_authenticated and current_user.can_bypass_all_restrictions(file_restrictions) -%}
-<a href="{{ url_for('myapp_blueprints_artefacts.download_file', uuid=file_uuid, confirm_bypass='1') }}"
-   class="text-danger ms-1" title="Download file (file restricted &mdash; bypass active)"
-   onclick="return confirm('This file has download restrictions. Download anyway?')"><i class="bi bi-download"></i></a>
-{%- elif file_restrictions -%}
-<span class="text-muted ms-1 opacity-50" title="File download restricted"><i class="bi bi-lock-fill"></i></span>
 {%- else -%}
-<a href="{{ url_for('myapp_blueprints_artefacts.download_file', uuid=file_uuid) }}"
-   class="text-muted ms-1" title="Download file"><i class="bi bi-download"></i></a>
+{%- for format in [none, 'html'] if format is none or include_html -%}
+{%- set label = 'Download HTML' if format else ('Download original file' if include_html else 'Download file') -%}
+<a href="{{ url_for('myapp_blueprints_artefacts.download_file', uuid=file_uuid, format=format, confirm_bypass='1' if restrictions else none) }}"
+   class="{{ 'text-danger' if restrictions else 'text-muted' }} ms-1"
+   title="{{ label }}{% if restrictions %} (restricted &mdash; bypass active){% endif %}"
+   {% if restrictions %}onclick="return confirm('This download is restricted. Download anyway?')"{% endif %}>{% if format %}HTML{% else %}<i class="bi bi-download"></i>{% endif %}</a>
+{%- endfor -%}
 {%- endif -%}
 {%- endmacro %}
 

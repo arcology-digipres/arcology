@@ -171,7 +171,7 @@
                                 {% if file.has_file_content %}
                                 {# Effective restrictions = direct on this file + inherited from ancestor archives #}
                                 {% set _eff_restr = file.restrictions + file_inherited_restrictions.get(file.id, []) %}
-                                {{ file_download_icon(file.uuid, artefact.restrictions, _eff_restr) }}
+                                {{ file_download_icon(file.uuid, artefact, _eff_restr, include_html=is_onewp_file(file)) }}
                                 {# ── Restriction badges (direct only; inherited shown via ancestor's own badge) ── #}
                                 {% if file.restrictions %}
                                   {% for r in file.restrictions %}
