@@ -21,9 +21,19 @@ from flask import current_app, redirect, send_file
 # imports it lazily), so this guarantees those types are registered before we
 # serve any local file with mimetypes.guess_type().
 from arcology_shared import storage as _storage  # noqa: F401
+from arcology_shared.hints import HintKey
 from arcology_shared.storage import LocalStorage
 from arcology_shared.transcode_paths import CONTENT_ADDRESSED_MEDIA_PREFIX
-from ..database import Analysis, AnalysisType, Artefact, MediaFile, ReplayMovie
+from ..database import (
+    Analysis,
+    AnalysisType,
+    Artefact,
+    ExtractedFile,
+    ExtractedFileRestriction,
+    MediaFile,
+    Partition,
+    ReplayMovie,
+)
 from ..extensions import db
 from ..visibility import can_download_despite_restrictions, can_view_artefact, output_blocked_for
 from .artefact_storage import (
@@ -207,6 +217,7 @@ def _output_file_restrictions(artefact):
     metadata, never output bytes; existing outputs need no rebuild.
     """
     sources = {}
+    document_directories = {}
     details_rows = db.session.scalars(
         db.select(Analysis.details).where(
             Analysis.artefact_id == artefact.id,
@@ -220,12 +231,16 @@ def _output_file_restrictions(artefact):
             continue
         if not isinstance(details, dict):
             continue
-        for out in details.get('outputs', []):
+        partition_uuid = details.get(HintKey.PARTITION_UUID)
+        for out in details.get('outputs', []) or []:
             if not isinstance(out, dict) or not out.get('source_file'):
                 continue
             for key in ('filename', 'svg_filename'):
                 if out.get(key):
                     sources.setdefault(out[key], set()).add(out['source_file'])
+            if out.get('type') == 'document_pdf' and out.get('source_directory') and partition_uuid:
+                directory = out['source_file'].rpartition('/')[0]
+                document_directories[out['filename']] = (partition_uuid, directory)
     for model in (ReplayMovie, MediaFile):
         rows = db.session.execute(
             db.select(model.file_path, model.mp4_output_path, model.poster_path)
@@ -237,10 +252,23 @@ def _output_file_restrictions(artefact):
                     sources.setdefault(path, set()).add(source)
     restrictions = file_restrictions_by_path(
         artefact, {p for paths in sources.values() for p in paths})
-    return {
+    result = {
         output: [r for p in paths for r in restrictions[p]]
         for output, paths in sources.items()
     }
+    if document_directories:
+        # Directory-mode Impression also reads chapter/story companions beside
+        # !DocData. Apply their restrictions to the generated document.
+        rows = db.session.execute(
+            db.select(Partition.uuid, ExtractedFile.path, ExtractedFileRestriction)
+            .select_from(ExtractedFileRestriction).join(ExtractedFile).join(Partition)
+            .where(Partition.artefact_id == artefact.id)
+        ).all()
+        for filename, (partition_uuid, directory) in document_directories.items():
+            result[filename].extend(restriction for volume, path, restriction in rows
+                                    if volume == partition_uuid
+                                    and (not directory or path == directory or path.startswith(directory + '/')))
+    return result
 
 
 def output_access_decision(filename, user, *, sees_all=False, restriction_cache=None):
@@ -282,7 +310,7 @@ def output_access_decision(filename, user, *, sees_all=False, restriction_cache=
     return 'restricted'
 
 
-def serve_output_file(filename):
+def serve_output_file(filename, *, download_name=None):
     """Serve an analysis output file (visualisation, extracted text, ...).
 
     S3 mode: redirect to a pre-signed URL.  Local mode: traversal-checked
@@ -301,7 +329,7 @@ def serve_output_file(filename):
     storage = current_app.storage
     key = storage.storage_key('outputs', filename)
 
-    url = storage.presigned_url(key)
+    url = storage.presigned_url(key, filename=download_name) if download_name else storage.presigned_url(key)
     if url:
         return redirect(url)
 
@@ -314,7 +342,8 @@ def serve_output_file(filename):
         if not os.path.exists(real_path):
             return None
         mime, _ = mimetypes.guess_type(real_path)
-        return send_file(real_path, mimetype=mime or 'application/octet-stream')
+        return send_file(real_path, mimetype=mime or 'application/octet-stream',
+                         as_attachment=download_name is not None, download_name=download_name)
 
     return None
 

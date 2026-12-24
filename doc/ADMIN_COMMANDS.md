@@ -328,6 +328,19 @@ across the root and its derived artefacts, and each matching root is queued once
 When combined, both filters must match somewhere under the same root.
 
 
+### Backfill document PDF downloads
+
+After deploying the PDF-capable worker, reanalyse existing documents to add PDF
+links beside the originals in the file list. The viewer also offers the PDF
+when the conversion succeeds. Text previews and indexing continue to use the
+separate text conversion output.
+
+```sh
+flask reanalyse --contains-format impression --priority low
+flask reanalyse --contains-format techwriter --priority low
+```
+
+
 ## cancel-analysis
 
 Delete PENDING analyses without resetting artefact data or re-queuing

@@ -175,6 +175,10 @@
     {% endfor %}
 </div>
 {% endif %}
+{% for out in group.outputs if out.type == 'document_pdf' %}
+<a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=out.filename, download=out.name) }}"
+   class="btn btn-sm btn-outline-secondary mb-3">Download PDF</a>
+{% endfor %}
 {# ── Text outputs ── #}
 {% if ns.text_outputs %}
     {% for out in ns.text_outputs %}

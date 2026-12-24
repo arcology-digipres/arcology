@@ -2398,6 +2398,7 @@ def _view_conversion_status(artefact, all_artefact_ids):
     #     kind='extraction'  for ARCHIVE_EXTRACT failures (see below)
     _viewable_types = VIEWER_ARTEFACT_TYPES
     viewable_filenames = set()
+    document_pdfs = {}
     failed_conversion_info = {}
     has_converted_outputs = artefact.artefact_type in _viewable_types
     if artefact.artefact_type not in _viewable_types:
@@ -2407,6 +2408,7 @@ def _view_conversion_status(artefact, all_artefact_ids):
                 Analysis.artefact_id.in_(all_artefact_ids),
                 Analysis.analysis_type == AnalysisType.FORMAT_CONVERT,
             )
+            .order_by(Analysis.id.desc())
             .all()
         )
         for conv in convs:
@@ -2420,6 +2422,8 @@ def _view_conversion_status(artefact, all_artefact_ids):
                 sf = out.get('source_file')
                 if sf:
                     viewable_filenames.add(sf)
+                if out.get('type') == 'document_pdf' and out.get('source_file_id'):
+                    document_pdfs.setdefault(out['source_file_id'], out)
             for fc in details.get('failed_conversions', []):
                 sf = fc.get('source_file')
                 if sf and sf not in failed_conversion_info:
@@ -2470,7 +2474,7 @@ def _view_conversion_status(artefact, all_artefact_ids):
         # existence query (#447).
         has_converted_outputs = bool(convs)
 
-    return viewable_filenames, failed_conversion_info, has_converted_outputs
+    return viewable_filenames, document_pdfs, failed_conversion_info, has_converted_outputs
 
 
 def _view_recognised_products(all_partitions):
@@ -2709,12 +2713,20 @@ def _render_artefact_view(artefact):
 
     hashdb_mode = request.args.get('mode') == 'hashdb'
 
-    viewable_filenames, failed_conversion_info, has_converted_outputs = \
+    viewable_filenames, document_pdfs, failed_conversion_info, has_converted_outputs = \
         _view_conversion_status(artefact, all_artefact_ids)
     module_info, replay_info, media_info = metadata_by_path(all_artefact_ids)
     recognised_products, recognised_folder_paths = _view_recognised_products(all_partitions)
     hashdb_ctx = _view_hashdb_context(hashdb_mode)
     restriction_ctx = _view_restriction_maps(all_artefact_ids, files_pagination)
+    output_restriction_cache = {}
+    downloadable_pdfs = {}
+    if files_pagination:
+        for file in files_pagination.items:
+            pdf = document_pdfs.get(file.id)
+            if pdf and output_access_decision(pdf['filename'], current_user,
+                                              restriction_cache=output_restriction_cache) == 'ok':
+                downloadable_pdfs[file.id] = pdf
     derived_entries, sidecar_entries = _view_derived_entries(artefact)
     bypass_ctx = _view_admin_bypass(artefact, all_artefact_ids)
     similar_preview = similar_artefacts(artefact, current_user, limit=SIMILAR_SIDEBAR_LIMIT)
@@ -2744,6 +2756,7 @@ def _render_artefact_view(artefact):
         sidecar_entries=sidecar_entries,
         similar_preview=similar_preview,
         similar_folder_counts=similar_folder_counts,
+        downloadable_pdfs=downloadable_pdfs,
         move_item_choices=_move_item_choices(artefact),
     )
     ctx.update(analyses_ctx)
@@ -4221,7 +4234,10 @@ def get_output_file(filename):
     if decision == 'restricted':
         abort(403)
 
-    response = serve_output_file(filename)
+    download_name = request.args.get('download') if filename.endswith('.pdf') else None
+    if download_name:
+        download_name = safe_original_filename(download_name.removesuffix('.pdf')) + '.pdf'
+    response = serve_output_file(filename, download_name=download_name or None)
     if response is None:
         abort(404)
     return response
