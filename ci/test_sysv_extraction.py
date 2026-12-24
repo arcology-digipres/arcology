@@ -524,6 +524,28 @@ class TestSysVExtraction(unittest.TestCase):
         self.assertEqual(result['recovery']['superblock_source'], 'primary')
         self.assertEqual((self.output / 'text').read_bytes(), b'hello')
 
+    def test_clipped_torch_primary_takes_precedence_over_stale_v7_geometry(self):
+        from worker.arcworker.analyses.partition import _identify_partition
+        from worker.arcworker.tools.sysv import extract_sysv
+        data = make_sysv_image()
+        struct.pack_into('>HI', data, BLOCK, ISIZE, 36)
+        set_inode(data, 9, 0o100600, 5, (10,))
+        set_inode(data, 14, 0o100644, 5, (38,))
+        data[38 * BLOCK:38 * BLOCK + 5] = b'hello'
+        self.image.write_bytes(data[:40 * BLOCK])
+        partition = {
+            'partition_type': {'scheme': 'torch'},
+            'declared_size_bytes': FSIZE * BLOCK,
+        }
+        _identify_partition(partition, self.image, '')
+        self.assertIn({'probe': 'v7_superblock', 'status': 'match'},
+                      partition['identification']['probes'])
+        self.assertIn('sysv_geometry', partition)
+        result = extract_sysv(self.image, self.output, map_geometry=partition['sysv_geometry'])
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['recovery']['superblock_source'], 'primary')
+        self.assertEqual((self.output / 'lost+found/inode_14').read_bytes(), b'hello')
+
     def test_clipped_directory_record_is_excluded_from_integrity_audit(self):
         from worker.arcworker.tools.sysv import extract_sysv
         data = make_sysv_image()
@@ -540,6 +562,70 @@ class TestSysVExtraction(unittest.TestCase):
         self.assertNotIn(12, result['integrity']['orphan_inodes'])
         self.assertIn('directory inode 2 has an unreadable data span',
                       result['integrity']['issues'])
+
+    def test_clipped_torch_salvage_budgets_all_regular_file_output(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        data = make_sysv_image()
+        capture_size = 40 * BLOCK
+        declared_size = 128 * BLOCK
+        struct.pack_into('>I', data, 0x202, 128)
+        set_inode(data, 3, 0o100644, 24 * BLOCK, (5,), nlink=2)
+        set_inode(data, 9, 0o100644, 72 * BLOCK, ())
+        self.image.write_bytes(data[:capture_size])
+        result = extract_sysv(self.image, self.output,
+                              map_geometry={'declared_torch_size': declared_size})
+        self.assertTrue(result['success'], result)
+        records = {row['path']: row for row in result['files']}
+        self.assertEqual(records['file']['size'], 24 * BLOCK)
+        self.assertNotIn('alias', records)
+        self.assertNotIn('big', records)
+        self.assertIn('text', records)
+        self.assertLessEqual(sum(row['size'] or 0 for row in records.values()), capture_size)
+        self.assertIn('inode 9 exceeds the salvage output byte budget',
+                      result['recovery']['warnings'])
+
+    def test_clipped_torch_audit_rejects_unreadable_indirect_and_free_list_blocks(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        data = make_sysv_image()
+        set_inode(data, 9, 0o100600, 10 * BLOCK + 5, tuple(range(10, 20)) + (45,))
+        struct.pack_into('>HI', data, 0x206, 1, 46)
+        self.image.write_bytes(data[:40 * BLOCK])
+        for fill in ('pattern', 'null'):
+            with self.subTest(fill=fill):
+                result = extract_sysv(self.image, self.root / fill, damaged_fill=fill,
+                                      map_geometry={'declared_torch_size': FSIZE * BLOCK})
+                self.assertTrue(result['success'], result)
+                issues = result['integrity']['issues']
+                self.assertTrue(any('unreadable indirect block 45' in issue for issue in issues))
+                self.assertTrue(any('unreadable free-list block 46' in issue for issue in issues))
+                self.assertFalse(any('indirect data (slot' in issue or 'free-list block 46 count' in issue
+                                     for issue in issues))
+
+    def test_clipped_torch_primary_requires_map_readable_root_inode(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        self.image.write_bytes(make_sysv_image()[:40 * BLOCK])
+        mapfile = self.root / 'disc.map'
+        # Only the last timestamp byte is marked bad. The raw root inode still
+        # looks plausible, including its type, size and first block pointer.
+        mapfile.write_text(f'{2 * BLOCK + 127:#x} 0x1 -\n')
+        result = extract_sysv(self.image, self.output, ddrescue_map=mapfile,
+                              map_geometry={'declared_torch_size': FSIZE * BLOCK})
+        self.assertFalse(result['success'], result)
+        self.assertFalse(self.output.exists())
+
+    def test_clipped_torch_audit_does_not_rewalk_shared_indirect_subtrees(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        data = make_sysv_image()
+        set_inode(data, 9, 0o100600, 10 * BLOCK, (0,) * 11 + (28,))
+        struct.pack_into('>II', data, 28 * BLOCK, 27, 27)
+        struct.pack_into('>I', data, 27 * BLOCK, 29)
+        self.image.write_bytes(data[:40 * BLOCK])
+        result = extract_sysv(self.image, self.output,
+                              map_geometry={'declared_torch_size': FSIZE * BLOCK})
+        self.assertTrue(result['success'], result)
+        issues = result['integrity']['issues']
+        self.assertIn('inode 9 references already-used block 27', issues)
+        self.assertNotIn('inode 9 references already-used block 29', issues)
 
     def test_storage_collision_is_rejected_before_publication(self):
         from worker.arcworker.tools.sysv import extract_sysv

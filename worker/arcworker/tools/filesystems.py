@@ -561,7 +561,9 @@ def identify_filesystem(path: Path, *, hints: Iterable[str] = (),
             outcomes.append({'probe': 'sysv_truncated_torch', 'status': 'error', 'error': str(exc)})
         if geometry:
             # Alternate copies are fallback geometry when the primary is unusable.
-            candidates = [c for c in candidates if c.probe != 'sysv_backup_superblock']
+            candidates = [c for c in candidates if c.probe not in (
+                'sysv_backup_superblock', 'sysv_block1_superblock', 'v7_superblock',
+            )]
             candidates.append(Candidate(
                 ('sysv',), EvidenceLevel.RECOVERY, 'sysv_truncated_torch',
                 ('Primary System V superblock bounded by the Torch partition and a valid root inode',),

@@ -171,8 +171,12 @@ disabled by the caller:
   found by scanning the image, then geometry carved from the inode table.
   A clipped Torch partition can be salvaged when the primary superblock fits
   the partition table's declared extent and the available bytes contain the
-  inode table and a valid root inode. The reader marks the missing tail as
-  damaged. Truncated images without such a partition bound still fail.
+  inode table and a valid root inode. Both the primary superblock and the
+  root inode must be readable according to any supplied ddrescue map. The
+  reader marks the missing tail as damaged. The captured byte count limits
+  total regular-file output, including each hard-link path, and independently
+  bounds directory salvage and auditing. Truncated images without such a
+  partition bound still fail.
 - The root directory is traversed when readable. Salvage skips directory
   records that overlap unreadable bytes and keeps records in readable parts
   of the same block. Unreferenced child inodes are recovered from the inode
