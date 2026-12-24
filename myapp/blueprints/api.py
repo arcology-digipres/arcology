@@ -224,15 +224,17 @@ def require_auth(permission: str = 'read_only'):
             # every single API call.  Only update if stale by >60 seconds.
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             if not key.last_used_at or (now - key.last_used_at).total_seconds() > 60:
-                key.last_used_at = now
                 try:
-                    db.session.commit()
+                    with db.session.begin_nested():
+                        key.last_used_at = now
+                        db.session.flush()
                 except DBAPIError as exc:
-                    # Authentication already succeeded. PostgreSQL can reject
-                    # this bookkeeping write while still allowing the API read.
+                    # Only the bookkeeping savepoint is rolled back, so the
+                    # handler keeps the original transaction's access mode.
                     if getattr(exc.orig, 'sqlstate', None) != '25006':
                         raise
-                    db.session.rollback()
+                else:
+                    db.session.commit()
             return f(*args, **kwargs)
 
         return wrapper
