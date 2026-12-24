@@ -188,6 +188,40 @@ class TestApiKeyLastUsedAtTimezone(unittest.TestCase):
             db.session.add(key_obj)
             db.session.commit()
 
+    def test_request_still_reads_when_postgres_rejects_key_timestamp_update(self):
+        from datetime import timedelta
+        from sqlalchemy import event
+        from sqlalchemy.exc import InternalError
+        from myapp.database import ApiKey
+        from myapp.extensions import db
+
+        class ReadOnlyTransaction(Exception):
+            sqlstate = '25006'
+
+        with self.app.app_context():
+            key = ApiKey.verify(self.raw_key)
+            stale = naive_utc_now() - timedelta(minutes=2)
+            key.last_used_at = stale
+            db.session.commit()
+            engine = db.engine
+
+        attempted = []
+
+        def reject_key_update(conn, cursor, statement, parameters, context, executemany):
+            if statement.startswith('UPDATE api_keys SET last_used_at'):
+                attempted.append(statement)
+                raise InternalError(statement, parameters, ReadOnlyTransaction())
+
+        event.listen(engine, 'before_cursor_execute', reject_key_update)
+        try:
+            response = self.client.get('/api/items', headers={'X-API-Key': self.raw_key})
+        finally:
+            event.remove(engine, 'before_cursor_execute', reject_key_update)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(attempted), 1)
+        with self.app.app_context():
+            self.assertEqual(ApiKey.verify(self.raw_key).last_used_at, stale)
+
     def test_request_with_stale_last_used_at_does_not_500(self):
         """GET /api/items with a key that has a naive last_used_at must not return 500."""
         resp = self.client.get('/api/items', headers={'X-API-Key': self.raw_key})

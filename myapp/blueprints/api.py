@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from functools import wraps
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from sqlalchemy import and_, func, or_, select, true, update
-from sqlalchemy.exc import IntegrityError, OperationalError
+from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import contains_eager, joinedload, selectinload, undefer
 from sqlalchemy.orm.exc import StaleDataError
 from werkzeug.utils import secure_filename
@@ -224,8 +224,21 @@ def require_auth(permission: str = 'read_only'):
             # every single API call.  Only update if stale by >60 seconds.
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             if not key.last_used_at or (now - key.last_used_at).total_seconds() > 60:
-                key.last_used_at = now
-                db.session.commit()
+                # Opening a savepoint flushes existing pending work. Let an
+                # error from that flush propagate before the bookkeeping guard.
+                savepoint = db.session.begin_nested()
+                try:
+                    with savepoint:
+                        key.last_used_at = now
+                        db.session.flush()
+                except DBAPIError as exc:
+                    # Only the bookkeeping savepoint is rolled back, so the
+                    # handler keeps the original transaction's access mode.
+                    sqlstate = getattr(exc.orig, 'sqlstate', None) or getattr(exc.orig, 'pgcode', None)
+                    if sqlstate != '25006':
+                        raise
+                else:
+                    db.session.commit()
             return f(*args, **kwargs)
 
         return wrapper
