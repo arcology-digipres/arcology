@@ -68,6 +68,8 @@ class TestVisibleDerivedArtefactIds(unittest.TestCase):
             db.session.add(derived)
             db.session.commit()
             cls.root_id, cls.derived_id = root.id, derived.id
+            cls.item_url = f'/items/{item.url_id}'
+            cls.artefact_url = f'{cls.item_url}/artefacts/{root.url_slug}'
 
     def _ids_for(self, uid):
         from myapp.database import Artefact, User
@@ -76,6 +78,21 @@ class TestVisibleDerivedArtefactIds(unittest.TestCase):
             root = self.db.session.get(Artefact, self.root_id)
             user = self.db.session.get(User, uid) if uid is not None else None
             return set(visible_derived_artefact_ids(root, user))
+
+    def test_catalogue_pages_show_only_visible_descendants(self):
+        for user_id, visible in ((self.owner_id, True), (self.viewer_id, False)):
+            with self.subTest(user_id=user_id):
+                client = self.app.test_client()
+                with client.session_transaction() as session:
+                    session['_user_id'] = str(user_id)
+                    session['_fresh'] = True
+
+                item = client.get(self.item_url)
+                self.assertEqual(item.status_code, 200)
+                self.assertEqual(b'>RAW SECTOR</span>' in item.data, visible)
+                artefact = client.get(self.artefact_url)
+                self.assertEqual(artefact.status_code, 200)
+                self.assertEqual(b'private-derived' in artefact.data, visible)
 
     def test_viewer_excludes_private_derived(self):
         ids = self._ids_for(self.viewer_id)

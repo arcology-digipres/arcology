@@ -5,6 +5,7 @@ CRUD operations for collection items.
 """
 
 import json
+from collections import defaultdict
 from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, url_for
 from flask_login import current_user, login_required
 from flask_wtf import FlaskForm
@@ -13,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from wtforms import BooleanField, SelectField, StringField, TextAreaField
 from wtforms.validators import DataRequired, Length, Optional
+from arcology_shared.enums import ArtefactType
 from ..database import (
     Analysis,
     AnalysisStatus,
@@ -32,11 +34,13 @@ from ..extensions import db
 from ..permissions import public_readable, require_permission, require_visible_item
 from ..services.artefact_lifecycle import (
     ArtefactMoveError,
+    derived_artefact_id_query,
     mark_item_pending_deletion,
     move_artefacts_to_item,
     queue_item_delete,
     selected_root_artefacts,
 )
+from ..utils.enum_display import enum_value
 from ..utils.item_helpers import (
     assign_item_fields,
     assign_item_tags,
@@ -373,6 +377,35 @@ def new():
                            preset_parent=preset_parent, can_set_private=True)
 
 
+def _derived_type_summaries(root_ids):
+    """Find distinct visible descendant types for the roots on this page."""
+    if not root_ids:
+        return {}
+
+    children = defaultdict(list)
+    rows = db.session.execute(
+        db.select(Artefact.id, Artefact.parent_artefact_id, Artefact.artefact_type)
+        .join(Item)
+        .where(Artefact.id.in_(derived_artefact_id_query(root_ids)),
+               artefact_visibility_clause(current_user))
+        .order_by(Artefact.label)
+    )
+    for child_id, parent_id, artefact_type in rows:
+        children[parent_id].append((child_id, artefact_type))
+
+    summaries = {}
+    for root_id in root_ids:
+        types = {}
+        stack = list(reversed(children.get(root_id, ())))
+        while stack:
+            child_id, artefact_type = stack.pop()
+            if artefact_type != ArtefactType.SIDECAR:
+                types[enum_value(artefact_type, 'unknown')] = None
+            stack.extend(reversed(children.get(child_id, ())))
+        summaries[root_id] = list(types)
+    return summaries
+
+
 @blueprint.route('/<string:uuid>')
 @public_readable
 @require_visible_item()
@@ -394,7 +427,6 @@ def view(uuid, item):
         .filter_by(item_id=item.id, parent_artefact_id=None)
         .join(Item, Artefact.item_id == Item.id)
         .filter(artefact_visibility_clause(current_user))
-        .options(selectinload(Artefact.derived_artefacts))
     )
 
     if artefact_q:
@@ -411,9 +443,9 @@ def view(uuid, item):
 
     artefacts_page = artefact_query.order_by(_ARTEFACT_SORT_OPTIONS[artefact_sort]).paginate(page=page, per_page=per_page)
 
-    artefact_analysis_status = _compute_artefact_analysis_status(
-        [a.id for a in artefacts_page.items]
-    )
+    root_ids = [artefact.id for artefact in artefacts_page.items]
+    artefact_analysis_status = _compute_artefact_analysis_status(root_ids)
+    derived_type_summaries = _derived_type_summaries(root_ids)
 
     user_can_manage_shares = can_manage_shares(item, current_user)
     shareable_users = []
@@ -437,6 +469,7 @@ def view(uuid, item):
                            valid_per_page=VALID_PER_PAGE, view_all=view_all,
                            artefact_sort=artefact_sort, artefact_q=artefact_q,
                            artefact_analysis_status=artefact_analysis_status,
+                           derived_type_summaries=derived_type_summaries,
                            shares=item.shares,
                            user_can_manage_shares=user_can_manage_shares,
                            shareable_users=shareable_users,

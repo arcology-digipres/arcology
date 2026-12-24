@@ -3,7 +3,7 @@
 {% set d = entry.artefact %}
 <li class="list-group-item d-flex justify-content-between align-items-center{% if indent %} depth-indent{% endif %}"
     {%- if indent %} style="--depth: {{ entry.depth }}; --depth-base: 0.75rem; --depth-step: 1.25rem;"{% endif %}>
-    <a href="{{ artefact_url(d) }}" class="text-truncate me-2">
+    <a href="{{ entry.view_url }}" class="text-truncate me-2">
         {% if indent and entry.depth > 0 %}<i class="bi bi-arrow-return-right text-muted me-1 small"></i>{% endif %}
         {{ d.label }}
     </a>
