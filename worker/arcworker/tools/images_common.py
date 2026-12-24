@@ -18,6 +18,10 @@ from .svg_utils import postprocess_svg
 # Extensions passed through unchanged (browser-native formats)
 _PASSTHROUGH_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.gif', '.webp'})
 
+# Limit content sniffing to the supported raster families. Pillow's EPS
+# plugin can launch Ghostscript without the worker's Landlock wrapper.
+_PILLOW_RASTER_FORMATS = ('BMP', 'DIB', 'GIF', 'JPEG', 'PCX', 'PNG', 'TGA', 'TIFF', 'WEBP')
+
 
 def _sniff_browser_native_ext(input_path: Path) -> str | None:
     """Identify a browser-native image by its magic bytes.
@@ -249,7 +253,7 @@ def _convert_pillow(input_path: Path, output_dir: Path,
     _exc: Exception | None = None
     _fmt: str | None = None
     try:
-        with Image.open(input_path) as img:
+        with Image.open(input_path, formats=_PILLOW_RASTER_FORMATS) as img:
             _fmt = img.format or ext.lstrip('.').upper()
             if img.mode not in ('RGB', 'RGBA', 'L', 'P'):
                 img = img.convert('RGBA')
