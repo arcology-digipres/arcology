@@ -3,12 +3,32 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from arcology_shared.onewp import convert_text
 from worker.arcworker.onewp import _find_sprite, convert_document, main
 
 _SETUP = b'\x1f06601030305800\n'
 
 
 class TestOneWordPlus(unittest.TestCase):
+    def test_release_2_sample_links_native_footnotes_to_their_bodies(self):
+        data = (Path(__file__).parent / 'fixtures' / '1WpDoc,af8').read_bytes()
+        html, warnings = convert_document(data, 'Release 2 fixture', lambda name: name.encode())
+        self.assertEqual(warnings, [])
+        self.assertEqual(html.count('<figure>'), 2)
+        for n in range(1, 4):
+            self.assertIn(f'href="#footnote-{n}" role="doc-noteref"', html)
+            self.assertIn(f'id="footnote-{n}" role="doc-footnote"', html)
+        self.assertLess(html.index('NOTE TWO ONLY'), html.index('<div class="page-break">'))
+        self.assertGreater(html.index('NOTE THREE ONLY'), html.index('<div class="page-break">'))
+        self.assertNotIn('000700000002', html)
+
+        text, warnings = convert_text(data)
+        self.assertEqual(warnings, [])
+        self.assertIn('REF ONE[1]', text)
+        self.assertIn('REF TWO[2]', text)
+        self.assertIn('REF THREE[3]', text)
+        self.assertIn('NOTE ONE START\n   NOTE ONE END', text)
+        self.assertIn('NOTE THREE ONLY', text)
     def test_text_styles_controls_and_html_escaping(self):
         data = _SETUP + (
             b'\x1f1\x1fIt\x91s a header\x1f\n'
@@ -52,6 +72,10 @@ class TestOneWordPlus(unittest.TestCase):
             source.parent.mkdir()
             self.assertEqual(_find_sprite('1wp_pics.TESTCARD', source, root), sprite)
             self.assertEqual(_find_sprite('^.1WP_pics.Testcard', source, root), sprite)
+            qualified = 'ADFS::1WP_Prog.$.1WP_pics.Testcard'
+            self.assertEqual(_find_sprite(qualified, source, root, volume='1wp_prog'), sprite)
+            self.assertIsNone(_find_sprite(qualified, source, root, volume='OtherDisc'))
+            self.assertIsNone(_find_sprite('ADFS::1WP_Prog.$.^.Testcard', source, root, volume='1WP_Prog'))
             self.assertIsNone(_find_sprite('^.^.testcard', source, root))
             outside = temp / 'outside'
             outside.touch()

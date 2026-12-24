@@ -2,7 +2,8 @@
 
 import base64
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from html import escape
 from pathlib import PurePosixPath
 from .riscos_text import decode_riscos_latin1
@@ -10,9 +11,13 @@ from .riscos_text import decode_riscos_latin1
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 _HEADER = re.compile(rb'\x1f[0-9]{14}\r?\n')
 _PICTURE = re.compile(rb'[0-9]{9}([\x20-\x7e\x80-\xff]+)')
+_NOTE_REFERENCE = re.compile(rb'\x18[0-9]{2,4},([0-9]{1,3})\x18')
+_NOTE_RECORD = re.compile(rb'\x1fN([0-9]{3}):[0-9]{12}')
+_ADFS_PICTURE_PATH = re.compile(r'ADFS::([^.]+)\.\$\.(.+)', re.IGNORECASE)
 _TOKENS = re.compile(
     rb'(?:^|(?<=[\x0c\r]))\x1f[^\r\n]*(?:\r?\n|\r|$)'  # format record
     rb'|\x1b\xc0.*?(?:\x1b\x00|\Z)'   # literal printer commands
+    rb'|' + _NOTE_REFERENCE.pattern +
     rb'|\x1b.?|\x18.{0,3}|\x0b.?|\r\n'  # controls with operands
     rb'|[\x20-\x7e\x80-\xff]+|.', re.MULTILINE | re.DOTALL,
 )
@@ -24,6 +29,8 @@ body { margin: 2rem auto; max-width: 90ch; padding: 0 1rem; color: #171717; }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; font: 0.94rem/1.45 monospace; }
 .light { font-weight: 300; }
 header, footer { margin-block: 1rem; }
+.footnote { margin: 0.75em 0; break-inside: avoid; }
+.footnote + .footnote { margin-top: 0; }
 figure { margin: 1rem 0; break-inside: avoid; white-space: normal; }
 figure img { max-width: 100%; max-height: 220mm; object-fit: contain; }
 .page-break { border-top: 1px solid #bbb; margin-block: 1em; }
@@ -35,6 +42,43 @@ figure img { max-width: 100%; max-height: 220mm; object-fit: contain; }
 """
 
 
+@dataclass
+class _Footnote:
+    number: int
+    tokens: list[bytes] = field(default_factory=list)
+
+
+def _tokens(raw: bytes) -> Iterable[bytes]:
+    return (match[0] for match in _TOKENS.finditer(raw))
+
+
+def _collect_notes(raw: bytes, warnings: set[str]) -> tuple[list[bytes | _Footnote], set[int]]:
+    parts: list[bytes | _Footnote] = []
+    footnotes: set[int] = set()
+    active = None
+    for token in _tokens(raw):
+        if token.startswith(b'\x1fN') and (match := _NOTE_RECORD.fullmatch(token.rstrip(b'\r\n'))):
+            number = int(match[1])
+            if number in footnotes:
+                warnings.add(f'Duplicate footnote number {number}.')
+            active = _Footnote(number)
+            parts.append(active)
+            footnotes.add(number)
+        elif token.rstrip(b'\r\n') == b'\x1fE' and active is not None:
+            active = None
+        elif active is None:
+            parts.append(token)
+        elif token == b'\x0c':
+            warnings.add('A footnote block reached a page break without a terminator.')
+            active = None
+            parts.append(token)
+        else:
+            active.tokens.append(token)
+    if active is not None:
+        warnings.add('The last footnote block has no terminator.')
+    return parts, footnotes
+
+
 def _styled_text(raw: bytes, style: int) -> str:
     text = escape(decode_riscos_latin1(raw))
     for bit, tag in enumerate(_STYLE_TAGS):
@@ -43,11 +87,25 @@ def _styled_text(raw: bytes, style: int) -> str:
     return text
 
 
-def _render_text(raw: bytes, record: Callable[[bytes], str], warnings: set[str], *, html: bool) -> str:
+def _render_text(
+    tokens: Iterable[bytes | _Footnote], record: Callable[[bytes], str], warnings: set[str],
+    *, html: bool, footnotes: set[int],
+) -> str:
     parts = []
     style = 0
-    for match in _TOKENS.finditer(raw):
-        token = match[0]
+    rendered_notes = set()
+    for token in tokens:
+        if isinstance(token, _Footnote):
+            content = _render_text(token.tokens, record, warnings, html=html, footnotes=footnotes).rstrip('\n')
+            number = token.number
+            if html:
+                anchor = f' id="footnote-{number}"' if number not in rendered_notes else ''
+                parts.append(f'<aside class="footnote"{anchor} role="doc-footnote">'
+                             f'<strong>[{number}]</strong>{content}</aside>')
+            else:
+                parts.append(f'\n[{number}] {content.lstrip()}\n')
+            rendered_notes.add(number)
+            continue
         code = token[0]
         if code == 31:
             parts.append(record(token.rstrip(b'\r\n')))
@@ -59,12 +117,21 @@ def _render_text(raw: bytes, record: Callable[[bytes], str], warnings: set[str],
             else:
                 warnings.add('Encountered an unknown or truncated escape sequence.')
         elif code == 24:
-            if len(token) == 4:
-                reference = f'[{token[3]}]'
-                parts.append(f'<sup title="Footnote body unavailable">{reference}</sup>' if html else reference)
-                warnings.add('Footnote references are shown. The note body format is unverified.')
+            native = _NOTE_REFERENCE.fullmatch(token)
+            if native:
+                number = int(native[1])
+            elif len(token) == 4:
+                number = token[3]
             else:
                 warnings.add('Encountered a truncated footnote reference.')
+                continue
+            if number not in footnotes:
+                warnings.add(f'Footnote {number} has no note body.')
+                parts.append(f'<sup title="Footnote body unavailable">[{number}]</sup>' if html else f'[{number}]')
+            elif html:
+                parts.append(f'<sup><a href="#footnote-{number}" role="doc-noteref">[{number}]</a></sup>')
+            else:
+                parts.append(f'[{number}]')
         elif code == 12:
             parts.append('<div class="page-break"></div>' if html else '\n')
         elif code == 11:
@@ -88,6 +155,7 @@ def _document_content(
 
     warnings: set[str] = set()
     margins: dict[int, str] = {}
+    tokens, footnotes = _collect_notes(data[header.end():], warnings)
 
     def unknown_record(record: bytes) -> str:
         warnings.add(f'Omitted unrecognised format record {record[1:2].hex() or "(empty)"}.')
@@ -98,7 +166,8 @@ def _document_content(
         if tag in (b'1', b'2'):
             # The fields are delimited by US. A bare # is the page number field.
             fields = [field for field in record[2:].split(b'\x1f') if field.strip() not in (b'', b'#')]
-            margins[int(tag)] = ' '.join(_render_text(field, unknown_record, warnings, html=html)
+            margins[int(tag)] = ' '.join(_render_text(_tokens(field), unknown_record, warnings,
+                                                      html=html, footnotes=footnotes)
                                          for field in fields)
         elif tag == b'8':
             match = _PICTURE.fullmatch(record[2:])
@@ -107,11 +176,11 @@ def _document_content(
                 return '<p>Unrecognised Sprite reference</p>' if html else ''
             if picture:
                 return picture(decode_riscos_latin1(match[1]), warnings)
-        elif tag not in (b'F', b'9'):
+        elif tag not in (b'F', b'9', b'R'):
             return unknown_record(record)
         return ''
 
-    body = _render_text(data[header.end():], handle_record, warnings, html=html)
+    body = _render_text(tokens, handle_record, warnings, html=html, footnotes=footnotes)
     return margins.get(1, ''), body, margins.get(2, ''), sorted(warnings)
 
 
@@ -147,8 +216,15 @@ def convert_document(
     return html, warnings
 
 
-def sprite_reference_paths(reference: str, document: PurePosixPath) -> tuple[PurePosixPath, ...]:
+def sprite_reference_paths(
+    reference: str, document: PurePosixPath, *, volume: str | None = None,
+) -> tuple[PurePosixPath, ...]:
     """Resolve a RISC OS picture name within a disc or archive's logical root."""
+    qualified = _ADFS_PICTURE_PATH.fullmatch(reference)
+    if qualified:
+        if not volume or qualified[1].casefold() != volume.casefold():
+            return ()
+        reference = qualified[2]
     components = reference.split('.')
     ascents = 0
     while ascents < len(components) and components[ascents] == '^':
@@ -157,6 +233,9 @@ def sprite_reference_paths(reference: str, document: PurePosixPath) -> tuple[Pur
     if (not parts or any(not part or part in ('^', '$', '@') or any(c in part for c in '/\\:') for part in parts)
             or ascents >= len(document.parts)):
         return ()
+
+    if qualified:
+        return () if ascents else (PurePosixPath(*parts),)
 
     relative = document.parents[ascents].joinpath(*parts)
     if ascents or document.parent == PurePosixPath('.'):

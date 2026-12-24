@@ -7,9 +7,9 @@ from tempfile import TemporaryDirectory
 from arcology_shared.onewp import convert_document, sprite_reference_paths
 
 
-def _find_sprite(reference: str, source: Path, root: Path) -> Path | None:
+def _find_sprite(reference: str, source: Path, root: Path, *, volume: str | None = None) -> Path | None:
     document = PurePosixPath(source.relative_to(root).as_posix())
-    for candidate in sprite_reference_paths(reference, document):
+    for candidate in sprite_reference_paths(reference, document, volume=volume):
         base = root
         components = candidate.parts
         for index, part in enumerate(components):
@@ -29,8 +29,8 @@ def _find_sprite(reference: str, source: Path, root: Path) -> Path | None:
     return None
 
 
-def _load_sprite(reference: str, source: Path, root: Path) -> bytes | None:
-    path = _find_sprite(reference, source, root)
+def _load_sprite(reference: str, source: Path, root: Path, *, volume: str | None = None) -> bytes | None:
+    path = _find_sprite(reference, source, root, volume=volume)
     if path is None:
         return None
     from .tools.images_acorn import convert_sprite
@@ -47,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('source', type=Path, help='Acorn 1st Word Plus document (&AF8)')
     parser.add_argument('output', type=Path, help='Output filename ending in .html or .pdf')
     parser.add_argument('--sprite-root', type=Path, help='Root of extracted disc for resolving Sprite references')
+    parser.add_argument('--sprite-volume', help='ADFS volume label to map to the Sprite root')
     args = parser.parse_args(argv)
     output_format = args.output.suffix.lower()
     if output_format not in ('.html', '.pdf'):
@@ -61,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         html, warnings = convert_document(
             source.read_bytes(), source.name,
-            lambda reference: _load_sprite(reference, source, root),
+            lambda reference: _load_sprite(reference, source, root, volume=args.sprite_volume),
         )
         if output_format == '.pdf':
             try:

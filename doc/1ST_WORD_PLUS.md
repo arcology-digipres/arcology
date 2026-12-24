@@ -33,6 +33,10 @@ python -m worker.arcworker.onewp \
     Disc/1WP_docs/Printtest,af8 Printtest.html --sprite-root Disc
 ```
 
+For an absolute reference such as `ADFS::1WP_Prog.$.!1stWord+.1wp_sprite`,
+pass `--sprite-volume 1WP_Prog` to map that volume name to the Sprite root.
+Arcology uses the current partition's label for documents at disc level.
+
 ## Format and rendering
 
 - **Text.** The common opening record is `0x1F` followed by fourteen decimal
@@ -42,6 +46,11 @@ python -m worker.arcworker.onewp \
   before reading document content. It retains the original text lines and
   style controls. It renders header and footer text once and approximates
   pagination, tab stops, margins, and formatting. [Acorn's RISC OS 3 User Guide, Appendix I](https://croz.co.uk/wp-content/uploads/2021/11/RISC-OS-3-User-Guide-Application-Guide-opt-1.pdf#page=268)
+- **Page setup.** The Release 2 reference fixture begins with
+  `0 66 01 03 04 05 800` (spaces added). The five pairs match paper length,
+  top-of-form, header, footer, and bottom-of-form in lines. Subtracting the
+  four margins from 66 gives the reported 53 lines per page. The trailing
+  settings remain unverified.
 - **Sprites and Draw.** The Release 2 manual describes external picture files
   and says Draw pictures cannot be imported. The original `Printtest` sample
   contains a standalone `0x1F 8` record followed by `000300002` and
@@ -50,13 +59,19 @@ python -m worker.arcworker.onewp \
   file at the record's position in the text, and shows a placeholder when the
   Sprite is unavailable. The numeric placement fields still need verification,
   so exact overlays and offsets are outside this renderer's layout support.
+  The two reference-fixture records carry `002300009` and `000700009`.
+  Their locations in the stream differ while the final digits match, so
+  those trailing digits do not give the absolute line on the page.
   [Release 2 manual, pp. 44–45](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=51)
-- **Footnotes.** The original application edits notes in separate windows and
-  places them at the bottom of the page. Acorn's closely related Fancy Text
-  print format describes a four-byte reference beginning with `0x18`. The
-  converter renders that reference as a superscript and reports the limitation.
-  The intact Arcology samples had no `0x18` records, so the native body
-  encoding remains unverified. `0x1F F` occurs even in documents without
-  references and appears to hold footnote separator settings.
+- **Footnotes.** The Release 2 fixture stores native references as
+  `0x18`, an ASCII pair such as `02,1`, and another `0x18`. The first
+  field matches the number of lines in the note, and the second identifies it.
+  The note text follows a `0x1F N` record with the matching number and three
+  four-digit fields. In this fixture those fields match the reference column,
+  document text line, and note length. A `0x1F E` record ends the block.
+  The converter links references to the recovered notes in HTML and includes
+  their text in indexing. Exact footnote separator and page-bottom positioning
+  are approximations. The shorter reference described in the Fancy Text
+  printing appendix still yields a superscript when its body is absent.
   [Release 2 manual, pp. 31–36](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=38)
   [Fancy Text appendix transcription](https://groups.google.com/g/comp.sys.acorn.programmer/c/m8ZtdeMJEJo)

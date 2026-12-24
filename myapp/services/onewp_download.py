@@ -71,6 +71,7 @@ def _sprite_loader(document):
         # Inconsistent archive metadata leaves no safe root for picture lookup.
         return None
     source = source.relative_to(prefix)
+    volume = None if document.parent_file_id else document.partition.label
     outputs = None
     restriction_cache = {}
     remaining_bytes = _MAX_PICTURE_BYTES
@@ -81,7 +82,7 @@ def _sprite_loader(document):
         if remaining_references <= 0 or remaining_bytes <= 0:
             return None
         remaining_references -= 1
-        for relative in sprite_reference_paths(reference, source):
+        for relative in sprite_reference_paths(reference, source, volume=volume):
             expected = (prefix / relative).as_posix().lower()
             matches = (ExtractedFile.query.filter_by(partition_id=document.partition_id,
                                                     parent_file_id=document.parent_file_id)
