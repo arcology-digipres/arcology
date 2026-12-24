@@ -224,14 +224,18 @@ def require_auth(permission: str = 'read_only'):
             # every single API call.  Only update if stale by >60 seconds.
             now = datetime.now(timezone.utc).replace(tzinfo=None)
             if not key.last_used_at or (now - key.last_used_at).total_seconds() > 60:
+                # Opening a savepoint flushes existing pending work. Let an
+                # error from that flush propagate before the bookkeeping guard.
+                savepoint = db.session.begin_nested()
                 try:
-                    with db.session.begin_nested():
+                    with savepoint:
                         key.last_used_at = now
                         db.session.flush()
                 except DBAPIError as exc:
                     # Only the bookkeeping savepoint is rolled back, so the
                     # handler keeps the original transaction's access mode.
-                    if getattr(exc.orig, 'sqlstate', None) != '25006':
+                    sqlstate = getattr(exc.orig, 'sqlstate', None) or getattr(exc.orig, 'pgcode', None)
+                    if sqlstate != '25006':
                         raise
                 else:
                     db.session.commit()
