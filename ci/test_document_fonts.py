@@ -175,16 +175,21 @@ class TestWorkerFontExtraction(unittest.TestCase):
         })
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            with patch.dict('worker.arcworker.analyses.images._DOCUMENT_TEXT_CONVERTERS',
-                            {ArtefactType.ACORN_IMPRESSION: convert}):
+            with (
+                patch.dict('worker.arcworker.analyses.images._DOCUMENT_TEXT_CONVERTERS',
+                           {ArtefactType.ACORN_IMPRESSION: convert}),
+                patch('worker.arcworker.analyses.images.render_document_pdf') as render_pdf,
+            ):
                 outputs, error, warnings = _convert_file_to_outputs(
                     worker, root / 'source,bc5', ArtefactType.ACORN_IMPRESSION, root, None, 'test',
                 )
         convert.assert_called_once_with(root / 'source,bc5', defer_font_scan=True)
+        render_pdf.assert_called_once_with(root / 'source,bc5', root / 'test_0_document.pdf', impression=True)
         scan.assert_called_once_with()
         self.assertIsNone(error)
         self.assertEqual(warnings, ['Impression font scan timed out.'])
-        [preview] = outputs
+        preview, pdf = outputs
+        self.assertEqual(pdf['type'], 'document_pdf')
         self.assertEqual(preview['text'], 'Impression preview')
         self.assertTrue(preview['font_scan_incomplete'])
 

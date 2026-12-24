@@ -844,7 +844,7 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
             continue
         for out in file_outputs:
             out['source_file'] = display_path
-            if out['type'] == 'document_pdf':
+            if out.get('type') == 'document_pdf':
                 out['source_file_id'] = file_data['id']
             if file_warnings:
                 out['warnings'] = file_warnings
