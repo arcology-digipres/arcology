@@ -63,15 +63,14 @@ Arcology uses the current partition's label for documents at disc level.
   Their stream positions differ while the trailing five digits match. In
   `1WpDoc2`, saved at the `HostFS::$` root, three paths under `PPJSite`
   use `00001` and three qualified `ADFS::1WP_Prog.$` paths use `00009`.
-  `1WpDoc3` and `1WpDoc4` preserve the same pictures while the document
-  moves from `HostFS::$` into `HostFS::$.foo`. Paths below `foo` lose their
-  `foo.` prefix and keep `00001`. Paths to sibling trees keep their text and
-  change from `00001` to `00002`. Qualified ADFS paths keep `00009`.
-  The converter uses the document directory for `00001` and the volume root
-  for `00002` when the document is one directory deep, as in `1WpDoc4` and
-  `Printtest`. The samples leave open whether `00002` counts parent
-  directories or selects the volume root for deeper documents. The graphic
-  overlay is still approximate.
+  `1WpDoc3`, `1WpDoc4`, and `1WpDoc5` preserve the same pictures while
+  the document moves from the HostFS volume root into `foo` and then
+  `foo.bar`. The five-digit value counts how many elements to remove from
+  the document pathname before appending the stored path. In `1WpDoc5`,
+  `00001 Tools22` resolves inside `foo.bar`, `00002 Tools` resolves inside
+  `foo`, and `00003 PPJSite.!PPJunior.Sprites` resolves from the root.
+  The converter applies the observed counts 1–3. Qualified ADFS paths carry
+  `00009` and name their own volume. The graphic overlay is still approximate.
   [Release 2 manual, pp. 44–45](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=51)
 - **Footnotes.** The Release 2 fixture stores native references as
   `0x18`, an ASCII pair such as `02,1`, and another `0x18`. The first

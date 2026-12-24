@@ -57,7 +57,7 @@ class TestOneWordPlus(unittest.TestCase):
         self.assertNotIn('PPJSite', text)
         self.assertIn('REF TWO[2]', text)
         self.assertIn('NOTE THREE ONLY', text)
-    def test_sprite_paths_are_rebased_when_document_moves_into_foo(self):
+    def test_sprite_paths_are_rebased_as_document_moves_deeper(self):
         expected = [
             'PenDTP/!PenDTP/!Sprites22',
             'foo/Tools', 'foo/bar/Tools22', 'foo/bar/baz/Sprites',
@@ -66,6 +66,7 @@ class TestOneWordPlus(unittest.TestCase):
         for filename, location in (
             ('1WpDoc3,af8', PurePosixPath('1WpDoc3')),
             ('1WpDoc4,af8', PurePosixPath('foo/1WpDoc4')),
+            ('1WpDoc5,af8', PurePosixPath('foo/bar/1WpDoc5')),
         ):
             with self.subTest(filename=filename):
                 resolved = []
@@ -79,6 +80,7 @@ class TestOneWordPlus(unittest.TestCase):
                 _, warnings = convert_document(data, filename, load_picture)
                 self.assertEqual(warnings, [])
                 self.assertEqual(resolved, expected)
+        self.assertEqual(sprite_reference_paths('Tools', PurePosixPath('foo/Doc'), origin=3), ())
 
     def test_text_styles_controls_and_html_escaping(self):
         data = _SETUP + (

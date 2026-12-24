@@ -234,18 +234,21 @@ def sprite_reference_paths(
     while ascents < len(components) and components[ascents] == '^':
         ascents += 1
     parts = components[ascents:]
-    if (not parts or any(not part or part in ('^', '$', '@') or any(c in part for c in '/\\:') for part in parts)
-            or ascents >= len(document.parts)):
+    if not parts or any(not part or part in ('^', '$', '@') or any(c in part for c in '/\\:') for part in parts):
         return ()
 
     if qualified:
         return () if ascents else (PurePosixPath(*parts),)
 
-    relative = document.parents[ascents].joinpath(*parts)
-    if ascents or origin == 1 or document.parent == PurePosixPath('.'):
+    if ascents or origin in (1, 2, 3):
+        # A recorded origin counts from the document pathname. The first
+        # step removes the filename, so one means the current directory.
+        steps_up = ascents if ascents else origin - 1
+        if steps_up >= len(document.parts):
+            return ()
+        return (document.parents[steps_up].joinpath(*parts),)
+
+    relative = document.parent.joinpath(*parts)
+    if document.parent == PurePosixPath('.'):
         return (relative,)
-    root = PurePosixPath(*parts)
-    if origin == 2 and len(document.parts) == 2:
-        # Printtest and 1WpDoc4 are one directory below the volume root.
-        return (root,)
-    return relative, root
+    return relative, PurePosixPath(*parts)
