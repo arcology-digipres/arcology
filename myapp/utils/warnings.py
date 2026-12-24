@@ -79,12 +79,14 @@ def install_warning_capture(report_to_sentry=False):
     def _showwarning(message, category, filename, lineno, file=None, line=None):
         _chained_showwarning(message, category, filename, lineno, file, line)
         if issubclass(category, _SURFACE_CATEGORIES):
-            # Message string carries the origin so the event is actionable even
-            # without scope APIs (which differ across sentry-sdk 1.x / 2.x).
-            sentry_sdk.capture_message(
-                f'{category.__name__}: {message} ({filename}:{lineno})',
-                level='warning',
-            )
+            try:
+                sentry_sdk.capture_message(
+                    f'{category.__name__}: {message} ({filename}:{lineno})',
+                    level='warning',
+                )
+            except Exception:
+                logging.getLogger(__name__).warning("Could not report warning to Sentry",
+                                                   exc_info=True)
 
     warnings.showwarning = _showwarning
 

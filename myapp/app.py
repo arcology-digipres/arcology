@@ -1,10 +1,12 @@
 
 import json
+import logging
 import os
 from urllib.parse import urlsplit
 from flask import Flask, g, render_template, request, url_for
 from flask_login import current_user
 from werkzeug.middleware.proxy_fix import ProxyFix
+from arcology_shared.telemetry import sentry_data_collection
 from .database import UserPermission
 from .extensions import bootstrap, csrf, db, login_manager, migrate
 from .utils.config import bool_config, parse_bool, parse_byte_size
@@ -308,30 +310,35 @@ def create_app(config_name=None):
             'pool_pre_ping': True,
         }
 
-    # Initialise Sentry
-    if 'SENTRY_DSN' in app.config:
-        import sentry_sdk
-        from sentry_sdk.integrations.flask import FlaskIntegration
-        from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
-        sentry_sdk.init(
+    sentry_ready = False
+    if app.config.get('SENTRY_DSN'):
+        try:
+            import sentry_sdk
+            from sentry_sdk.integrations.flask import FlaskIntegration
+            from sentry_sdk.integrations.logging import LoggingIntegration
+            from sentry_sdk.integrations.sqlalchemy import SqlalchemyIntegration
+            sentry_sdk.init(
                 dsn=app.config['SENTRY_DSN'],
-                integrations=[FlaskIntegration(), SqlalchemyIntegration()],
+                integrations=[
+                    FlaskIntegration(), SqlalchemyIntegration(),
+                    LoggingIntegration(level=None, breadcrumb_level=logging.INFO,
+                                       event_level=logging.ERROR),
+                ],
                 traces_sampler=build_traces_sampler(app.config),
-                # Off by default: profiling bills against a separate quota that
-                # had been fully consumed -- every profile was rejected on
-                # arrival for entire cycles, so the flame graphs cost CPU to
-                # build and were never delivered.  Opt back in explicitly.
-                profiles_sample_rate=app.config.get('SENTRY_PROFILES_SAMPLE_RATE', 0.0),
-                # Defaults on: Arcology is typically a private installation, and
-                # request/user detail is what makes an error report actionable.
-                # Turn off where the Sentry org is not as trusted as the app.
-                send_default_pii=bool_config('SENTRY_SEND_DEFAULT_PII', True, app=app),
-                )
+                profile_lifecycle='trace',
+                profile_session_sample_rate=app.config.get('SENTRY_PROFILES_SAMPLE_RATE', 0.0),
+                data_collection=sentry_data_collection(
+                    bool_config('SENTRY_SEND_DEFAULT_PII', True, app=app)),
+            )
+        except Exception:
+            app.logger.warning("Could not initialise web Sentry", exc_info=True)
+        else:
+            sentry_ready = True
 
     # Route Python warnings (notably SQLAlchemy's cartesian-product SAWarning)
     # into the logs unconditionally, and into Sentry as events when configured.
     from .utils.warnings import install_warning_capture
-    install_warning_capture(report_to_sentry='SENTRY_DSN' in app.config)
+    install_warning_capture(report_to_sentry=sentry_ready)
 
     # Initialise extensions
     db.init_app(app)
@@ -456,7 +463,6 @@ def create_app(config_name=None):
 
     # enable database logging (if enabled)
     if app.config.get('DEBUG_DB_LOG', False):
-        import logging
         from flask.logging import default_handler
         app.logger.warning('Warning - database logging enabled. This will spam the logs!')
         logging.getLogger('sqlalchemy.engine').setLevel(logging.INFO)

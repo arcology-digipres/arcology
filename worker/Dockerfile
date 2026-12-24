@@ -358,7 +358,7 @@ RUN python3 -m pip install --break-system-packages "weasyprint>=67" && \
     python3 -c 'from weasyprint import HTML; assert HTML(string="<p>PDF check</p>").write_pdf().startswith(b"%PDF-")'
 
 # Install Sentry SDK for error and performance reporting (optional; enabled by SENTRY_DSN env var).
-RUN python3 -m pip install --break-system-packages sentry-sdk
+RUN python3 -m pip install --break-system-packages 'sentry-sdk~=3.0.0'
 
 # Install py-tlsh for optional byte-level fuzzy hashing (near-duplicate file
 # detection).  Optional dependency — the code degrades gracefully if absent.
