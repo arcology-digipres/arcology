@@ -46,6 +46,15 @@ Arcology uses the current partition's label for documents at disc level.
   before reading document content. It retains the original text lines and
   style controls. It renders header and footer text once and approximates
   pagination, tab stops, margins, and formatting. [Acorn's RISC OS 3 User Guide, Appendix I](https://croz.co.uk/wp-content/uploads/2021/11/RISC-OS-3-User-Guide-Application-Guide-opt-1.pdf#page=268)
+- **Rulers.** A body ruler starts with `0x1F 9`. The positions of `[` and
+  `]` give its left and right columns. Regular tab stops are `0x7F` bytes
+  at the corresponding columns. A ruler using a dotted tab leader fills the
+  gaps with colons instead of periods. The three trailing digits hold pitch
+  (`0` Pica, `1` Elite, `2` Condensed, `3` Expanded), flags (the
+  fixture verifies `0` left ragged and `1` justified), and line spacing.
+  HTML records these settings and uses the line spacing. Existing text
+  spaces, dotted leaders, and line breaks are preserved.
+  [Release 2 manual, pp. 58–66](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=65)
 - **Page setup.** The Release 2 reference fixture begins with
   `0 66 01 03 04 05 800` (spaces added). The five pairs match paper length,
   top-of-form, header, footer, and bottom-of-form in lines. Subtracting the
@@ -55,7 +64,8 @@ Arcology uses the current partition's label for documents at disc level.
   and says Draw pictures cannot be imported. The original `Printtest` sample
   contains a standalone `0x1F 8` record followed by `000300002` and
   `1WP_pics.Testcard`. That name resolves to an ordinary `&FF9` Sprite file
-  on the same disc. The converter places the first Sprite from each referenced
+  on the same disc. Release 2 selects the first Sprite in a referenced file.
+  The converter places that Sprite from each referenced
   file at the record's position in the text, and shows a placeholder when the
   Sprite is unavailable. The reference fixture's `0023 00009` and
   `0007 00009` match horizontal character columns 23 and 7 in the editor.

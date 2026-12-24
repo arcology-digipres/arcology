@@ -11,6 +11,8 @@ from .riscos_text import decode_riscos_latin1
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 _HEADER = re.compile(rb'\x1f[0-9]{14}\r?\n')
 _PICTURE = re.compile(rb'([0-9]{4})([0-9]{5})([\x20-\x7e\x80-\xff]+)')
+_RULER = re.compile(rb'\x1f9( {0,160}\[[^\]\r\n]{0,160}\])([0-3])([0-9])([1-9])')
+_PITCHES = ('pica', 'elite', 'condensed', 'expanded')
 _NOTE_REFERENCE = re.compile(rb'\x18[0-9]{2,4},([0-9]{1,3})\x18')
 _NOTE_RECORD = re.compile(rb'\x1fN([0-9]{3}):[0-9]{12}')
 _ADFS_PICTURE_PATH = re.compile(r'ADFS::([^.]+)\.\$\.(.+)', re.IGNORECASE)
@@ -27,7 +29,8 @@ _WHITESPACE = {9: '\t', 10: '\n', 13: '\n', 25: '-', 28: ' ', 29: ' ', 30: ' '}
 _STYLE_SHEET = """
 @page { margin: 18mm }
 body { margin: 2rem auto; max-width: 90ch; padding: 0 1rem; color: #171717; }
-.text { white-space: pre-wrap; overflow-wrap: anywhere; font: 0.94rem/1.45 monospace; }
+.text { --onewp-leading: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.94rem/1.45 monospace; }
+.ruler { line-height: calc(var(--onewp-leading) * var(--onewp-line-spacing)); }
 .light { font-weight: 300; }
 header, footer { margin-block: 1rem; }
 .footnote { margin: 0.75em 0; break-inside: avoid; }
@@ -37,7 +40,7 @@ figure img { max-width: 100%; max-height: 220mm; object-fit: contain; }
 .page-break { border-top: 1px solid #bbb; margin-block: 1em; }
 @media print {
     body { margin: 0; padding: 0; }
-    .text { font-size: 9pt; line-height: 1.2; }
+    .text { --onewp-leading: 1.2; font-size: 9pt; line-height: 1.2; }
     .page-break { break-before: page; border: 0; margin: 0; }
 }
 """
@@ -88,12 +91,33 @@ def _styled_text(raw: bytes, style: int) -> str:
     return text
 
 
+def _ruler_start(record: bytes) -> str:
+    """Render the verified fields of a normal body ruler as HTML metadata."""
+    match = _RULER.fullmatch(record)
+    if not match:
+        return ''
+    scale, pitch_code, flags, spacing_code = match.groups()
+    pitch = _PITCHES[int(pitch_code)]
+    spacing = int(spacing_code)
+    leader = 'dots' if b':' in scale else 'spaces'
+    tabs = ','.join(str(col) for col, byte in enumerate(scale, 1) if byte == 0x7f)
+    justify = {b'0': 'off', b'1': 'on'}.get(flags)
+    justify_attr = f' data-justify="{justify}"' if justify else ''
+    return (
+        f'<div class="ruler" data-pitch="{pitch}" data-left-column="{scale.index(b"[") + 1}"'
+        f' data-ruler-length="{len(scale)}" data-tab-stops="{tabs}" data-tab-leader="{leader}"'
+        f' data-ruler-flags="{int(flags)}"{justify_attr} data-line-spacing="{spacing}"'
+        f' style="--onewp-line-spacing: {spacing}">'
+    )
+
+
 def _render_text(
     tokens: Iterable[bytes | _Footnote], record: Callable[[bytes], str], warnings: set[str],
-    *, html: bool, footnotes: set[int],
+    *, html: bool, footnotes: set[int], body_rulers: bool = False,
 ) -> str:
     parts = []
     style = 0
+    ruler_open = False
     rendered_notes = set()
     for token in tokens:
         if isinstance(token, _Footnote):
@@ -109,7 +133,15 @@ def _render_text(
             continue
         code = token[0]
         if code == 31:
-            parts.append(record(token.rstrip(b'\r\n')))
+            line = token.rstrip(b'\r\n')
+            if body_rulers and line.startswith(b'\x1f9'):
+                if ruler_open:
+                    parts.append('</div>')
+                ruler = _ruler_start(line)
+                ruler_open = bool(ruler)
+                parts.append(ruler)
+            else:
+                parts.append(record(line))
         elif code == 27:
             if len(token) == 2 and 0x80 <= token[1] <= 0xbf:
                 style = token[1] & 0x3f
@@ -144,6 +176,8 @@ def _render_text(
             parts.append(_styled_text(token, style) if html else decode_riscos_latin1(token))
         elif code != 127:
             warnings.add(f'Omitted unrecognised control byte 0x{code:02x}.')
+    if ruler_open:
+        parts.append('</div>')
     return ''.join(parts)
 
 
@@ -181,7 +215,7 @@ def _document_content(
             return unknown_record(record)
         return ''
 
-    body = _render_text(tokens, handle_record, warnings, html=html, footnotes=footnotes)
+    body = _render_text(tokens, handle_record, warnings, html=html, footnotes=footnotes, body_rulers=html)
     return margins.get(1, ''), body, margins.get(2, ''), sorted(warnings)
 
 

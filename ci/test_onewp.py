@@ -1,6 +1,7 @@
 """Regression tests for the standalone 1st Word Plus converter."""
 
 import unittest
+from html.parser import HTMLParser
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from arcology_shared.onewp import convert_text, sprite_reference_paths
@@ -95,12 +96,44 @@ class TestOneWordPlus(unittest.TestCase):
         self.assertIn('<title>&lt;Document&gt;</title>', html)
         self.assertIn('It’s a header', html)
         self.assertIn('Main <u><strong>&lt;&amp;&gt;</strong></u>', html)
-        self.assertIn('<div class="page-break"></div>Page two', html)
+        self.assertLess(html.index('<div class="page-break"></div>'), html.index('Page two'))
         self.assertIn('Footnote body unavailable">[2]</sup>.', html)
         self.assertIn('Finished.', html)
         self.assertNotIn(']011', html)
         self.assertNotIn('printer code', html)
         self.assertEqual(len(warnings), 2)
+
+    def test_exports_the_ruler_settings_in_untitled(self):
+        class Rulers(HTMLParser):
+            def __init__(self):
+                super().__init__()
+                self.records = []
+
+            def handle_starttag(self, tag, attrs):
+                settings = dict(attrs)
+                if tag == 'div' and settings.get('class') == 'ruler':
+                    self.records.append(settings)
+
+        data = (Path(__file__).parent / 'fixtures' / 'untitled,af8').read_bytes()
+        html, warnings = convert_document(data, 'Untitled')
+        self.assertEqual(warnings, [])
+        parsed = Rulers()
+        parsed.feed(html)
+        self.assertEqual(
+            [(r['data-pitch'], r['data-ruler-length'], r['data-justify'],
+              r['data-tab-leader'], r['data-line-spacing']) for r in parsed.records],
+            [
+                ('pica', '65', 'off', 'spaces', '1'),
+                ('expanded', '39', 'off', 'spaces', '1'),
+                ('pica', '65', 'off', 'spaces', '1'),
+                ('pica', '65', 'on', 'spaces', '1'),
+                ('pica', '65', 'off', 'dots', '1'),
+                ('pica', '62', 'off', 'spaces', '2'),
+            ],
+        )
+        self.assertTrue(parsed.records[0]['data-tab-stops'].startswith('6,11,16,'))
+        self.assertTrue(parsed.records[2]['data-tab-stops'].startswith('7,13,19,'))
+        self.assertEqual(parsed.records[-1]['style'], '--onewp-line-spacing: 2')
 
     def test_picture_record_renders_in_document_order(self):
         data = _SETUP + b'Before\n\x1f80003000021WP_pics.Testcard\nAfter\n'
