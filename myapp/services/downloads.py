@@ -238,6 +238,8 @@ def _output_file_restrictions(artefact):
             for key in ('filename', 'svg_filename'):
                 if out.get(key):
                     sources.setdefault(out[key], set()).add(out['source_file'])
+            if out.get('type') == 'document_pdf' and out.get('source_dependencies') and out.get('filename'):
+                sources[out['filename']].update(p for p in out['source_dependencies'] if isinstance(p, str))
             if out.get('type') == 'document_pdf' and out.get('source_directory') and partition_uuid:
                 directory = out['source_file'].rpartition('/')[0]
                 document_directories[out['filename']] = (partition_uuid, directory)

@@ -2749,7 +2749,6 @@ def _render_artefact_view(artefact):
         hashdb_mode=hashdb_mode,
         RestrictionType=RestrictionType,
         viewable_filenames=viewable_filenames,
-        is_onewp_file=is_onewp_file,
         failed_conversion_info=failed_conversion_info,
         has_converted_outputs=has_converted_outputs,
         module_info=module_info,

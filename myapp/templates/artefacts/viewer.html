@@ -176,7 +176,8 @@
 </div>
 {% endif %}
 {% for out in group.outputs if out.type == 'document_pdf' %}
-<a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=out.filename, download=out.name) }}"
+{% set pdf_url = url_for('myapp_blueprints_artefacts.download_file', uuid=out.source_file_uuid, format='pdf') if out.tool == 'onewp' and out.source_file_uuid else url_for('myapp_blueprints_artefacts.get_output_file', filename=out.filename, download=out.name) %}
+<a href="{{ pdf_url }}"
    class="btn btn-sm btn-outline-secondary mb-3">Download PDF</a>
 {% endfor %}
 {# ── Text outputs ── #}

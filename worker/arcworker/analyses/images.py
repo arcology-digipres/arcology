@@ -47,6 +47,7 @@ from ..tools.documents import _impression_source_path, _riscos_base
 from ..tools.images_acorn import drawfile_used_fonts
 from ..utils.paths import artefact_output_subdir
 from ._common import analysis_handler, iter_resolved_files, scan_partition_files
+from .onewp import append_onewp_pdf, onewp_sprite_catalogue, onewp_sprite_loader
 
 # Per-file timeout (seconds) for pure-Python conversion calls (spritefile,
 # DrawFileRender, PIL).  These libraries have no internal timeout; a
@@ -710,6 +711,10 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
                 f'Conversion failed for {artefact_type_str}: {error or "unknown error"}',
             )
             return
+        if artefact_type == ArtefactType.ACORN_1WP:
+            title, _ = parse_acorn_filename(artefact.get('original_filename') or input_path.name)
+            append_onewp_pdf(self, input_path, title, work_dir, output_subdir, analysis_uuid, 0,
+                             outputs, file_warnings)
         details = {
             'artefact_type': artefact_type_str,
             'outputs': outputs,
@@ -791,6 +796,7 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
     # Seed header lookup from the current batch, then lazily query partition
     # metadata for later conversion batches that contain only companions.
     impression_roots: dict[str, bool] = {}
+    onewp_sprites = None
     for file_data in scan.files:
         name = file_data.get('filename') or Path(file_data.get('path', '')).name
         if _is_impression_header(name):
@@ -844,10 +850,28 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
                 'warnings': file_warnings,
             })
             continue
+        if viewable_type == ArtefactType.ACORN_1WP:
+            dependencies = set()
+            try:
+                if onewp_sprites is None:
+                    onewp_sprites = onewp_sprite_catalogue(self, scan)
+                load_sprite = onewp_sprite_loader(self, scan, file_data, onewp_sprites, work_dir, dependencies)
+            except (RuntimeError, ValueError) as exc:
+                file_warnings.append(f'Could not resolve 1st Word Plus Sprites: {exc}')
+            else:
+                title, _ = parse_acorn_filename(file_data['filename'])
+                try:
+                    with _conversion_timeout(_PER_FILE_CONVERT_TIMEOUT, file_path.name):
+                        append_onewp_pdf(self, file_path, title, work_dir, output_subdir, analysis_uuid, file_index - 1,
+                                         file_outputs, file_warnings, load_sprite=load_sprite, dependencies=dependencies)
+                except _ConversionDeadlineExceeded as exc:
+                    file_warnings.append(str(exc))
         for out in file_outputs:
             out['source_file'] = display_path
             if out.get('type') == 'document_pdf':
                 out['source_file_id'] = file_data['id']
+                if out.get('tool') == 'onewp':
+                    out['source_file_uuid'] = file_data.get('uuid')
             if file_warnings:
                 out['warnings'] = file_warnings
         all_outputs.extend(file_outputs)
