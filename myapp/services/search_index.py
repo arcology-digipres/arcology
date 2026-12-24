@@ -297,30 +297,26 @@ def _link_transcode_blobs(
     def _link(path, file_size, sha256):
         if not path:
             return None, path
+        has_identity = file_size is not None and bool(sha256)
         blob = blobs_by_path.get(path) if blobs_by_path is not None else None
-        if blobs_by_path is None:
+        if blob is None and (blobs_by_path is None or not has_identity):
+            # Cache-hit entries may lack identity metadata. Recheck such
+            # misses in case another analysis registered the path.
             blob = OutputBlob.query.filter_by(storage_path=path).first()
-        if blob is None:
-            if file_size is None or not sha256:
-                # A cache-hit entry can lack identity metadata. Recheck a miss
-                # in case the path was registered after the batch lookup.
-                if blobs_by_path is not None:
-                    blob = OutputBlob.query.filter_by(storage_path=path).first()
+        if blob is None and has_identity:
+            try:
+                blob, created = get_or_create_blob(
+                    StorageDirectory.OUTPUTS, path, file_size, sha256)
+            except IntegrityError:
+                # A concurrent writer may have registered this path with a
+                # different hash after the batch lookup.
+                blob = OutputBlob.query.filter_by(storage_path=path).first()
+                if blob is None:
+                    raise
             else:
-                try:
-                    blob, created = get_or_create_blob(
-                        StorageDirectory.OUTPUTS, path, file_size, sha256)
-                except IntegrityError:
-                    # A concurrent writer may have registered this path with
-                    # a different hash after the batch lookup.
-                    blob = OutputBlob.query.filter_by(storage_path=path).first()
-                    if blob is None:
-                        raise
-                else:
-                    if blobs_by_path is not None and not created and blob.storage_path != path:
-                        # The exact path still takes precedence over a match
-                        # by content identity registered under another path.
-                        blob = OutputBlob.query.filter_by(storage_path=path).first() or blob
+                if blobs_by_path is not None and not created and blob.storage_path != path:
+                    # Preserve exact-path precedence over a content match.
+                    blob = OutputBlob.query.filter_by(storage_path=path).first() or blob
         if blob is None:
             return None, path
         if blobs_by_path is not None:
