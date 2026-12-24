@@ -12,7 +12,8 @@ MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 _HEADER = re.compile(rb'\x1f[0-9]{14}\r?\n')
 _PICTURE = re.compile(rb'([0-9]{4})([0-9]{5})([\x20-\x7e\x80-\xff]+)')
 _RULER = re.compile(rb'\x1f9( {0,160}\[[^\]\r\n]{0,160}\])([0-3])([0-9])([1-9])')
-_PITCHES = ('pica', 'elite', 'condensed', 'expanded')
+# Epson FX-80 spacing, with double-width Elite for 1WP's Expanded setting.
+_PITCHES = (('pica', 10), ('elite', 12), ('condensed', 17.16), ('expanded', 6))
 _NOTE_REFERENCE = re.compile(rb'\x18[0-9]{2,4},([0-9]{1,3})\x18')
 _NOTE_RECORD = re.compile(rb'\x1fN([0-9]{3}):[0-9]{12}')
 _NOTE_FORMAT = re.compile(rb'\x1fF[0-9]([0-9])([0-9])([0-9]{4})')
@@ -28,7 +29,7 @@ _TOKENS = re.compile(
 _STYLE_TAGS = ('strong', 'span class="light"', 'em', 'u', 'sup', 'sub')
 _WHITESPACE = {9: '\t', 10: '\n', 13: '\n', 25: '-', 28: ' ', 29: ' ', 30: ' '}
 _STYLE_SHEET = """
-@page { margin: 18mm }
+@page { size: Letter; margin: 0.5in 0.25in; }
 body { margin: 2rem auto; max-width: 90ch; padding: 0 1rem; color: #171717; }
 .text { --onewp-leading: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; font: 0.94rem/1.45 monospace; }
 .ruler { line-height: calc(var(--onewp-leading) * var(--onewp-line-spacing)); }
@@ -46,11 +47,28 @@ header, footer { margin-block: 1rem; }
     break-after: avoid;
 }
 figure { margin: 1rem 0; break-inside: avoid; white-space: normal; }
+figure[data-sprite-column] { margin-left: min(calc(var(--onewp-sprite-column) * 1ch), 65%); }
 figure img { max-width: 100%; max-height: 220mm; object-fit: contain; }
 .page-break { border-top: 1px solid #bbb; margin-block: 1em; }
 @media print {
     body { margin: 0; padding: 0; }
-    .text { --onewp-leading: 1.2; font-size: 9pt; line-height: 1.2; }
+    .text {
+        --onewp-leading: 1;
+        font: 12pt/12pt "Corpus", "Nimbus Mono PS", "Liberation Mono", "DejaVu Sans Mono", monospace;
+        font-variant-ligatures: none;
+        letter-spacing: calc(0.1in - 1ch);
+    }
+    .ruler:not([data-pitch="pica"]) {
+        width: calc(100% * var(--onewp-pitch-inverse));
+        transform: scaleX(var(--onewp-pitch-scale));
+        transform-origin: left top;
+    }
+    figure[data-sprite-column] { margin-left: min(calc(var(--onewp-sprite-column) * 0.1in), 65%); }
+    .ruler:not([data-pitch="pica"]) figure img {
+        max-width: calc(100% * var(--onewp-pitch-scale));
+        transform: scaleX(var(--onewp-pitch-inverse));
+        transform-origin: left top;
+    }
     .page-break { break-before: page; border: 0; margin: 0; }
 }
 """
@@ -107,17 +125,18 @@ def _ruler_start(record: bytes) -> str:
     if not match:
         return ''
     scale, pitch_code, flags, spacing_code = match.groups()
-    pitch = _PITCHES[int(pitch_code)]
+    pitch, cpi = _PITCHES[int(pitch_code)]
     spacing = int(spacing_code)
     leader = 'dots' if b':' in scale else 'spaces'
     tabs = ','.join(str(col) for col, byte in enumerate(scale, 1) if byte == 0x7f)
     justify = {b'0': 'off', b'1': 'on'}.get(flags)
     justify_attr = f' data-justify="{justify}"' if justify else ''
     return (
-        f'<div class="ruler" data-pitch="{pitch}" data-left-column="{scale.index(b"[") + 1}"'
+        f'<div class="ruler" data-pitch="{pitch}" data-cpi="{cpi:g}" data-left-column="{scale.index(b"[") + 1}"'
         f' data-ruler-length="{len(scale)}" data-tab-stops="{tabs}" data-tab-leader="{leader}"'
         f' data-ruler-flags="{int(flags)}"{justify_attr} data-line-spacing="{spacing}"'
-        f' style="--onewp-line-spacing: {spacing}">'
+        f' style="--onewp-line-spacing: {spacing}; --onewp-pitch-scale: {10 / cpi:.9f};'
+        f' --onewp-pitch-inverse: {cpi / 10:g}">'
     )
 
 
@@ -269,9 +288,7 @@ def convert_document(
             warnings.add(f'Could not render referenced Sprite {name!r}.')
             return f'<p>Sprite unavailable: {caption}</p>'
         uri = base64.b64encode(png).decode('ascii')
-        # Use the 1WP character column in the monospaced body. Keep the
-        # picture visible on narrow screens even when the column is far right.
-        return (f'<figure style="margin-left: {column}ch; margin-left: min({column}ch, 65%)">'
+        return (f'<figure data-sprite-column="{column}" style="--onewp-sprite-column: {column}">'
                 f'<img src="data:image/png;base64,{uri}" alt="{caption}">'
                 f'<figcaption>{caption}</figcaption></figure>')
 

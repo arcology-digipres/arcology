@@ -13,13 +13,23 @@ artefacts for text reanalysis, use `flask reanalyse --contains-format 1wp --dry-
 
 Run from the Arcology checkout in an environment with the worker's Python
 dependencies. For text-only HTML, `requests` is sufficient in a fresh virtual
-environment. PDF output also requires
-[WeasyPrint and its system dependencies](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html).
+environment. For the PDF print layout, use
+[WeasyPrint 67 or later and its system dependencies](https://doc.courtbouillon.org/weasyprint/stable/first_steps.html).
 
 ```sh
 python -m worker.arcworker.onewp 'Letter,af8' Letter.html
 python -m worker.arcworker.onewp 'Letter,af8' Letter.pdf
 ```
+
+The print stylesheet uses US Letter with an eight-inch print area and a
+six-lines-per-inch baseline grid. It prefers the fixed-pitch Corpus face
+available with the worker's RISC OS fonts, with Courier-style and generic
+monospace fallbacks. Character advances follow Epson FX-80 pitches of
+10, 12, 17.16, and 6 CPI for Pica, Elite, Condensed, and Expanded. Horizontal
+scaling keeps the text height and the Sprite aspect ratio independent of
+pitch. The browser view retains a uniform screen pitch, as in 1WP.
+[Release 2 manual, pp. 63–64](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=70)
+[Epson FX-80 pitch table](https://files.support.epson.com/pdf/fx80__/fx80__uv.pdf#page=77)
 
 To include pictures, install Pillow and make the `spritefile` module from
 [Arcology's drawfile-render revision](https://github.com/arcology-digipres/drawfile-render/tree/5d23499441f710b7eb7c0bf867a5c05a42c76eff)

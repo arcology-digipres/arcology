@@ -15,9 +15,9 @@ class TestOneWordPlus(unittest.TestCase):
         data = (Path(__file__).parent / 'fixtures' / '1WpDoc,af8').read_bytes()
         html, warnings = convert_document(data, 'Release 2 fixture', lambda name, origin: name.encode())
         self.assertEqual(warnings, [])
-        self.assertEqual(html.count('<figure style='), 2)
-        self.assertLess(html.index('margin-left: 23ch'), html.index('margin-left: 7ch'))
-        self.assertGreater(html.index('margin-left: 23ch'), html.index('<div class="page-break">'))
+        self.assertEqual(html.count('<figure data-sprite-column='), 2)
+        self.assertLess(html.index('data-sprite-column="23"'), html.index('data-sprite-column="7"'))
+        self.assertGreater(html.index('data-sprite-column="23"'), html.index('<div class="page-break">'))
         for n in range(1, 4):
             self.assertIn(f'href="#footnote-{n}" role="doc-noteref"', html)
             self.assertIn(f'id="footnote-{n}" role="doc-footnote"', html)
@@ -66,8 +66,8 @@ class TestOneWordPlus(unittest.TestCase):
             'ADFS::1WP_Prog.$.!1stWord+.1wp_sprite',
             'ADFS::1WP_Prog.$.!1stWord+.1wp_sprite',
         ])
-        self.assertIn('margin-left: 19ch', html)
-        self.assertIn('margin-left: 12ch', html)
+        self.assertIn('data-sprite-column="19"', html)
+        self.assertIn('data-sprite-column="12"', html)
         text, warnings = convert_text(data)
         self.assertEqual(warnings, [])
         self.assertNotIn('PPJSite', text)
@@ -148,12 +148,45 @@ class TestOneWordPlus(unittest.TestCase):
         )
         self.assertTrue(parsed.records[0]['data-tab-stops'].startswith('6,11,16,'))
         self.assertTrue(parsed.records[2]['data-tab-stops'].startswith('7,13,19,'))
-        self.assertEqual(parsed.records[-1]['style'], '--onewp-line-spacing: 2')
+        self.assertIn('--onewp-line-spacing: 2;', parsed.records[-1]['style'])
+
+    def test_print_font_advances_follow_all_four_printer_pitches(self):
+        try:
+            from weasyprint import HTML
+        except (ImportError, OSError):
+            self.skipTest('WeasyPrint is an optional PDF dependency')
+
+        glyphs = 'M0W1' * 9
+        data = _SETUP + b''.join(
+            b'\x1f9[.........................]' + bytes([48 + pitch]) + b'01\n' + glyphs.encode() + b'\n'
+            for pitch in range(4)
+        )
+        html, warnings = convert_document(data, 'Pitch proof')
+        self.assertEqual(warnings, [])
+
+        document = HTML(string=html).render()
+        # WeasyPrint calculates the ruler transform matrices while drawing.
+        document.write_pdf()
+        page, = document.pages
+        self.assertEqual((page.width, page.height), (8.5 * 96, 11 * 96))
+        rulers = [
+            box for box in page._page_box.descendants()
+            if box.__class__.__name__ == 'BlockBox' and box.element is not None
+            and box.element.get('class') == 'ruler'
+        ]
+        self.assertEqual(len(rulers), 4)
+        for ruler, expected in zip(rulers, (10, 12, 17.16, 6), strict=True):
+            line = next(box for box in ruler.children if box.__class__.__name__ == 'LineBox')
+            run = next(box for box in ruler.descendants() if getattr(box, 'text', '') == glyphs)
+            scale = ruler.transformation_matrix[0][0] if ruler.transformation_matrix is not None else 1
+            cpi = len(glyphs) * 96 / (run.width * scale)
+            self.assertAlmostEqual(cpi, expected, delta=0.015)
+            self.assertAlmostEqual(line.height, 16)  # 96 CSS pixels per inch at six lines per inch
 
     def test_picture_record_renders_in_document_order(self):
         data = _SETUP + b'Before\n\x1f80003000021WP_pics.Testcard\nAfter\n'
         html, warnings = convert_document(data, 'Example', lambda name, origin: name.encode())
-        self.assertLess(html.index('Before'), html.index('<figure style='))
+        self.assertLess(html.index('Before'), html.index('<figure data-sprite-column='))
         self.assertLess(html.index('</figure>'), html.index('After'))
         self.assertIn('data:image/png;base64,MVdQX3BpY3MuVGVzdGNhcmQ=', html)
         self.assertEqual(warnings, [])
