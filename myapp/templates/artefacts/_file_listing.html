@@ -171,7 +171,7 @@
                                 {% if file.has_file_content %}
                                 {# Effective restrictions = direct on this file + inherited from ancestor archives #}
                                 {% set _eff_restr = file.restrictions + file_inherited_restrictions.get(file.id, []) %}
-                                {{ file_download_icon(file.uuid, artefact, _eff_restr, include_html=is_onewp_file(file)) }}
+                                {{ file_download_icon(file.uuid, artefact, _eff_restr) }}
                                 {# ── Restriction badges (direct only; inherited shown via ancestor's own badge) ── #}
                                 {% if file.restrictions %}
                                   {% for r in file.restrictions %}
@@ -205,7 +205,8 @@
                                 {% endif %}
                                 {% set pdf = downloadable_pdfs.get(file.id) %}
                                 {% if pdf %}
-                                <a href="{{ url_for('myapp_blueprints_artefacts.get_output_file', filename=pdf.filename, download=pdf.name) }}"
+                                {% set pdf_url = url_for('myapp_blueprints_artefacts.download_file', uuid=file.uuid, format='pdf') if pdf.tool == 'onewp' else url_for('myapp_blueprints_artefacts.get_output_file', filename=pdf.filename, download=pdf.name) %}
+                                <a href="{{ pdf_url }}"
                                    class="text-muted ms-1" title="Download PDF">PDF</a>
                                 {% endif %}
                                 {% if file.path in viewable_filenames %}

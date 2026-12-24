@@ -329,7 +329,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 		default-jre \
 		antiword catdoc poppler-utils unrtf \
 		ffmpeg \
-		libcairo2 libfontconfig1 fontconfig python3-cairo python3-cairocffi python3-pillow python3-weasyprint \
+		libcairo2 libfontconfig1 fontconfig python3-cairo python3-cairocffi python3-pillow python3-weasyprint libharfbuzz-subset0 \
 		imagemagick \
 		fonts-freefont-ttf \
 		scour
@@ -351,6 +351,9 @@ RUN python3 -m pip install --break-system-packages \
 ARG TECHWRITER_VERSION=3ca978e987e2dff04acd4a963ad1623360265b0b
 RUN python3 -m pip install --break-system-packages \
 	"https://codeload.github.com/arcology-digipres/dboddie-techwriter/tar.gz/${TECHWRITER_VERSION}"
+
+# Use the print CSS features needed by the 1st Word Plus PDF renderer.
+RUN python3 -m pip install --break-system-packages "weasyprint>=67"
 
 # Install Sentry SDK for error and performance reporting (optional; enabled by SENTRY_DSN env var).
 RUN python3 -m pip install --break-system-packages sentry-sdk

@@ -1,6 +1,5 @@
-"""The file list offers both the original 1WP file and a gated HTML export."""
+"""The file list offers both the original 1WP file and a gated PDF export."""
 
-import base64
 import json
 import os
 import unittest
@@ -27,9 +26,9 @@ from myapp.database import (
 os.environ.setdefault('SQLALCHEMY_DATABASE_URI', 'sqlite:///:memory:')
 os.environ.setdefault('SECRET_KEY', 'ci-onewp-download-test-secret-key')
 
+_PDF = b'%PDF-1.7\nFixture PDF\n'
 _DOC = (b'\x1f06601030305800\n\x1f9[....]011\n'
         b'Graphics test\n\x1f80003000021WP_pics.Testcard\nExpected text\n')
-_PNG = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jV34AAAAASUVORK5CYII=')
 
 
 class TestOneWordPlusDownload(unittest.TestCase):
@@ -70,29 +69,31 @@ class TestOneWordPlusDownload(unittest.TestCase):
         layout = f'{item.uuid}/{artefact.uuid}'
         extraction = layout + '/extraction'
         self.extraction_dir = outputs / extraction
-        sprite_output = layout + '/testcard.png'
+        pdf_output = layout + '/test_0_onewp.pdf'
         path = outputs / extraction / (document.path + ',af8')
         path.parent.mkdir(parents=True)
         path.write_bytes(_DOC)
-        (outputs / sprite_output).write_bytes(_PNG)
+        (outputs / pdf_output).write_bytes(_PDF)
         db.session.add_all([
             Analysis(artefact_id=artefact.id, analysis_type=AnalysisType.FILE_EXTRACTION,
                      status=AnalysisStatus.COMPLETED, success=True, output_path=extraction),
             Analysis(artefact_id=artefact.id, analysis_type=AnalysisType.FORMAT_CONVERT,
                      status=AnalysisStatus.COMPLETED, success=True,
-                     hints=json.dumps({'partition_uuid': partition.uuid}),
-                     details=json.dumps({'outputs': [
-                         {'type': 'image', 'tool': 'spritefile', 'source_file': sprite.path, 'filename': sprite_output},
+                     details=json.dumps({'partition_uuid': partition.uuid, 'outputs': [
+                         {'type': 'document_pdf', 'tool': 'onewp', 'name': 'Printtest.pdf', 'filename': pdf_output,
+                          'source_file': document.path, 'source_file_id': document.id, 'source_file_uuid': document.uuid,
+                          'source_dependencies': [sprite.path]},
                      ]})),
         ])
         db.session.commit()
         with self.app.test_request_context():
             self.original = url_for('myapp_blueprints_artefacts.download_file', uuid=document.uuid)
-            self.export = url_for('myapp_blueprints_artefacts.download_file', uuid=document.uuid, format='html')
+            self.export = url_for('myapp_blueprints_artefacts.download_file', uuid=document.uuid, format='pdf')
+            self.saved_pdf = url_for('myapp_blueprints_artefacts.get_output_file', filename=pdf_output)
             self.file_list = url_for('myapp_blueprints_artefacts.view', item_id=item.uuid, artefact_id=artefact.uuid,
                                      path='1WP_docs/')
 
-    def test_file_list_downloads_original_and_html_with_existing_sprite(self):
+    def test_file_list_downloads_original_and_saved_pdf(self):
         with self.client.get(self.file_list, follow_redirects=True) as listing:
             self.assertEqual(listing.status_code, 200)
             self.assertIn(f'href="{self.original}"'.encode(), listing.data)
@@ -100,35 +101,50 @@ class TestOneWordPlusDownload(unittest.TestCase):
         with self.client.get(self.original) as original:
             self.assertEqual(original.status_code, 200)
             self.assertEqual(original.data, _DOC)
-        with self.client.get(self.export) as html:
-            self.assertEqual(html.status_code, 200)
-            self.assertIn('attachment; filename=Printtest.html', html.headers['Content-Disposition'])
-            self.assertIn('Expected text', html.text)
-            self.assertIn('data:image/png;base64,' + base64.b64encode(_PNG).decode(), html.text)
+        with self.client.get(self.export) as pdf:
+            self.assertEqual(pdf.status_code, 200)
+            self.assertEqual(pdf.mimetype, 'application/pdf')
+            self.assertEqual(pdf.headers['Content-Disposition'], 'attachment; filename=Printtest.pdf')
+            self.assertTrue(pdf.cache_control.no_store)
+            self.assertEqual(pdf.data, _PDF)
+        with self.client.get(self.original + '?format=html') as old_link:
+            self.assertEqual(old_link.status_code, 308)
+            self.assertEqual(old_link.location, self.export)
 
-    def test_file_and_sprite_restrictions(self):
+    def test_missing_pdf_leaves_the_original_downloadable(self):
+        db.session.query(Analysis).filter_by(analysis_type=AnalysisType.FORMAT_CONVERT).delete()
+        db.session.commit()
+        with self.client.get(self.export) as pdf:
+            self.assertEqual(pdf.status_code, 404)
+        with self.client.get(self.original) as original:
+            self.assertEqual(original.data, _DOC)
+
+    def test_restricted_sprite_blocks_pdf_at_both_download_urls(self):
         db.session.add(ExtractedFileRestriction(extracted_file_id=self.sprite_id,
                                                restriction_type=RestrictionType.COPYRIGHT))
         db.session.commit()
-        with self.client.get(self.export) as html:
-            self.assertEqual(html.status_code, 200)
-            self.assertIn('Sprite unavailable', html.text)
-            self.assertNotIn('data:image/png', html.text)
+        for url in (self.export, self.saved_pdf):
+            with self.client.get(url) as pdf:
+                self.assertEqual(pdf.status_code, 403)
+        with self.client.get(self.file_list, follow_redirects=True) as listing:
+            self.assertNotIn(f'href="{self.export}"', listing.text)
+        with self.client.get(self.original) as original:
+            self.assertEqual(original.data, _DOC)
 
+    def test_restricted_document_blocks_original_and_pdf(self):
         db.session.add(ExtractedFileRestriction(extracted_file_id=self.document_id,
                                                restriction_type=RestrictionType.COPYRIGHT))
         db.session.commit()
         for url in (self.original, self.export):
             with self.client.get(url) as blocked:
                 self.assertEqual(blocked.status_code, 302)
-                self.assertNotIn('Expected text', blocked.text)
 
-    def test_per_artefact_grant_exposes_both_confirmed_downloads(self):
+    def _grant_copyright_bypass_for(self, file_id):
         user = User(username='reader', password_hash='unused')
         db.session.add(user)
         db.session.flush()
         db.session.add_all([
-            ExtractedFileRestriction(extracted_file_id=self.document_id, restriction_type=RestrictionType.COPYRIGHT),
+            ExtractedFileRestriction(extracted_file_id=file_id, restriction_type=RestrictionType.COPYRIGHT),
             UserArtefactBypass(user_id=user.id, artefact_id=self.artefact_id, restriction_type=RestrictionType.COPYRIGHT),
         ])
         db.session.commit()
@@ -136,18 +152,30 @@ class TestOneWordPlusDownload(unittest.TestCase):
             session['_user_id'] = str(user.id)
             session['_fresh'] = True
 
+    def test_restricted_sprite_requires_confirmation_even_with_a_bypass(self):
+        self._grant_copyright_bypass_for(self.sprite_id)
+        confirmed = self.export + '&confirm_bypass=1'
+        with self.client.get(self.export) as response:
+            self.assertEqual(response.status_code, 403)
+            self.assertIn('Confirm PDF download', response.text)
+            self.assertIn(f'href="{escape(confirmed)}"', response.text)
+        with self.client.get(confirmed) as response:
+            self.assertEqual(response.data, _PDF)
+
+    def test_per_artefact_grant_exposes_both_confirmed_downloads(self):
+        self._grant_copyright_bypass_for(self.document_id)
         original = self.original + '?confirm_bypass=1'
-        html = self.export + '&confirm_bypass=1'
+        pdf = self.export + '&confirm_bypass=1'
         with self.client.get(self.file_list, follow_redirects=True) as listing:
             self.assertEqual(listing.status_code, 200)
-            for url in (original, html):
+            for url in (original, self.export):
                 self.assertIn(f'href="{escape(url)}"', listing.text)
         with self.client.get(self.export) as blocked:
             self.assertEqual(blocked.status_code, 302)
         with self.client.get(original) as response:
             self.assertEqual(response.data, _DOC)
-        with self.client.get(html) as response:
-            self.assertIn('Expected text', response.text)
+        with self.client.get(pdf) as response:
+            self.assertEqual(response.data, _PDF)
 
     def test_impression_and_techwriter_file_list_downloads_originals(self):
         for name, filetype in (('Impression', 'bc5'), ('Directory/!DocData', 'd87'), ('TechWriter', 'd01')):
@@ -169,7 +197,7 @@ class TestOneWordPlusDownload(unittest.TestCase):
                 with self.client.get(file_list, follow_redirects=True) as listing:
                     self.assertEqual(listing.status_code, 200)
                     self.assertIn(f'href="{original}"', listing.text)
-                    self.assertNotIn(f'href="{original}?format=html"', listing.text)
+                    self.assertNotIn(f'href="{original}?format=pdf"', listing.text)
                 with self.client.get(original) as response:
                     self.assertEqual(response.status_code, 200)
                     self.assertEqual(response.data, data)

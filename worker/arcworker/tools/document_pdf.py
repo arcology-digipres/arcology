@@ -3,6 +3,7 @@
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import arcology_shared.onewp_pdf
 
 _MAX_RENDER_BYTES = 64 * 1024 * 1024
 
@@ -43,6 +44,20 @@ def render_document_pdf(source: Path, destination: Path, *, impression: bool) ->
                         text.write(decode_riscos_latin1(chunk))
             _run_renderer([sys.executable, str(Path(__file__).resolve()),
                            str(directory / 'utf8-document.html'), str(directory / 'utf8-document.css'), str(pdf)], directory)
+        with pdf.open('rb') as stream:
+            if stream.read(5) != b'%PDF-':
+                raise ValueError('The renderer returned an invalid PDF')
+        pdf.replace(destination)
+
+
+def render_onewp_pdf(html: str, destination: Path) -> None:
+    """Render a 1st Word Plus PDF in the worker's write sandbox."""
+    with TemporaryDirectory(dir=destination.parent, prefix='onewp-pdf-') as tmp:
+        directory = Path(tmp)
+        source = directory / 'document.html'
+        pdf = directory / 'document.pdf'
+        source.write_text(html, encoding='utf-8')
+        _run_renderer([sys.executable, str(arcology_shared.onewp_pdf.__file__), str(source), str(pdf)], directory)
         with pdf.open('rb') as stream:
             if stream.read(5) != b'%PDF-':
                 raise ValueError('The renderer returned an invalid PDF')

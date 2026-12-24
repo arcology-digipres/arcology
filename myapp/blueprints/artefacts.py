@@ -92,7 +92,7 @@ from ..services.hash_rescan import (
     queue_product_recognition_for_partitions,
     rescan_hashes_for_artefact,
 )
-from ..services.onewp_download import is_onewp_file, serve_onewp_html
+from ..services.onewp_download import is_onewp_file, serve_onewp_pdf
 from ..services.recovery_reports import recovery_sources
 from ..services.restrictions import (
     analysis_details_blocked_for,
@@ -2749,7 +2749,6 @@ def _render_artefact_view(artefact):
         hashdb_mode=hashdb_mode,
         RestrictionType=RestrictionType,
         viewable_filenames=viewable_filenames,
-        is_onewp_file=is_onewp_file,
         failed_conversion_info=failed_conversion_info,
         has_converted_outputs=has_converted_outputs,
         module_info=module_info,
@@ -3696,8 +3695,14 @@ def download_file(uuid):
     if restriction_redirect:
         return restriction_redirect
 
-    if request.args.get('format') == 'html':
-        return serve_onewp_html(ef)
+    output_format = request.args.get('format')
+    if output_format == 'pdf':
+        return serve_onewp_pdf(ef)
+    if output_format == 'html':
+        if not is_onewp_file(ef):
+            abort(404)
+        return redirect(url_for(f'{ROUTENAME}.download_file', uuid=uuid, format='pdf',
+                                confirm_bypass=request.args.get('confirm_bypass')), code=308)
 
     response = serve_extracted_file(ef)
     if response is None:

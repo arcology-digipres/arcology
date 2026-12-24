@@ -5,6 +5,7 @@ import sys
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from arcology_shared.onewp import MAX_DOCUMENT_BYTES, convert_document, sprite_reference_paths
+from arcology_shared.onewp_pdf import render_pdf
 
 
 def _find_sprite(
@@ -71,11 +72,7 @@ def main(argv: list[str] | None = None) -> int:
             lambda reference, origin: _load_sprite(reference, source, root, origin=origin, volume=args.sprite_volume),
         )
         if output_format == '.pdf':
-            try:
-                from weasyprint import HTML
-            except ImportError as exc:
-                raise ValueError('PDF output requires WeasyPrint.') from exc
-            args.output.write_bytes(HTML(string=html).write_pdf())
+            args.output.write_bytes(render_pdf(html))
         else:
             args.output.write_text(html, encoding='utf-8')
     except (OSError, ValueError) as exc:

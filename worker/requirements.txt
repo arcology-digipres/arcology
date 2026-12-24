@@ -23,4 +23,4 @@ Pillow
 numpy
 boto3
 cairocffi
-weasyprint>=62
+weasyprint>=67
