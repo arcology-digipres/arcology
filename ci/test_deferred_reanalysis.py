@@ -239,6 +239,68 @@ class TestApplyDeferredReset(_DeferredBase):
                           {a.analysis_type for a in replacements})
             self.assertTrue(all(a.priority == ANALYSIS_PRIORITY_LOW for a in replacements))
 
+    def test_reset_removes_orphaned_blob_and_keeps_shared_blob(self):
+        from pathlib import Path
+        from arcology_shared.enums import ArtefactType
+        from myapp.database import Artefact, OutputBlob, StorageDirectory
+        from myapp.services.artefact_lifecycle import queue_deferred_reanalysis
+
+        with self.app.app_context():
+            ids = self._make_tree()
+            root = self.db.session.get(Artefact, ids['root_id'])
+            derived = self.db.session.get(Artefact, ids['derived_id'])
+            orphan = OutputBlob(storage_path='orphan.scp', file_size=1, sha256='a' * 64)
+            shared = OutputBlob(storage_path='shared.scp', file_size=1, sha256='b' * 64)
+            derived.output_blob = orphan
+
+            for label, parent_id in [('Shared child', root.id), ('Surviving artefact', None)]:
+                self.db.session.add(Artefact(
+                    item_id=root.item_id, label=label, artefact_type=ArtefactType.SCP,
+                    original_filename=f'{label}.scp', storage_path=f'{label}.scp',
+                    storage_directory=StorageDirectory.OUTPUTS,
+                    parent_artefact_id=parent_id, output_blob=shared,
+                ))
+            self.db.session.flush()
+            orphan_id, shared_id = orphan.id, shared.id
+
+            source = Path(self.tmpdir) / 'blob-source'
+            source.write_bytes(b'x')
+            storage = self.app.storage
+            for name in ('orphan.scp', 'shared.scp'):
+                storage.put(f'outputs/{name}', source)
+
+            queue_deferred_reanalysis(root)
+            self._claim_and_apply(ids)
+
+            self.assertIsNone(self.db.session.get(OutputBlob, orphan_id))
+            self.assertFalse(storage.exists('outputs/orphan.scp'))
+            self.assertIsNotNone(self.db.session.get(OutputBlob, shared_id))
+            self.assertTrue(storage.exists('outputs/shared.scp'))
+
+    def test_database_delete_failure_preserves_derived_file(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from myapp.database import Artefact
+        from myapp.services.artefact_lifecycle import reset_artefact_for_reanalysis
+
+        with self.app.app_context():
+            ids = self._make_tree()
+            root = self.db.session.get(Artefact, ids['root_id'])
+            derived = self.db.session.get(Artefact, ids['derived_id'])
+            source = Path(self.tmpdir) / 'derived-source'
+            source.write_bytes(b'derived')
+            key = f'outputs/{derived.storage_path}'
+            self.app.storage.put(key, source)
+
+            with patch('myapp.services.artefact_lifecycle.bulk_delete_artefacts',
+                       side_effect=RuntimeError('database delete failed')):
+                with self.assertRaisesRegex(RuntimeError, 'database delete failed'):
+                    reset_artefact_for_reanalysis(root)
+            self.db.session.rollback()
+
+            self.assertIsNotNone(self.db.session.get(Artefact, ids['derived_id']))
+            self.assertTrue(self.app.storage.exists(key))
+
     def test_reset_is_idempotent(self):
         """A second apply (after a stale re-claim) must not re-run the reset and
         delete the freshly queued replacement analyses."""

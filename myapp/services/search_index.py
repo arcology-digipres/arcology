@@ -24,6 +24,7 @@ transaction that records the analysis status.
 import json
 from flask import current_app
 from sqlalchemy import or_, text
+from sqlalchemy.exc import IntegrityError
 from arcology_shared.enums import AnalysisType
 from ..database import (
     Analysis,
@@ -178,6 +179,7 @@ def handle_replay_movies(analysis: Analysis, details: dict,
     the path_prefix / full_rebuild race-avoidance rationale).
     """
     path_prefix = details.get('path_prefix', '')
+    movies = details.get('movies', [])
 
     if full_rebuild:
         ReplayMovie.query.filter_by(artefact_id=analysis.artefact_id).delete()
@@ -186,7 +188,7 @@ def handle_replay_movies(analysis: Analysis, details: dict,
             ReplayMovie.artefact_id == analysis.artefact_id,
             ReplayMovie.file_path.like(path_prefix + '/%'),
         ).delete(synchronize_session=False)
-    elif details.get('movies'):
+    elif movies:
         ReplayMovie.query.filter_by(artefact_id=analysis.artefact_id).delete()
 
     _title_max = ReplayMovie.__table__.c.title.type.length
@@ -202,7 +204,8 @@ def handle_replay_movies(analysis: Analysis, details: dict,
             return None
         return value[:limit]
 
-    for mov in details.get('movies', []):
+    blobs_by_path = _transcode_blobs_by_path(movies, _path_max)
+    for mov in movies:
         file_path = mov.get('file_path', '')
         if file_path and len(file_path) > _path_max:
             current_app.logger.warning(
@@ -212,7 +215,7 @@ def handle_replay_movies(analysis: Analysis, details: dict,
         # Transcode outputs are present only for movies that transcoded
         # successfully; a parse-only/failed-transcode entry leaves them None.
         mp4_blob_id, poster_blob_id, mp4_path, poster_path = \
-            _link_transcode_blobs(mov)
+            _link_transcode_blobs(mov, blobs_by_path)
         # ARMovie titles may legitimately be empty — index the row regardless.
         db.session.add(ReplayMovie(
             artefact_id=analysis.artefact_id,
@@ -240,8 +243,31 @@ def handle_replay_movies(analysis: Analysis, details: dict,
         ))
 
 
+def _transcode_blobs_by_path(entries, file_path_limit):
+    """Preload existing outputs for the entries the indexer will accept."""
+    paths = set()
+    for entry in entries:
+        if not entry.get('input_sha256') or len(entry.get('file_path') or '') > file_path_limit:
+            continue
+        paths.update(path for path in (
+            entry.get('mp4_output_path'), entry.get('poster_path')
+        ) if path)
+
+    paths = sorted(paths)
+    blobs = {}
+    for start in range(0, len(paths), 500):
+        batch = paths[start:start + 500]
+        blobs.update(
+            (blob.storage_path, blob)
+            for blob in db.session.scalars(
+                db.select(OutputBlob).where(OutputBlob.storage_path.in_(batch))
+            )
+        )
+    return blobs
+
+
 def _link_transcode_blobs(
-    entry: dict,
+    entry: dict, blobs_by_path: dict[str, OutputBlob] | None = None,
 ) -> tuple[int | None, int | None, str | None, str | None]:
     """Return ``(mp4_blob_id, poster_blob_id, mp4_path, poster_path)``.
 
@@ -271,12 +297,30 @@ def _link_transcode_blobs(
     def _link(path, file_size, sha256):
         if not path:
             return None, path
-        blob = OutputBlob.query.filter_by(storage_path=path).first()
-        if blob is None and file_size is not None and sha256:
-            blob, _ = get_or_create_blob(
-                StorageDirectory.OUTPUTS, path, file_size, sha256)
+        has_identity = file_size is not None and bool(sha256)
+        blob = blobs_by_path.get(path) if blobs_by_path is not None else None
+        if blob is None and (blobs_by_path is None or not has_identity):
+            # Cache-hit entries may lack identity metadata. Recheck such
+            # misses in case another analysis registered the path.
+            blob = OutputBlob.query.filter_by(storage_path=path).first()
+        if blob is None and has_identity:
+            try:
+                blob, created = get_or_create_blob(
+                    StorageDirectory.OUTPUTS, path, file_size, sha256)
+            except IntegrityError:
+                # A concurrent writer may have registered this path with a
+                # different hash after the batch lookup.
+                blob = OutputBlob.query.filter_by(storage_path=path).first()
+                if blob is None:
+                    raise
+            else:
+                if blobs_by_path is not None and not created and blob.storage_path != path:
+                    # Preserve exact-path precedence over a content match.
+                    blob = OutputBlob.query.filter_by(storage_path=path).first() or blob
         if blob is None:
             return None, path
+        if blobs_by_path is not None:
+            blobs_by_path[blob.storage_path] = blob
         return blob.id, blob.storage_path
 
     mp4_id, mp4_path = _link(
@@ -325,6 +369,7 @@ def handle_media_transcode(analysis: Analysis, details: dict,
     def _truncate(value, limit):
         return value[:limit] if value else None
 
+    blobs_by_path = _transcode_blobs_by_path(transcoded, _path_max)
     for entry in transcoded:
         file_path = entry.get('file_path')
         if file_path and len(file_path) > _path_max:
@@ -333,7 +378,7 @@ def handle_media_transcode(analysis: Analysis, details: dict,
             )
             continue
         mp4_blob_id, poster_blob_id, mp4_path, poster_path = \
-            _link_transcode_blobs(entry)
+            _link_transcode_blobs(entry, blobs_by_path)
         db.session.add(MediaFile(
             artefact_id=analysis.artefact_id,
             file_path=file_path,
