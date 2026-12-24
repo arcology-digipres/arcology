@@ -14,7 +14,9 @@ class TestOneWordPlus(unittest.TestCase):
         data = (Path(__file__).parent / 'fixtures' / '1WpDoc,af8').read_bytes()
         html, warnings = convert_document(data, 'Release 2 fixture', lambda name: name.encode())
         self.assertEqual(warnings, [])
-        self.assertEqual(html.count('<figure>'), 2)
+        self.assertEqual(html.count('<figure style='), 2)
+        self.assertLess(html.index('margin-left: 23ch'), html.index('margin-left: 7ch'))
+        self.assertGreater(html.index('margin-left: 23ch'), html.index('<div class="page-break">'))
         for n in range(1, 4):
             self.assertIn(f'href="#footnote-{n}" role="doc-noteref"', html)
             self.assertIn(f'id="footnote-{n}" role="doc-footnote"', html)
@@ -52,7 +54,7 @@ class TestOneWordPlus(unittest.TestCase):
     def test_picture_record_renders_in_document_order(self):
         data = _SETUP + b'Before\n\x1f80003000021WP_pics.Testcard\nAfter\n'
         html, warnings = convert_document(data, 'Example', lambda name: name.encode())
-        self.assertLess(html.index('Before'), html.index('<figure>'))
+        self.assertLess(html.index('Before'), html.index('<figure style='))
         self.assertLess(html.index('</figure>'), html.index('After'))
         self.assertIn('data:image/png;base64,MVdQX3BpY3MuVGVzdGNhcmQ=', html)
         self.assertEqual(warnings, [])

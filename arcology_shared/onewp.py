@@ -10,7 +10,7 @@ from .riscos_text import decode_riscos_latin1
 
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 _HEADER = re.compile(rb'\x1f[0-9]{14}\r?\n')
-_PICTURE = re.compile(rb'[0-9]{9}([\x20-\x7e\x80-\xff]+)')
+_PICTURE = re.compile(rb'([0-9]{4})[0-9]{5}([\x20-\x7e\x80-\xff]+)')
 _NOTE_REFERENCE = re.compile(rb'\x18[0-9]{2,4},([0-9]{1,3})\x18')
 _NOTE_RECORD = re.compile(rb'\x1fN([0-9]{3}):[0-9]{12}')
 _ADFS_PICTURE_PATH = re.compile(r'ADFS::([^.]+)\.\$\.(.+)', re.IGNORECASE)
@@ -147,7 +147,7 @@ def _render_text(
 
 
 def _document_content(
-    data: bytes, *, html: bool, picture: Callable[[str, set[str]], str] | None = None,
+    data: bytes, *, html: bool, picture: Callable[[str, int, set[str]], str] | None = None,
 ) -> tuple[str, str, str, list[str]]:
     header = _HEADER.match(data)
     if not header:
@@ -175,7 +175,7 @@ def _document_content(
                 warnings.add('Encountered a picture record with an unknown layout.')
                 return '<p>Unrecognised Sprite reference</p>' if html else ''
             if picture:
-                return picture(decode_riscos_latin1(match[1]), warnings)
+                return picture(decode_riscos_latin1(match[2]), int(match[1]), warnings)
         elif tag not in (b'F', b'9', b'R'):
             return unknown_record(record)
         return ''
@@ -194,14 +194,17 @@ def convert_document(
     data: bytes, title: str, load_picture: Callable[[str], bytes | None] | None = None,
 ) -> tuple[str, list[str]]:
     """Render a recognised 1WPDoc and return HTML and conversion warnings."""
-    def render_picture(name: str, warnings: set[str]) -> str:
+    def render_picture(name: str, column: int, warnings: set[str]) -> str:
         caption = escape(name)
         png = load_picture(name) if load_picture else None
         if png is None:
             warnings.add(f'Could not render referenced Sprite {name!r}.')
             return f'<p>Sprite unavailable: {caption}</p>'
         uri = base64.b64encode(png).decode('ascii')
-        return (f'<figure><img src="data:image/png;base64,{uri}" alt="{caption}">'
+        # Use the 1WP character column in the monospaced body. Keep the
+        # picture visible on narrow screens even when the column is far right.
+        return (f'<figure style="margin-left: {column}ch; margin-left: min({column}ch, 65%)">'
+                f'<img src="data:image/png;base64,{uri}" alt="{caption}">'
                 f'<figcaption>{caption}</figcaption></figure>')
 
     header, body, footer, warnings = _document_content(data, html=True, picture=render_picture)

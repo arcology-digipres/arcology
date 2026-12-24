@@ -57,11 +57,11 @@ Arcology uses the current partition's label for documents at disc level.
   `1WP_pics.Testcard`. That name resolves to an ordinary `&FF9` Sprite file
   on the same disc. The converter places the first Sprite from each referenced
   file at the record's position in the text, and shows a placeholder when the
-  Sprite is unavailable. The numeric placement fields still need verification,
-  so exact overlays and offsets are outside this renderer's layout support.
-  The two reference-fixture records carry `002300009` and `000700009`.
-  Their locations in the stream differ while the final digits match, so
-  those trailing digits do not give the absolute line on the page.
+  Sprite is unavailable. The reference fixture's `0023 00009` and
+  `0007 00009` match horizontal character columns 23 and 7 in the editor.
+  The renderer uses those columns for an approximate horizontal offset.
+  Their stream positions differ while the trailing five digits match. The
+  meaning of those digits and the exact graphic overlay are still unverified.
   [Release 2 manual, pp. 44–45](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=51)
 - **Footnotes.** The Release 2 fixture stores native references as
   `0x18`, an ASCII pair such as `02,1`, and another `0x18`. The first
