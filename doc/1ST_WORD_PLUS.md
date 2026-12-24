@@ -80,10 +80,10 @@ Arcology uses the current partition's label for documents at disc level.
   counts toward the Head margin and the footer line toward the Foot margin.
   Saving `Printtest` with paper length 70 and margins 2, 4, 6, and 8
   produces `070 02 04 06 08 800` (`PrintRM`, 50 lines per page). The save
-  also qualifies the Sprite path. The body line endings and hard page break
-  remain byte-for-byte identical, even though there are 53 body line endings
-  before that break. This supports calculating soft page breaks when laying
-  out the document.
+  also qualifies the Sprite path. In the 1WP editor, `PrintRM` displays a
+  dotted soft break at “Italic,” body line 51. The saved stream has no break
+  record there and retains the original hard break after body line 53.
+  This confirms that 1WP calculates the soft break from the page layout.
   The final three digits at offsets 12–14 are separate from these settings.
   In 87 distinct local samples, all 73 records ending in `800` had a
   `0x1F F` footnote-format record and all 14 ending in `000` lacked one.
