@@ -207,7 +207,7 @@
                                 {% if pdf %}
                                 {% set pdf_url = url_for('myapp_blueprints_artefacts.download_file', uuid=file.uuid, format='pdf') if pdf.tool == 'onewp' else url_for('myapp_blueprints_artefacts.get_output_file', filename=pdf.filename, download=pdf.name) %}
                                 <a href="{{ pdf_url }}"
-                                   class="text-muted ms-1" title="Download PDF">PDF</a>
+                                   class="text-muted ms-1" title="Download PDF" aria-label="Download PDF"><i class="bi bi-file-earmark-pdf" aria-hidden="true"></i></a>
                                 {% endif %}
                                 {% if file.path in viewable_filenames %}
                                 <a href="{{ artefact_url(artefact, 'viewer') }}?file={{ file.path | urlencode }}{% if file_form.filename.data %}&amp;filename={{ file_form.filename.data | urlencode }}{% endif %}"
