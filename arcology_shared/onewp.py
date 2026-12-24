@@ -10,7 +10,7 @@ from .riscos_text import decode_riscos_latin1
 
 MAX_DOCUMENT_BYTES = 8 * 1024 * 1024
 _HEADER = re.compile(rb'\x1f[0-9]{14}\r?\n')
-_PICTURE = re.compile(rb'([0-9]{4})[0-9]{5}([\x20-\x7e\x80-\xff]+)')
+_PICTURE = re.compile(rb'([0-9]{4})([0-9]{5})([\x20-\x7e\x80-\xff]+)')
 _NOTE_REFERENCE = re.compile(rb'\x18[0-9]{2,4},([0-9]{1,3})\x18')
 _NOTE_RECORD = re.compile(rb'\x1fN([0-9]{3}):[0-9]{12}')
 _ADFS_PICTURE_PATH = re.compile(r'ADFS::([^.]+)\.\$\.(.+)', re.IGNORECASE)
@@ -148,7 +148,7 @@ def _render_text(
 
 
 def _document_content(
-    data: bytes, *, html: bool, picture: Callable[[str, int, set[str]], str] | None = None,
+    data: bytes, *, html: bool, picture: Callable[[str, int, int, set[str]], str] | None = None,
 ) -> tuple[str, str, str, list[str]]:
     header = _HEADER.match(data)
     if not header:
@@ -176,7 +176,7 @@ def _document_content(
                 warnings.add('Encountered a picture record with an unknown layout.')
                 return '<p>Unrecognised Sprite reference</p>' if html else ''
             if picture:
-                return picture(decode_riscos_latin1(match[2]), int(match[1]), warnings)
+                return picture(decode_riscos_latin1(match[3]), int(match[1]), int(match[2]), warnings)
         elif tag not in (b'F', b'9', b'R'):
             return unknown_record(record)
         return ''
@@ -192,12 +192,12 @@ def convert_text(data: bytes) -> tuple[str, list[str]]:
 
 
 def convert_document(
-    data: bytes, title: str, load_picture: Callable[[str], bytes | None] | None = None,
+    data: bytes, title: str, load_picture: Callable[[str, int], bytes | None] | None = None,
 ) -> tuple[str, list[str]]:
     """Render a recognised 1WPDoc and return HTML and conversion warnings."""
-    def render_picture(name: str, column: int, warnings: set[str]) -> str:
+    def render_picture(name: str, column: int, origin: int, warnings: set[str]) -> str:
         caption = escape(name)
-        png = load_picture(name) if load_picture else None
+        png = load_picture(name, origin) if load_picture else None
         if png is None:
             warnings.add(f'Could not render referenced Sprite {name!r}.')
             return f'<p>Sprite unavailable: {caption}</p>'
@@ -221,7 +221,7 @@ def convert_document(
 
 
 def sprite_reference_paths(
-    reference: str, document: PurePosixPath, *, volume: str | None = None,
+    reference: str, document: PurePosixPath, *, origin: int | None = None, volume: str | None = None,
 ) -> tuple[PurePosixPath, ...]:
     """Resolve a RISC OS picture name within a disc or archive's logical root."""
     qualified = _ADFS_PICTURE_PATH.fullmatch(reference)
@@ -242,7 +242,10 @@ def sprite_reference_paths(
         return () if ascents else (PurePosixPath(*parts),)
 
     relative = document.parents[ascents].joinpath(*parts)
-    if ascents or document.parent == PurePosixPath('.'):
+    if ascents or origin == 1 or document.parent == PurePosixPath('.'):
         return (relative,)
-    # Printtest uses a sibling directory named from the root of the disc.
-    return relative, PurePosixPath(*parts)
+    root = PurePosixPath(*parts)
+    if origin == 2 and len(document.parts) == 2:
+        # Printtest and 1WpDoc4 are one directory below the volume root.
+        return (root,)
+    return relative, root

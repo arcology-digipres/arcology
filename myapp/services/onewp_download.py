@@ -77,12 +77,12 @@ def _sprite_loader(document):
     remaining_bytes = _MAX_PICTURE_BYTES
     remaining_references = _MAX_PICTURE_REFERENCES
 
-    def load(reference):
+    def load(reference, origin):
         nonlocal outputs, remaining_bytes, remaining_references
         if remaining_references <= 0 or remaining_bytes <= 0:
             return None
         remaining_references -= 1
-        for relative in sprite_reference_paths(reference, source, volume=volume):
+        for relative in sprite_reference_paths(reference, source, origin=origin, volume=volume):
             expected = (prefix / relative).as_posix().lower()
             matches = (ExtractedFile.query.filter_by(partition_id=document.partition_id,
                                                     parent_file_id=document.parent_file_id)

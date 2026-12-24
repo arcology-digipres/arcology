@@ -1,9 +1,9 @@
 """Regression tests for the standalone 1st Word Plus converter."""
 
 import unittest
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
-from arcology_shared.onewp import convert_text
+from arcology_shared.onewp import convert_text, sprite_reference_paths
 from worker.arcworker.onewp import _find_sprite, convert_document, main
 
 _SETUP = b'\x1f06601030305800\n'
@@ -12,7 +12,7 @@ _SETUP = b'\x1f06601030305800\n'
 class TestOneWordPlus(unittest.TestCase):
     def test_release_2_sample_links_native_footnotes_to_their_bodies(self):
         data = (Path(__file__).parent / 'fixtures' / '1WpDoc,af8').read_bytes()
-        html, warnings = convert_document(data, 'Release 2 fixture', lambda name: name.encode())
+        html, warnings = convert_document(data, 'Release 2 fixture', lambda name, origin: name.encode())
         self.assertEqual(warnings, [])
         self.assertEqual(html.count('<figure style='), 2)
         self.assertLess(html.index('margin-left: 23ch'), html.index('margin-left: 7ch'))
@@ -36,7 +36,7 @@ class TestOneWordPlus(unittest.TestCase):
         data = (Path(__file__).parent / 'fixtures' / '1WpDoc2,af8').read_bytes()
         pictures = []
 
-        def load_picture(name):
+        def load_picture(name, origin):
             pictures.append(name)
             return b'png'
 
@@ -57,6 +57,29 @@ class TestOneWordPlus(unittest.TestCase):
         self.assertNotIn('PPJSite', text)
         self.assertIn('REF TWO[2]', text)
         self.assertIn('NOTE THREE ONLY', text)
+    def test_sprite_paths_are_rebased_when_document_moves_into_foo(self):
+        expected = [
+            'PenDTP/!PenDTP/!Sprites22',
+            'foo/Tools', 'foo/bar/Tools22', 'foo/bar/baz/Sprites',
+            'PPJSite/!PPJunior/Sprites', 'PPJSite/!PPJunior/Sprites22', 'PPJSite/!PPJunior/!Sprites',
+        ]
+        for filename, location in (
+            ('1WpDoc3,af8', PurePosixPath('1WpDoc3')),
+            ('1WpDoc4,af8', PurePosixPath('foo/1WpDoc4')),
+        ):
+            with self.subTest(filename=filename):
+                resolved = []
+
+                def load_picture(name, origin, *, document=location, collected=resolved):
+                    paths = sprite_reference_paths(name, document, origin=origin)
+                    collected.extend(path.as_posix() for path in paths)
+                    return b'png'
+
+                data = (Path(__file__).parent / 'fixtures' / filename).read_bytes()
+                _, warnings = convert_document(data, filename, load_picture)
+                self.assertEqual(warnings, [])
+                self.assertEqual(resolved, expected)
+
     def test_text_styles_controls_and_html_escaping(self):
         data = _SETUP + (
             b'\x1f1\x1fIt\x91s a header\x1f\n'
@@ -79,7 +102,7 @@ class TestOneWordPlus(unittest.TestCase):
 
     def test_picture_record_renders_in_document_order(self):
         data = _SETUP + b'Before\n\x1f80003000021WP_pics.Testcard\nAfter\n'
-        html, warnings = convert_document(data, 'Example', lambda name: name.encode())
+        html, warnings = convert_document(data, 'Example', lambda name, origin: name.encode())
         self.assertLess(html.index('Before'), html.index('<figure style='))
         self.assertLess(html.index('</figure>'), html.index('After'))
         self.assertIn('data:image/png;base64,MVdQX3BpY3MuVGVzdGNhcmQ=', html)

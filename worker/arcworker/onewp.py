@@ -7,9 +7,11 @@ from tempfile import TemporaryDirectory
 from arcology_shared.onewp import convert_document, sprite_reference_paths
 
 
-def _find_sprite(reference: str, source: Path, root: Path, *, volume: str | None = None) -> Path | None:
+def _find_sprite(
+    reference: str, source: Path, root: Path, *, origin: int | None = None, volume: str | None = None,
+) -> Path | None:
     document = PurePosixPath(source.relative_to(root).as_posix())
-    for candidate in sprite_reference_paths(reference, document, volume=volume):
+    for candidate in sprite_reference_paths(reference, document, origin=origin, volume=volume):
         base = root
         components = candidate.parts
         for index, part in enumerate(components):
@@ -29,8 +31,8 @@ def _find_sprite(reference: str, source: Path, root: Path, *, volume: str | None
     return None
 
 
-def _load_sprite(reference: str, source: Path, root: Path, *, volume: str | None = None) -> bytes | None:
-    path = _find_sprite(reference, source, root, volume=volume)
+def _load_sprite(reference: str, source: Path, root: Path, *, origin: int, volume: str | None) -> bytes | None:
+    path = _find_sprite(reference, source, root, origin=origin, volume=volume)
     if path is None:
         return None
     from .tools.images_acorn import convert_sprite
@@ -62,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         html, warnings = convert_document(
             source.read_bytes(), source.name,
-            lambda reference: _load_sprite(reference, source, root, volume=args.sprite_volume),
+            lambda reference, origin: _load_sprite(reference, source, root, origin=origin, volume=args.sprite_volume),
         )
         if output_format == '.pdf':
             try:
