@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -87,7 +88,12 @@ class TestDocumentPdfDownload(unittest.TestCase):
                 original, pdf, listing = self._document(path, filetype, title)
                 with self.client.get(listing, follow_redirects=True) as response:
                     self.assertIn(f'href="{original}"', response.text)
-                    self.assertIn(f'href="{pdf}"', response.text)
+                    self.assertRegex(
+                        response.text,
+                        rf'<a href="{re.escape(pdf)}"\s+[^>]*aria-label="Download PDF"[^>]*>'
+                        r'<i class="bi bi-file-earmark-pdf"'
+                        r' aria-hidden="true"></i></a>',
+                    )
                 with self.client.get(original) as response:
                     self.assertEqual(response.status_code, 200)
                     self.assertEqual(response.data, _ORIGINAL)
