@@ -1,0 +1,149 @@
+"""Build a downloadable HTML copy of an extracted 1st Word Plus document."""
+
+import json
+import re
+from io import BytesIO
+from pathlib import Path, PurePosixPath
+from flask import abort, current_app, request, send_file
+from flask_login import current_user
+from sqlalchemy import func, or_
+from arcology_shared.artefact_types import viewable_artefact_type
+from arcology_shared.enums import AnalysisStatus, AnalysisType, ArtefactType
+from arcology_shared.hints import HintKey
+from arcology_shared.onewp import MAX_DOCUMENT_BYTES, convert_document, sprite_reference_paths
+from ..database import Analysis, ExtractedFile
+from ..visibility import can_download_despite_restrictions
+from .artefact_storage import resolve_extracted_file_path
+from .downloads import output_access_decision
+from .restrictions import collect_all_file_restrictions, collect_ancestor_file_restrictions
+
+_PNG_HEADER = b'\x89PNG\r\n\x1a\n'
+_MAX_PICTURE_BYTES = 8 * 1024 * 1024
+_MAX_PICTURE_REFERENCES = 32
+
+
+def is_onewp_file(file) -> bool:
+    return file.has_file_content and (
+        viewable_artefact_type(file.filename, file.risc_os_filetype) is ArtefactType.ACORN_1WP
+    )
+
+
+def _sprite_outputs(partition) -> dict[str, str]:
+    """Find PNGs already produced by the Sprite worker for this partition."""
+    rows = (
+        Analysis.query.with_entities(Analysis.details, Analysis.hints)
+        .filter_by(artefact_id=partition.artefact_id, analysis_type=AnalysisType.FORMAT_CONVERT,
+                   status=AnalysisStatus.COMPLETED, success=True)
+        .filter(Analysis.details.contains('spritefile', autoescape=True))
+        .filter(or_(Analysis.details.contains(partition.uuid), Analysis.hints.contains(partition.uuid)))
+        .order_by(Analysis.id.desc())
+    )
+    result = {}
+    for raw_details, raw_hints in rows:
+        try:
+            details = json.loads(raw_details or '{}')
+            hints = json.loads(raw_hints or '{}')
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(details, dict) or not isinstance(hints, dict):
+            continue
+        if (details.get(HintKey.PARTITION_UUID) or hints.get(HintKey.PARTITION_UUID)) != partition.uuid:
+            continue
+        outputs = details.get('outputs')
+        if not isinstance(outputs, list):
+            continue
+        for output in outputs:
+            if not isinstance(output, dict):
+                continue
+            source = output.get('source_file')
+            filename = output.get('filename')
+            if (output.get('type') == 'image' and output.get('tool') == 'spritefile'
+                    and isinstance(source, str) and isinstance(filename, str) and filename.endswith('.png')):
+                result.setdefault(source, filename)
+    return result
+
+
+def _sprite_loader(document):
+    """Return a reader confined to this partition and the enclosing archive."""
+    prefix = PurePosixPath(document.parent_file.path) if document.parent_file_id else PurePosixPath('.')
+    source = PurePosixPath(document.path)
+    if not source.is_relative_to(prefix):
+        # Inconsistent archive metadata leaves no safe root for picture lookup.
+        return None
+    source = source.relative_to(prefix)
+    outputs = None
+    restriction_cache = {}
+    remaining_bytes = _MAX_PICTURE_BYTES
+    remaining_references = _MAX_PICTURE_REFERENCES
+
+    def load(reference):
+        nonlocal outputs, remaining_bytes, remaining_references
+        if remaining_references <= 0 or remaining_bytes <= 0:
+            return None
+        remaining_references -= 1
+        for relative in sprite_reference_paths(reference, source):
+            expected = (prefix / relative).as_posix().lower()
+            matches = (ExtractedFile.query.filter_by(partition_id=document.partition_id,
+                                                    parent_file_id=document.parent_file_id)
+                       .filter(func.lower(ExtractedFile.path).in_([expected, expected + ',ff9'])).limit(2).all())
+            if not matches:
+                continue
+            if len(matches) != 1:
+                return None
+            sprite = matches[0]
+            if not sprite.has_file_content or viewable_artefact_type(
+                    sprite.filename, sprite.risc_os_filetype) is not ArtefactType.ACORN_SPRITE:
+                return None
+            restrictions = collect_all_file_restrictions(sprite) + collect_ancestor_file_restrictions(sprite)
+            if restrictions and (
+                    not request.args.get('confirm_bypass')
+                    or not can_download_despite_restrictions(current_user, restrictions, document.partition.artefact)):
+                return None
+            if outputs is None:
+                outputs = _sprite_outputs(document.partition)
+            filename = outputs.get(sprite.path)
+            if not filename or output_access_decision(
+                    filename, current_user, restriction_cache=restriction_cache) != 'ok':
+                return None
+            storage = current_app.storage
+            try:
+                with storage.open_read(storage.storage_key('outputs', filename)) as stream:
+                    data = stream.read(remaining_bytes + 1)
+            except OSError:
+                return None
+            if len(data) > remaining_bytes or not data.startswith(_PNG_HEADER):
+                return None
+            remaining_bytes -= len(data)
+            return data
+        return None
+
+    return load
+
+
+def serve_onewp_html(file):
+    """Convert after the caller has enforced the original download's access rules."""
+    if not is_onewp_file(file):
+        abort(404)
+    if file.file_size is not None and file.file_size > MAX_DOCUMENT_BYTES:
+        abort(413, description='1st Word Plus document exceeds the HTML conversion limit')
+    path = resolve_extracted_file_path(file)
+    if not path:
+        abort(404, description='Extracted file not found on disk')
+    try:
+        with Path(path).open('rb') as stream:
+            data = stream.read(MAX_DOCUMENT_BYTES + 1)
+    except FileNotFoundError:
+        abort(404, description='Extracted file not found on disk')
+    if len(data) > MAX_DOCUMENT_BYTES:
+        abort(413, description='1st Word Plus document exceeds the HTML conversion limit')
+
+    name = re.sub(r'[,.]af8$', '', file.display_filename, flags=re.IGNORECASE)
+    try:
+        html, _warnings = convert_document(data, name, _sprite_loader(file))
+    except ValueError as exc:
+        abort(422, description=str(exc))
+    response = send_file(BytesIO(html.encode('utf-8')), mimetype='text/html', as_attachment=True,
+                         download_name=f'{name}.html')
+    response.cache_control.no_store = True
+    response.headers['Content-Security-Policy'] = "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+    return response

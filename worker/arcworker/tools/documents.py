@@ -23,6 +23,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from functools import partial
 from pathlib import Path
+from arcology_shared.onewp import MAX_DOCUMENT_BYTES
+from arcology_shared.onewp import convert_text as extract_onewp_text
 from ..config import log
 from .base import (
     FileTooLargeError,
@@ -387,12 +389,10 @@ def riscos_techwriter_to_text(path: Path) -> dict:
 
 def riscos_onewp_to_text(path: Path) -> dict:
     """Extract text from a 1st Word Plus document for viewing and indexing."""
-    from ..onewp import convert_text
-
     try:
         # Native documents are small and contain no embedded picture payload.
-        data = read_file_capped(path, max_bytes=8 * 1024 * 1024)
-        text, warnings = convert_text(data)
+        data = read_file_capped(path, max_bytes=MAX_DOCUMENT_BYTES)
+        text, warnings = extract_onewp_text(data)
     except (FileTooLargeError, ValueError) as exc:
         return tool_result(False, tool='onewp', error=str(exc))
     except OSError:
