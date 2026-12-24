@@ -163,13 +163,15 @@ def configure_logging() -> None:
     )
 
 SENTRY_DSN = os.environ.get('SENTRY_WORKER_DSN') or os.environ.get('SENTRY_DSN', '')
-SENTRY_TRACES_SAMPLE_RATE = 0.0
 try:
     SENTRY_TRACES_SAMPLE_RATE = float(
         os.environ.get('SENTRY_WORKER_TRACES_SAMPLE_RATE')
         or os.environ.get('SENTRY_TRACES_SAMPLE_RATE', '1.0')
     )
+    if not 0.0 <= SENTRY_TRACES_SAMPLE_RATE <= 1.0:
+        raise ValueError('Sampling rate must be between zero and one')
 except ValueError:
+    SENTRY_TRACES_SAMPLE_RATE = 0.0
     log.warning("Invalid Sentry trace sampling rate; tracing disabled")
 # Defaults on: Arcology is typically a private installation, and request/user
 # detail is what makes an error report actionable.  Same truth table as the web

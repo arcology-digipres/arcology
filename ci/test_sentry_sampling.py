@@ -23,6 +23,7 @@ Run:
 import os
 import sys
 import unittest
+import warnings
 from contextlib import nullcontext
 from unittest import mock
 
@@ -200,46 +201,13 @@ class TestSentryInitWiring(unittest.TestCase):
     """The sampler is only worth anything if init() actually receives it."""
 
     def _captured_init_kwargs(self, **env):
-        import types
-        from unittest import mock
+        import sentry_sdk
+        from myapp.app import create_app
 
-        captured = {}
-
-        def fake_init(**kwargs):
-            captured.update(kwargs)
-
-        fake_sentry = types.ModuleType('sentry_sdk')
-        fake_sentry.init = fake_init
-        fake_sentry.capture_exception = lambda *a, **k: None
-        fake_sentry.capture_message = lambda *a, **k: None
-
-        flask_mod = types.ModuleType('sentry_sdk.integrations.flask')
-        flask_mod.FlaskIntegration = lambda *a, **k: object()
-        logging_mod = types.ModuleType('sentry_sdk.integrations.logging')
-        logging_mod.LoggingIntegration = lambda *a, **k: object()
-        sa_mod = types.ModuleType('sentry_sdk.integrations.sqlalchemy')
-        sa_mod.SqlalchemyIntegration = lambda *a, **k: object()
-
-        modules = {
-            'sentry_sdk': fake_sentry,
-            'sentry_sdk.integrations.flask': flask_mod,
-            'sentry_sdk.integrations.logging': logging_mod,
-            'sentry_sdk.integrations.sqlalchemy': sa_mod,
-        }
-
-        old = {k: os.environ.get(k) for k in env}
-        os.environ.update({k: str(v) for k, v in env.items()})
-        try:
-            with mock.patch.dict(sys.modules, modules):
-                from myapp.app import create_app
+        with mock.patch.dict(os.environ, {key: str(value) for key, value in env.items()}):
+            with mock.patch.object(sentry_sdk, 'init') as init:
                 create_app()
-        finally:
-            for k, v in old.items():
-                if v is None:
-                    os.environ.pop(k, None)
-                else:
-                    os.environ[k] = v
-        return captured
+        return init.call_args.kwargs
 
     def test_init_uses_sampler_and_disables_profiling(self):
         kwargs = self._captured_init_kwargs(
@@ -289,6 +257,28 @@ class TestSentryInitWiring(unittest.TestCase):
         self.assertTrue(app.config['SQLALCHEMY_DATABASE_URI'])
         install_warnings.assert_called_once_with(report_to_sentry=False)
         self.assertTrue(any('Could not initialise web Sentry' in entry for entry in logs.output))
+
+    def test_warning_forwarding_recovers_after_failed_init_without_recursing(self):
+        import sentry_sdk
+        from myapp.utils import warnings as warning_capture
+
+        def capture_warning(*args, **kwargs):
+            warnings.showwarning('SDK warning', DeprecationWarning, __file__, 2)
+
+        with (mock.patch.object(warning_capture, '_installed', False),
+              mock.patch.object(warning_capture, '_report_to_sentry', False),
+              mock.patch.object(warning_capture.logging, 'captureWarnings'),
+              mock.patch.object(warnings, 'filterwarnings'),
+              mock.patch.object(warnings, 'showwarning') as chained_warning,
+              mock.patch.object(sentry_sdk, 'capture_message', side_effect=capture_warning) as capture):
+            warning_capture.install_warning_capture(report_to_sentry=False)
+            warnings.showwarning('before Sentry', DeprecationWarning, __file__, 1)
+            capture.assert_not_called()
+            warning_capture.install_warning_capture(report_to_sentry=True)
+            warnings.showwarning('after Sentry', DeprecationWarning, __file__, 1)
+        self.assertEqual(chained_warning.call_count, 3)
+        capture.assert_called_once_with(
+            f'DeprecationWarning: after Sentry ({__file__}:1)', level='warning')
 
 
 class TestWorkerSentryConfig(unittest.TestCase):
@@ -341,6 +331,13 @@ class TestWorkerSentryConfig(unittest.TestCase):
                                          SENTRY_WORKER_DSN='https://public@example.invalid/1',
                                          SENTRY_WORKER_TRACES_SAMPLE_RATE='0'), 0.0)
         self.assertTrue(any('Could not initialise worker Sentry' in entry for entry in logs.output))
+
+    def test_invalid_worker_rate_disables_tracing(self):
+        for value in ('bad', 'nan', '1.5'):
+            with self.subTest(value=value), self.assertLogs(level='WARNING'):
+                self.assertEqual(
+                    self._worker_setting('SENTRY_TRACES_SAMPLE_RATE',
+                                         SENTRY_WORKER_TRACES_SAMPLE_RATE=value), 0.0)
 
 
 class TestWorkerSentryTracing(unittest.TestCase):
