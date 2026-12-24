@@ -286,6 +286,7 @@ flask reanalyse --contains-format impression --dry-run
 flask reanalyse --contains-format impression --priority low
 flask reanalyse --contains-format draw --priority low
 flask reanalyse --contains-format techwriter --dry-run
+flask reanalyse --contains-format 1wp --dry-run
 
 # Regenerate previews that used a font after installing or replacing it
 flask reanalyse --uses-font "Homerton" --dry-run
@@ -312,7 +313,7 @@ Options:
 | `--platform NAME` | Restrict to items on this platform |
 | `--category NAME` | Restrict to items in this category |
 | `--artefact-type TYPE` | Restrict to this artefact type (e.g. `SCP`, `HFE`, `IMG`) |
-| `--contains-format FORMAT` | Match a standalone source or an extracted file by format. Examples include `impression`, `techwriter`, `draw`, `rtf`, and `word`. See `flask reanalyse --help` for all supported values. |
+| `--contains-format FORMAT` | Match a standalone source or an extracted file by format. Examples include `impression`, `techwriter`, `1wp`, `draw`, `rtf`, and `word`. See `flask reanalyse --help` for all supported values. |
 | `--uses-font NAME` | Match a recorded font name or family exactly, ignoring case. |
 | `--priority TIER` | Queue priority for the re-analysis: `low`, `normal` (default), `high`, `urgent`. Use `low` for a background bulk re-analysis that yields to other work |
 | `--dry-run` | Show what would be requeued without making changes |
@@ -323,6 +324,7 @@ Native Impression documents use RISC OS filetypes `&BC5` or `&D87`, with
 `!DocData` as the directory-mode header. Arcology treats `.imp` and `.bc5` as
 filename hints for copies that have lost their RISC OS metadata. EasiWriter
 and TechWriter documents use `&D01`, with `,d01` and `.d01` filename hints.
+1st Word Plus documents use `&AF8`, with `,af8` and `.af8` filename hints.
 Font selection requires previously recorded font usage. Both selectors match
 across the root and its derived artefacts, and each matching root is queued once.
 When combined, both filters must match somewhere under the same root.

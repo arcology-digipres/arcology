@@ -1,0 +1,57 @@
+06601030405800
+1HEAD LEFTHEAD CENTREHEAD RIGHT
+2FOOT LEFT#FOOT RIGHT
+F0110030
+R   [................................................]001
+9[..................................................]001
+ÄREFONEê02,1Ä
+8000000003PenDTP.!PenDTP.!Sprites22
+
+
+
+8000000002Tools
+
+
+
+8000000001Tools22
+
+
+
+8000800001baz.Sprites
+
+
+
+8001900003PPJSite.!PPJunior.Sprites
+8001600003PPJSite.!PPJunior.Sprites22
+8001300009ADFS::1WP_Prog.$.!1stWord+.!Sprites
+REFTWOê01,2Ä
+N001:000700000002
+ÄNOTEONESTART
+NOTEONEEND
+N002:000700130001
+ÄNOTETWOONLY
+E
+Ä
+
+8001200003PPJSite.!PPJunior.!Sprites
+8000400009ADFS::1WP_Prog.$.!1stWord+.1wp_sprite
+REFHREEê01,3Ä
+
+
+
+
+
+
+Ñ
+
+
+
+8000700009ADFS::1WP_Prog.$.!1stWord+.1wp_sprite
+
+Ä
+
+
+
+N003:000800160001
+ÄNOTETHREEONLY
+E

@@ -79,6 +79,7 @@ EXTENSION_MAP = {
     '.imp':  ArtefactType.ACORN_IMPRESSION,
     '.bc5':  ArtefactType.ACORN_IMPRESSION,
     '.d01':  ArtefactType.ACORN_TECHWRITER,
+    '.af8':  ArtefactType.ACORN_1WP,
 
     # Common raster images (browser-native pass-through or Pillow-converted)
     '.jpg':  ArtefactType.IMAGE,
@@ -250,6 +251,7 @@ RISCOS_VIEWABLE_SUFFIXES: dict[str, ArtefactType] = {
     ',bc5': ArtefactType.ACORN_IMPRESSION,  # Impression single-file document
     ',d87': ArtefactType.ACORN_IMPRESSION,  # Impression !DocData directory entry
     ',d01': ArtefactType.ACORN_TECHWRITER,  # EasiWriter / TechWriter document
+    ',af8': ArtefactType.ACORN_1WP,     # 1st Word Plus document
     ',c85': ArtefactType.IMAGE,         # JPEG
     ',695': ArtefactType.IMAGE,         # GIF
     ',b60': ArtefactType.IMAGE,         # PNG
@@ -283,6 +285,7 @@ VIEWABLE_EXTENSIONS: dict[str, ArtefactType] = {
     '.imp':  ArtefactType.ACORN_IMPRESSION,
     '.bc5':  ArtefactType.ACORN_IMPRESSION,
     '.d01':  ArtefactType.ACORN_TECHWRITER,
+    '.af8':  ArtefactType.ACORN_1WP,
     '.pdf':  ArtefactType.PDF,
     '.xls':  ArtefactType.MS_EXCEL,
     '.ppt':  ArtefactType.MS_POWERPOINT,
@@ -304,6 +307,7 @@ RISCOS_VIEWABLE_FILETYPES: dict[str, ArtefactType] = {
     'bc5': ArtefactType.ACORN_IMPRESSION,
     'd87': ArtefactType.ACORN_IMPRESSION,
     'd01': ArtefactType.ACORN_TECHWRITER,
+    'af8': ArtefactType.ACORN_1WP,
     'c85': ArtefactType.IMAGE,  # JPEG
     '695': ArtefactType.IMAGE,  # GIF
     'b60': ArtefactType.IMAGE,  # PNG
