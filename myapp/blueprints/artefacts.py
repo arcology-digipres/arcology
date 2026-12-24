@@ -709,12 +709,14 @@ def _viewer_make_output_helpers():
     # restriction maps per artefact, not decisions per directory: siblings can
     # carry different file-level restrictions.
     _restriction_cache = {}
+    _owner_cache = {}
     _decisions = {}
 
     def _output_blocked(filename) -> bool:
         if filename not in _decisions:
             _decisions[filename] = output_access_decision(
                 filename, current_user, restriction_cache=_restriction_cache,
+                owner_cache=_owner_cache,
             ) != 'ok'
         return _decisions[filename]
 
@@ -1738,33 +1740,27 @@ def _render_viewer(artefact):
     return render_template('artefacts/viewer.html', **ctx)
 
 
-def _derived_artefact_url(artefact, endpoint):
-    """url_for() helper mirroring the canonical-URL logic from app.artefact_url().
-
-    Used during view-render where we need to materialise nested URLs in Python
-    rather than via the Jinja template global.
-    """
-    root = artefact.root_artefact
-    if root is not artefact:
-        route = f'{ROUTENAME}.{endpoint}_nested'
-        return url_for(route, item_id=artefact.item.url_id,
-                       root_id=root.url_slug, artefact_id=artefact.url_slug)
-    route = f'{ROUTENAME}.{endpoint}'
-    return url_for(route, item_id=artefact.item.url_id, artefact_id=artefact.url_slug)
-
-
 def _build_derived_entries(artefact):
-    """Walk derived_artefacts recursively into a flat list of dicts for the sidebar.
+    """Build the sidebar from a single batch of descendants and restrictions."""
+    derived_ids = get_all_derived_artefact_ids(artefact)
+    if not derived_ids:
+        return []
 
-    Each entry carries pre-computed URLs and restriction state so the template
-    stays declarative.
-    """
+    children = defaultdict(list)
+    rows = (
+        Artefact.query.filter(Artefact.id.in_(derived_ids))
+        .options(selectinload(Artefact.restrictions), selectinload(Artefact.item))
+        .order_by(Artefact.label)
+        .all()
+    )
+    for row in rows:
+        children[row.parent_artefact_id].append(row)
+
+    root_slug = artefact.root_artefact.url_slug
     entries = []
 
-    # Thread the ancestor-id set down the recursion (each node's set includes
-    # itself) so per-artefact bypass checks need no per-child parent walk.
-    def _walk(node, depth, node_ancestor_ids):
-        for child in node.derived_artefacts:
+    def _walk(parent_id, depth, node_ancestor_ids):
+        for child in children.get(parent_id, ()):
             child_ancestor_ids = node_ancestor_ids | {child.id}
             try:
                 restricted = not current_user.can_bypass_all_restrictions(
@@ -1772,18 +1768,20 @@ def _build_derived_entries(artefact):
             except Exception:
                 restricted = bool(child.restrictions)
             has_viewer = child.artefact_type in VIEWER_ARTEFACT_TYPES
+            route_args = dict(item_id=child.item.url_id, root_id=root_slug,
+                              artefact_id=child.url_slug)
             entries.append({
                 'artefact': child,
                 'depth': depth,
-                'download_url': _derived_artefact_url(child, 'download'),
-                'viewer_url': _derived_artefact_url(child, 'viewer') if has_viewer else None,
+                'download_url': url_for(f'{ROUTENAME}.download_nested', **route_args),
+                'viewer_url': url_for(f'{ROUTENAME}.viewer_nested', **route_args) if has_viewer else None,
                 'restricted': restricted,
                 'file_size': child.file_size,
                 'mime_type': child.mime_type or '',
             })
-            _walk(child, depth + 1, child_ancestor_ids)
+            _walk(child.id, depth + 1, child_ancestor_ids)
 
-    _walk(artefact, 0, artefact.ancestor_ids)
+    _walk(artefact.id, 0, artefact.ancestor_ids)
     return entries
 
 

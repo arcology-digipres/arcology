@@ -154,7 +154,7 @@ def serve_extracted_file(ef, inline=False):
     return send_file(file_path, as_attachment=True, download_name=ef.display_filename)
 
 
-def resolve_output_artefact(filename):
+def resolve_output_artefact(filename, *, owner_cache=None):
     """Resolve the artefact that owns an analysis output path.
 
     Output paths follow ``{item_part}/{artefact_uuid}_{slug}/{file...}`` —
@@ -172,7 +172,11 @@ def resolve_output_artefact(filename):
     uuid_candidate = path_parts[1].split('_', 1)[0]
     if len(uuid_candidate) != UUID_HEX_LEN:
         return None
-    return Artefact.query.filter_by(uuid=uuid_candidate).first()
+    if owner_cache is None:
+        return Artefact.query.filter_by(uuid=uuid_candidate).first()
+    if uuid_candidate not in owner_cache:
+        owner_cache[uuid_candidate] = Artefact.query.filter_by(uuid=uuid_candidate).first()
+    return owner_cache[uuid_candidate]
 
 
 # Content-addressed, shared transcode outputs (see the worker's
@@ -183,7 +187,7 @@ def resolve_output_artefact(filename):
 CONTENT_ADDRESSED_OUTPUT_PREFIX = CONTENT_ADDRESSED_MEDIA_PREFIX
 
 
-def resolve_output_artefacts(filename):
+def resolve_output_artefacts(filename, *, owner_cache=None):
     """Return every artefact entitled to view the output at *filename* (0+).
 
     Legacy per-artefact outputs embed the owning artefact's UUID in the path and
@@ -206,7 +210,7 @@ def resolve_output_artefacts(filename):
         return list(db.session.scalars(
             db.select(Artefact).where(Artefact.id.in_(owner_ids))
         ).all())
-    artefact = resolve_output_artefact(filename)
+    artefact = resolve_output_artefact(filename, owner_cache=owner_cache)
     return [artefact] if artefact is not None else []
 
 
@@ -273,7 +277,8 @@ def _output_file_restrictions(artefact):
     return result
 
 
-def output_access_decision(filename, user, *, sees_all=False, restriction_cache=None):
+def output_access_decision(filename, user, *, sees_all=False,
+                           restriction_cache=None, owner_cache=None):
     """Authorisation decision for serving the output at *filename*.
 
     Returns ``'not_found'`` (no entitled artefact is viewable — 404; a private
@@ -288,13 +293,14 @@ def output_access_decision(filename, user, *, sees_all=False, restriction_cache=
     artefact and the specific source file must allow access, including file
     restrictions inherited from enclosing archives. The optional cache is
     request-local and avoids rebuilding source maps for each viewer output.
+    The optional owner cache resolves UUIDs in legacy paths once per request.
     """
     # A traversing path would authorise against a different artefact than it
     # serves (see is_safe_output_path); treat it as nonexistent.
     if not is_safe_output_path(filename):
         return 'not_found'
     viewable = [
-        a for a in resolve_output_artefacts(filename)
+        a for a in resolve_output_artefacts(filename, owner_cache=owner_cache)
         if can_view_artefact(a, user, sees_all=sees_all)
     ]
     if not viewable:

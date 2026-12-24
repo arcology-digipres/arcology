@@ -394,7 +394,7 @@ def view(uuid, item):
         .filter_by(item_id=item.id, parent_artefact_id=None)
         .join(Item, Artefact.item_id == Item.id)
         .filter(artefact_visibility_clause(current_user))
-        .options(selectinload(Artefact.derived_artefacts))
+        .options(selectinload(Artefact.derived_artefacts, recursion_depth=-1))
     )
 
     if artefact_q:
