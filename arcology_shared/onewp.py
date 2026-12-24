@@ -58,8 +58,10 @@ figure img { max-width: 100%; max-height: 220mm; object-fit: contain; }
         font-variant-ligatures: none;
         letter-spacing: calc(0.1in - 1ch);
     }
+    /* Allow sub-point font rounding at the last printable column. */
+    .ruler { width: calc(100% + 0.25pt); }
     .ruler:not([data-pitch="pica"]) {
-        width: calc(100% * var(--onewp-pitch-inverse));
+        width: calc((100% + 0.25pt) * var(--onewp-pitch-inverse));
         transform: scaleX(var(--onewp-pitch-scale));
         transform-origin: left top;
     }

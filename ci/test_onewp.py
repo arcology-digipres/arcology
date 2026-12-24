@@ -157,9 +157,11 @@ class TestOneWordPlus(unittest.TestCase):
             self.skipTest('WeasyPrint is an optional PDF dependency')
 
         glyphs = 'M0W1' * 9
+        columns = (80, 96, 137, 48)
+        edge_lines = [('0123456789' * 14)[:width] for width in columns]
         data = _SETUP + b''.join(
-            b'\x1f9[.........................]' + bytes([48 + pitch]) + b'01\n' + glyphs.encode() + b'\n'
-            for pitch in range(4)
+            b'\x1f9[' + b'.' * (width - 2) + b']' + f'{pitch}01\n{glyphs}\n{edge}\n'.encode()
+            for pitch, (width, edge) in enumerate(zip(columns, edge_lines, strict=True))
         )
         html, warnings = convert_document(data, 'Pitch proof')
         self.assertEqual(warnings, [])
@@ -175,13 +177,14 @@ class TestOneWordPlus(unittest.TestCase):
             and box.element.get('class') == 'ruler'
         ]
         self.assertEqual(len(rulers), 4)
-        for ruler, expected in zip(rulers, (10, 12, 17.16, 6), strict=True):
+        for ruler, expected, edge in zip(rulers, (10, 12, 17.16, 6), edge_lines, strict=True):
             line = next(box for box in ruler.children if box.__class__.__name__ == 'LineBox')
             run = next(box for box in ruler.descendants() if getattr(box, 'text', '') == glyphs)
             scale = ruler.transformation_matrix[0][0] if ruler.transformation_matrix is not None else 1
             cpi = len(glyphs) * 96 / (run.width * scale)
             self.assertAlmostEqual(cpi, expected, delta=0.015)
             self.assertAlmostEqual(line.height, 16)  # 96 CSS pixels per inch at six lines per inch
+            self.assertIn(edge, [getattr(box, 'text', '') for box in ruler.descendants()])
 
     def test_picture_record_renders_in_document_order(self):
         data = _SETUP + b'Before\n\x1f80003000021WP_pics.Testcard\nAfter\n'
