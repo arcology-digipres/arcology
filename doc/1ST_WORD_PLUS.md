@@ -6,10 +6,12 @@ or a PDF with selectable text.
 
 Arcology also extracts the document text for the viewer and `content:` search,
 including documents found inside discs and archives. In the file list, use
-**HTML** to download a browser-readable copy or the download icon to retrieve
-the original file. The HTML includes PNGs already rendered by the Sprite worker
-when the referenced files are available and downloadable. To select existing
-artefacts for text reanalysis, use `flask reanalyse --contains-format 1wp --dry-run`.
+**PDF** to download a copy with selectable text, or use the download icon to
+retrieve the original file. Arcology generates the PDF at download time and
+includes PNGs already rendered by the Sprite worker when the referenced files
+are available and downloadable. Existing extracted documents can be downloaded
+without reanalysis. To select existing artefacts for text reanalysis, use
+`flask reanalyse --contains-format 1wp --dry-run`.
 
 Run from the Arcology checkout in an environment with the worker's Python
 dependencies. For text-only HTML, `requests` is sufficient in a fresh virtual

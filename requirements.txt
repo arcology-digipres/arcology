@@ -49,6 +49,9 @@ authlib
 # Keep the report's Impression resolver in sync with the worker Dockerfile.
 riscos-impression @ https://codeload.github.com/arcology-digipres/riscos-impression/tar.gz/93cde909522043de59e2ccf4ed7f6d30db2d6457
 
+# PDF downloads for 1st Word Plus documents
+weasyprint>=67
+
 # Test reporting (JUnit XML output for CI)
 unittest-xml-reporting
 

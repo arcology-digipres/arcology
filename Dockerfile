@@ -22,7 +22,7 @@ COPY requirements.txt /
 RUN set -e; \
 	apk update \
 	&& apk add --virtual .build-deps gcc g++ libffi-dev python3-dev musl-dev \
-	&& apk add --no-cache curl fontconfig libstdc++ libgcc \
+	&& apk add --no-cache curl fontconfig font-dejavu libstdc++ libgcc pango harfbuzz-subset \
 	&& pip install --no-cache-dir -r /requirements.txt \
 	&& pip install gunicorn \
 	&& CC=g++ CXX=g++ LDSHARED="g++ -shared" pip install --no-cache-dir py-tlsh \

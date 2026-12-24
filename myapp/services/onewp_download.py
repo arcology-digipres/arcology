@@ -1,7 +1,8 @@
-"""Build a downloadable HTML copy of an extracted 1st Word Plus document."""
+"""Build a downloadable PDF copy of an extracted 1st Word Plus document."""
 
 import json
 import re
+import subprocess
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from flask import abort, current_app, request, send_file
@@ -11,9 +12,10 @@ from arcology_shared.artefact_types import viewable_artefact_type
 from arcology_shared.enums import AnalysisStatus, AnalysisType, ArtefactType
 from arcology_shared.hints import HintKey
 from arcology_shared.onewp import MAX_DOCUMENT_BYTES, convert_document, sprite_reference_paths
+from arcology_shared.onewp_pdf import render_download_pdf
 from ..database import Analysis, ExtractedFile
 from ..visibility import can_download_despite_restrictions
-from .artefact_storage import resolve_extracted_file_path
+from .artefact_storage import resolve_extracted_file_path, safe_original_filename
 from .downloads import output_access_decision
 from .restrictions import collect_all_file_restrictions, collect_ancestor_file_restrictions
 
@@ -121,12 +123,12 @@ def _sprite_loader(document):
     return load
 
 
-def serve_onewp_html(file):
+def serve_onewp_pdf(file):
     """Convert after the caller has enforced the original download's access rules."""
     if not is_onewp_file(file):
         abort(404)
     if file.file_size is not None and file.file_size > MAX_DOCUMENT_BYTES:
-        abort(413, description='1st Word Plus document exceeds the HTML conversion limit')
+        abort(413, description='1st Word Plus document exceeds the PDF conversion limit')
     path = resolve_extracted_file_path(file)
     if not path:
         abort(404, description='Extracted file not found on disk')
@@ -136,15 +138,18 @@ def serve_onewp_html(file):
     except FileNotFoundError:
         abort(404, description='Extracted file not found on disk')
     if len(data) > MAX_DOCUMENT_BYTES:
-        abort(413, description='1st Word Plus document exceeds the HTML conversion limit')
+        abort(413, description='1st Word Plus document exceeds the PDF conversion limit')
 
-    name = re.sub(r'[,.]af8$', '', file.display_filename, flags=re.IGNORECASE)
+    name = safe_original_filename(re.sub(r'[,.]af8$', '', file.display_filename, flags=re.IGNORECASE))
     try:
         html, _warnings = convert_document(data, name, _sprite_loader(file))
     except ValueError as exc:
         abort(422, description=str(exc))
-    response = send_file(BytesIO(html.encode('utf-8')), mimetype='text/html', as_attachment=True,
-                         download_name=f'{name}.html')
+    try:
+        pdf = render_download_pdf(html)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        current_app.logger.exception('Could not render 1st Word Plus PDF for file %s', file.uuid)
+        abort(503, description='The 1st Word Plus PDF could not be generated.')
+    response = send_file(BytesIO(pdf), mimetype='application/pdf', as_attachment=True, download_name=f'{name}.pdf')
     response.cache_control.no_store = True
-    response.headers['Content-Security-Policy'] = "default-src 'none'; img-src data:; style-src 'unsafe-inline'"
     return response
