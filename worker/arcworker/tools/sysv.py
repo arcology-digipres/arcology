@@ -447,6 +447,22 @@ def validate_root_inode(stream, image_size: int, superblock: dict, *,
     return 'match'
 
 
+def truncated_torch_geometry(stream, image_size: int, declared_size: int | None) -> dict | None:
+    """Use the Torch partition extent to bound salvage of a clipped slice."""
+    if not isinstance(declared_size, int) or declared_size <= image_size:
+        return None
+    stream.seek(SUPERBLOCK_OFFSET)
+    try:
+        geometry = parse_superblock(stream.read(SUPERBLOCK_SIZE), declared_size)
+    except ValueError:
+        return None
+    if geometry['fs_size'] <= image_size:
+        return None
+    if validate_root_inode(stream, image_size, geometry) != 'match':
+        return None
+    return geometry
+
+
 def scan_superblocks(stream, image_size: int, *, max_bytes: int | None = None) -> list[dict]:
     """Find validated superblocks in a bounded prefix of the image.
 
@@ -595,7 +611,7 @@ class _SysVVolume:
 
     def __init__(self, stream, image_size: int, *, superblock: dict | None = None,
                  geometry: dict | None = None, damage_map: DdrescueMap | None = None,
-                 damaged_fill: bytes = DAMAGED_FILL_PATTERN):
+                 damaged_fill: bytes = DAMAGED_FILL_PATTERN, allow_truncated: bool = False):
         self.stream = stream
         self.image_size = image_size
         self._inode_cache: dict[int, dict] = {}
@@ -637,10 +653,14 @@ class _SysVVolume:
         self.isize = geometry['isize']
         self.fsize = geometry['fsize']
         self.fs_size = self.fsize * self.block_size
-        if self.fs_size > image_size:
+        self.truncated_bytes = max(0, self.fs_size - image_size)
+        if self.truncated_bytes and not allow_truncated:
             raise ValueError(
                 f'System V filesystem is truncated (needs {self.fs_size} bytes, '
                 f'image has {image_size})')
+        if self.truncated_bytes:
+            ranges = damage_map.bad_ranges if damage_map else []
+            self.damage_map = DdrescueMap([*ranges, (image_size, self.fs_size)])
         self.max_inodes = (self.isize - 2) * self.inodes_per_block
         self.volume_label = geometry.get('volume_label')
         self.superblock_metadata = {
@@ -679,10 +699,14 @@ class _SysVVolume:
     def _read_at(self, offset: int, length: int) -> bytes:
         if offset < 0 or length < 0 or offset + length > self.fs_size:
             raise ValueError('System V filesystem reference is outside the filesystem extent')
-        self.stream.seek(offset)
-        data = self.stream.read(length)
-        if len(data) != length:
+        available = max(0, min(length, self.image_size - offset))
+        if available:
+            self.stream.seek(offset)
+        data = self.stream.read(available)
+        if len(data) != available:
             raise ValueError('System V filesystem is truncated')
+        if available != length:
+            data = data.ljust(length, b'\0')
         if self.damage_map is not None:
             data, _ = self.damage_map.apply(data, offset, self.damaged_fill)
         return data
@@ -721,6 +745,8 @@ class _SysVVolume:
         if not 0 <= index < self.pointers_per_block:
             raise ValueError('System V indirect block index is out of range')
         offset = block * self.block_size + index * 4
+        if self.damage_map and self.damage_map.has_damage_in(offset, 4):
+            raise ValueError('System V indirect block entry is unreadable')
         return _read_u32(self._read_at(offset, 4), 0, self.byteorder)
 
     def _logical_block(self, inode: dict, logical: int) -> int:
@@ -770,6 +796,26 @@ class _SysVVolume:
 
     def iter_file_blocks_salvage(self, inode: dict):
         """Yield (bytes, damaged) pairs, filling unreadable/map-damaged blocks."""
+        for data, damaged_ranges in self._iter_file_blocks_salvage(inode):
+            yield data, bool(damaged_ranges)
+
+    def iter_directory_blocks_salvage(self, inode: dict):
+        """Yield directory spans, excluding only records that overlap damage."""
+        for data, damaged_ranges in self._iter_file_blocks_salvage(inode):
+            cursor = 0
+            for start, end in damaged_ranges:
+                first = start // DIRECTORY_ENTRY_SIZE * DIRECTORY_ENTRY_SIZE
+                stop = (end + DIRECTORY_ENTRY_SIZE - 1) // DIRECTORY_ENTRY_SIZE * DIRECTORY_ENTRY_SIZE
+                if cursor < first:
+                    yield data[cursor:first], False
+                if cursor < stop:
+                    yield data[max(cursor, first):stop], True
+                    cursor = stop
+            if cursor < len(data):
+                yield data[cursor:], False
+
+    def _iter_file_blocks_salvage(self, inode: dict):
+        """Yield each block with its damaged byte ranges relative to the block."""
         size = inode['size']
         if size > self.fs_size:
             raise ValueError('System V file size exceeds filesystem extent')
@@ -781,19 +827,20 @@ class _SysVVolume:
             except ValueError:
                 block = None
             if block is None:
-                yield self._damaged_block_bytes(count), True
+                yield self._damaged_block_bytes(count), [(0, count)]
             elif block == 0:
-                yield bytes(count), False
+                yield bytes(count), []
             elif not self.isize <= block < self.fsize:
-                yield self._damaged_block_bytes(count), True
+                yield self._damaged_block_bytes(count), [(0, count)]
             else:
                 offset = block * self.block_size
                 try:
                     data = self._read_at(offset, count)
-                    damaged = bool(self.damage_map and self.damage_map.has_damage_in(offset, count))
-                    yield data, damaged
                 except ValueError:
-                    yield self._damaged_block_bytes(count), True
+                    yield self._damaged_block_bytes(count), [(0, count)]
+                else:
+                    ranges = self.damage_map.ranges_for(offset, count) if self.damage_map else []
+                    yield data, [(start - offset, end - offset) for start, end in ranges]
             remaining -= count
             logical += 1
 
@@ -1172,7 +1219,8 @@ def _open_salvage_volume(stream, image_size: int, *,
 
 def _salvage_extract(stream, image_size: int, published: Path, *,
                      damage_map: DdrescueMap | None = None,
-                     damaged_fill: bytes = DAMAGED_FILL_PATTERN) -> tuple[list[dict], dict]:
+                     damaged_fill: bytes = DAMAGED_FILL_PATTERN,
+                     declared_torch_size: int | None = None) -> tuple[list[dict], dict]:
     """Carve readable metadata from a damaged System V filesystem.
 
     Traversal starts at the root when its directory block survives.  Directories
@@ -1180,9 +1228,17 @@ def _salvage_extract(stream, image_size: int, published: Path, *,
     from the inode table under ``lost+found/inode_<n>``.  Files with damaged
     data blocks keep their known path under ``lost+found/<original path>``.
     """
-    volume = _open_salvage_volume(
-        stream, image_size, damage_map=damage_map, damaged_fill=damaged_fill)
+    geometry = truncated_torch_geometry(stream, image_size, declared_torch_size)
+    if geometry and not (damage_map and damage_map.has_damage_in(
+            SUPERBLOCK_OFFSET, SUPERBLOCK_SIZE)):
+        volume = _SysVVolume(stream, image_size, geometry=geometry, damage_map=damage_map,
+                             damaged_fill=damaged_fill, allow_truncated=True)
+    else:
+        volume = _open_salvage_volume(
+            stream, image_size, damage_map=damage_map, damaged_fill=damaged_fill)
     files, recovery = _salvage_extract_volume(volume, published)
+    if volume.truncated_bytes:
+        recovery['truncated_bytes'] = volume.truncated_bytes
     recovery['superblock'] = volume.superblock_metadata
     recovery['integrity'] = validate_volume_integrity(volume)
     return files, recovery
@@ -1227,7 +1283,7 @@ def _salvage_extract_volume(volume, published: Path) -> tuple[list[dict], dict]:
         if size <= 0 or size % DIRECTORY_ENTRY_SIZE:
             warn(f'directory inode {number} has an invalid size {size}')
             return entries
-        for chunk, damaged in volume.iter_file_blocks_salvage(inode):
+        for chunk, damaged in volume.iter_directory_blocks_salvage(inode):
             if damaged:
                 warn(f'directory inode {number} has an unreadable data block')
                 continue
@@ -1247,6 +1303,8 @@ def _salvage_extract_volume(volume, published: Path) -> tuple[list[dict], dict]:
                 if len(entries) >= MAX_ENTRIES:
                     warn(f'directory inode {number} exceeds entry limit')
                     break
+            if len(entries) >= MAX_ENTRIES:
+                break
         dots = {name for _, name in entries if name in (b'.', b'..')}
         if dots != {b'.', b'..'}:
             warn(f'directory inode {number} is missing . or .. entries')
@@ -1818,6 +1876,9 @@ class _DumpVolume:
             remaining -= count
             logical += 1
 
+    # The tape reader only has damage information at whole-block granularity.
+    iter_directory_blocks_salvage = iter_file_blocks_salvage
+
     def directory_entries(self, inode: dict) -> list[tuple[int, bytes]]:
         if stat.S_IFMT(inode['mode']) != stat.S_IFDIR:
             raise ValueError('System V directory inode has the wrong type')
@@ -2175,7 +2236,8 @@ def extract_sysv(image: Path, output_dir: Path, *, salvage: bool = True,
                         try:
                             files, recovery = _salvage_extract(
                                 stream, image_size, published,
-                                damage_map=damage_map, damaged_fill=fill)
+                                damage_map=damage_map, damaged_fill=fill,
+                                declared_torch_size=(map_geometry or {}).get('declared_torch_size'))
                         except (OSError, ValueError, KeyError, TypeError, OverflowError) as exc:
                             raise ValueError(
                                 f'{strict_error} (salvage recovery failed: {exc})') from strict_error

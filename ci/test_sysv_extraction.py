@@ -409,6 +409,26 @@ class TestSysVExtraction(unittest.TestCase):
                              for warning in result['recovery']['warnings']))
         self.assertEqual((self.output / 'lost+found/inode_13').read_bytes(), b'bytes')
 
+    def test_ddrescue_map_preserves_directory_entries_in_readable_sector(self):
+        from worker.arcworker.tools.sysv import extract_sysv
+        data = make_sysv_image()
+        # The second sector contains a surviving entry for an allocated inode.
+        # Name bytes from the lost sector must not be used, even if nonzero.
+        entries = [(2, b'.'), (2, b'..'), (3, b'lost-name')]
+        entries.extend([(0, b'')] * (32 - len(entries)))
+        entries.append((12, b'surviving-name'))
+        set_directory(data, 4, entries)
+        set_inode(data, 2, 0o40755, len(entries) * 16, (4,), nlink=2)
+        self.image.write_bytes(data)
+        mapfile = self.root / 'disc.map'
+        mapfile.write_text(f'{4 * BLOCK:#x} 0x200 -\n')
+        result = extract_sysv(self.image, self.output, ddrescue_map=mapfile)
+        self.assertTrue(result['success'], result)
+        records = {row['path']: row for row in result['files']}
+        self.assertIn('surviving-name', records)
+        self.assertIn('lost+found/inode_3', records)
+        self.assertNotIn('lost-name', records)
+
     def test_malformed_ddrescue_map_does_not_break_extraction(self):
         from worker.arcworker.tools.sysv import extract_sysv
         self.image.write_bytes(make_sysv_image())
@@ -458,6 +478,25 @@ class TestSysVExtraction(unittest.TestCase):
         self.assertFalse(result['success'])
         self.assertIn('truncated', result['error'])
         self.assertFalse(self.output.exists())
+
+    def test_clipped_torch_partition_recovers_named_files(self):
+        from worker.arcworker.analyses.partition import _identify_partition
+        from worker.arcworker.tools.sysv import DAMAGED_FILL_PATTERN, extract_sysv
+        data = make_sysv_image()
+        set_inode(data, 12, 0o100644, 5, (45,))
+        self.image.write_bytes(data[:40 * BLOCK])
+        partition = {
+            'partition_type': {'scheme': 'torch'},
+            'declared_size_bytes': FSIZE * BLOCK,
+        }
+        _identify_partition(partition, self.image, '')
+        self.assertEqual(partition['filesystem'], 'sysv')
+        self.assertNotIn('extraction_skip_reason', partition)
+        result = extract_sysv(self.image, self.output, map_geometry=partition['sysv_geometry'])
+        self.assertTrue(result['success'], result)
+        self.assertEqual(result['recovery']['truncated_bytes'], 8 * BLOCK)
+        self.assertEqual((self.output / 'file').read_bytes(), b'hello')
+        self.assertEqual((self.output / 'lost+found/text').read_bytes(), DAMAGED_FILL_PATTERN[:5])
 
     def test_storage_collision_is_rejected_before_publication(self):
         from worker.arcworker.tools.sysv import extract_sysv
