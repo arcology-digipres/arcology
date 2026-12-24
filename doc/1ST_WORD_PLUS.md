@@ -60,8 +60,14 @@ Arcology uses the current partition's label for documents at disc level.
   Sprite is unavailable. The reference fixture's `0023 00009` and
   `0007 00009` match horizontal character columns 23 and 7 in the editor.
   The renderer uses those columns for an approximate horizontal offset.
-  Their stream positions differ while the trailing five digits match. The
-  meaning of those digits and the exact graphic overlay are still unverified.
+  Their stream positions differ while the trailing five digits match. In
+  `1WpDoc2`, saved at the `HostFS::$` root, three paths under `PPJSite`
+  use `00001` and three qualified `ADFS::1WP_Prog.$` paths use `00009`.
+  The original `Printtest` is in `1WP_docs` and uses `00002` for a
+  reference into the sibling directory `1WP_pics`. This suggests directory
+  relative, one level up, and fully qualified paths respectively. The samples
+  leave open whether `00002` counts parent directories or selects the disc
+  root. The graphic overlay is still approximate.
   [Release 2 manual, pp. 44–45](https://www.4corn.co.uk/archive/docs/1st%20Word%20Plus%20%28Release%202%29-opt.pdf#page=51)
 - **Footnotes.** The Release 2 fixture stores native references as
   `0x18`, an ASCII pair such as `02,1`, and another `0x18`. The first

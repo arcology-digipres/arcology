@@ -15,7 +15,8 @@ _NOTE_REFERENCE = re.compile(rb'\x18[0-9]{2,4},([0-9]{1,3})\x18')
 _NOTE_RECORD = re.compile(rb'\x1fN([0-9]{3}):[0-9]{12}')
 _ADFS_PICTURE_PATH = re.compile(r'ADFS::([^.]+)\.\$\.(.+)', re.IGNORECASE)
 _TOKENS = re.compile(
-    rb'(?:^|(?<=[\x0c\r]))\x1f[^\r\n]*(?:\r?\n|\r|$)'  # format record
+    # A record can follow a hard break or a two-byte conditional break.
+    rb'(?:^|(?<=[\x0c\r])|(?<=\x0b.))\x1f[^\r\n]*(?:\r?\n|\r|$)'
     rb'|\x1b\xc0.*?(?:\x1b\x00|\Z)'   # literal printer commands
     rb'|' + _NOTE_REFERENCE.pattern +
     rb'|\x1b.?|\x18.{0,3}|\x0b.?|\r\n'  # controls with operands

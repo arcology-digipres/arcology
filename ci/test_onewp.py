@@ -31,6 +31,32 @@ class TestOneWordPlus(unittest.TestCase):
         self.assertIn('REF THREE[3]', text)
         self.assertIn('NOTE ONE START\n   NOTE ONE END', text)
         self.assertIn('NOTE THREE ONLY', text)
+
+    def test_picture_records_after_conditional_page_breaks(self):
+        data = (Path(__file__).parent / 'fixtures' / '1WpDoc2,af8').read_bytes()
+        pictures = []
+
+        def load_picture(name):
+            pictures.append(name)
+            return b'png'
+
+        html, warnings = convert_document(data, 'Release 2 picture fixture', load_picture)
+        self.assertEqual(warnings, [])
+        self.assertEqual(pictures, [
+            'PPJSite.!PPJunior.Sprites',
+            'PPJSite.!PPJunior.Sprites22',
+            'ADFS::1WP_Prog.$.!1stWord+.!Sprites',
+            'PPJSite.!PPJunior.!Sprites',
+            'ADFS::1WP_Prog.$.!1stWord+.1wp_sprite',
+            'ADFS::1WP_Prog.$.!1stWord+.1wp_sprite',
+        ])
+        self.assertIn('margin-left: 19ch', html)
+        self.assertIn('margin-left: 12ch', html)
+        text, warnings = convert_text(data)
+        self.assertEqual(warnings, [])
+        self.assertNotIn('PPJSite', text)
+        self.assertIn('REF TWO[2]', text)
+        self.assertIn('NOTE THREE ONLY', text)
     def test_text_styles_controls_and_html_escaping(self):
         data = _SETUP + (
             b'\x1f1\x1fIt\x91s a header\x1f\n'
