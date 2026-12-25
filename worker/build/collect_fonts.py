@@ -1,0 +1,195 @@
+"""Collect faces from local font trees and an allowlist of RISC OS CDs."""
+
+import hashlib
+import json
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+MAX_FONT_BYTES = 4 * 1024 * 1024
+
+
+def sevenzip(*args):
+    return subprocess.run(
+        ['7z', *args], check=True, capture_output=True, timeout=90,
+    ).stdout
+
+
+class Disc:
+    def __init__(self, image):
+        self.image = image
+        listing = sevenzip('l', '-slt', '-sccUTF-8', '--', str(image))
+        files = listing.decode('utf-8').partition('----------')[2]
+        self.members = {}
+        for entry in files.strip().split('\n\n'):
+            fields = dict(line.split(' = ', 1) for line in entry.splitlines() if ' = ' in line)
+            name, size = fields.get('Path'), fields.get('Size', '')
+            if name and size.isdecimal() and 0 < int(size) <= MAX_FONT_BYTES:
+                self.members[name.casefold()] = (name, int(size))
+
+    def read(self, name):
+        member = self.members.get(name.casefold())
+        if member is None:
+            return None
+        actual, size = member
+        data = sevenzip('x', '-so', '-spd', '--', str(self.image), actual)
+        if len(data) != size:
+            raise ValueError(f'{actual} has an unexpected size')
+        return data
+
+    def matches(self, identity):
+        return all(
+            (data := self.read(name)) is not None
+            and hashlib.sha256(data).hexdigest() == digest
+            for name, digest in identity.items()
+        )
+
+
+class NativeTree:
+    def __init__(self, root):
+        self.root = root
+
+    def read(self, name):
+        path = self.root / name
+        if path.is_file() and 0 < path.stat().st_size <= MAX_FONT_BYTES:
+            return path.read_bytes()
+        return None
+
+    def fonts(self):
+        discovered = {}
+        for directory in sorted({path.parent for path in self.root.rglob('*')
+                                 if path.name.casefold().startswith('intmetric')}):
+            entries = {path.name.partition(',')[0].casefold(): path.relative_to(self.root).as_posix()
+                       for path in sorted(directory.iterdir()) if path.is_file()}
+            for suffix in ('', *map(str, range(10))):
+                metrics = entries.get(f'intmetric{suffix}' if suffix else 'intmetrics')
+                outlines = entries.get(f'outlines{suffix}')
+                if not metrics or not outlines or not (data := self.read(metrics)):
+                    continue
+                name = data[:40].split(b'\0', 1)[0].decode('latin-1').strip()
+                if not name or not name.isprintable() or '/' in name or '\\' in name:
+                    continue
+                spec = {'native': [metrics, outlines]}
+                if name.casefold() in {'jotter', 'jotter.oblique'}:
+                    spec['encoding'] = 'latin1'
+                if suffix:
+                    base = entries.get(f'base{suffix}')
+                    if base is None:
+                        for ancestor in (directory, *directory.parents):
+                            if not ancestor.is_relative_to(self.root):
+                                break
+                            base = next((path.relative_to(self.root).as_posix()
+                                         for path in ancestor.glob('*/[Bb][Aa][Ss][Ee]' + suffix + '*')
+                                         if path.parent.name.casefold() == 'encodings'), None)
+                            if base is not None:
+                                break
+                    if base is None:
+                        print(f'{name}: missing Base{suffix} for the numbered outlines', file=sys.stderr)
+                        continue
+                    spec['base'] = base
+                discovered.setdefault(name, spec)
+        return discovered
+
+
+def convert_native(disc, spec, dest):
+    metrics, outlines = (disc.read(name) for name in spec['native'])
+    # Some RISC OS outline files are aliases pointing at another font.
+    if not metrics or not outlines or not outlines.startswith(b'FONT'):
+        return False
+    with TemporaryDirectory(prefix='arcology-native-font-') as tmp:
+        directory = Path(tmp)
+        suffix = ''
+        if 'base' in spec:
+            suffix = Path(spec['native'][1]).name.partition(',')[0][-1]
+            if not (encoding := disc.read(spec['base'])):
+                return False
+            (directory / f'Base{suffix}').write_bytes(encoding)
+        (directory / (f'IntMetric{suffix}' if suffix else 'IntMetrics')).write_bytes(metrics)
+        (directory / f'Outlines{suffix}').write_bytes(outlines)
+        subprocess.run(['acorn2sfd', str(directory)], cwd=directory, check=True, timeout=30)
+        files = list(directory.glob('*.sfd'))
+        if len(files) != 1:
+            return False
+        subprocess.run(
+            ['fontforge', '-quiet', '-lang=py', '-script',
+             str(Path(__file__).with_name('export_native_font.py')),
+             str(files[0]), str(dest), spec.get('encoding', '')],
+            check=True, timeout=30,
+        )
+    return dest.is_file()
+
+
+def collect(input_dir, defaults, catalogue, output, aliases=None):
+    received = {}
+    for image in sorted(input_dir.iterdir()):
+        if image.suffix.casefold() != '.iso' or not image.is_file():
+            continue
+        try:
+            disc = Disc(image)
+            title = next((title for title, spec in catalogue.items() if disc.matches(spec['identity'])), None)
+        except (subprocess.SubprocessError, ValueError) as exc:
+            print(f'Skipping {image.name}: {exc}', file=sys.stderr)
+            continue
+        if title is None:
+            print(f'Unrecognized font disc: {image.name}', file=sys.stderr)
+        else:
+            received.setdefault(title, disc)
+
+    output.mkdir(parents=True, exist_ok=True)
+    faces = output / 'catalogue'
+    faces.mkdir(exist_ok=True)
+    mappings = {name.casefold(): (name, [*paths]) for name, paths in defaults.items()}
+    found = {}
+    native = NativeTree(input_dir / 'native')
+    opentype = NativeTree(input_dir / 'opentype')
+    ready_faces = {font.stem: {'opentype': font.relative_to(opentype.root).as_posix()}
+                   for font in sorted(opentype.root.rglob('*'))
+                   if font.is_file() and font.suffix.casefold() in {'.otf', '.ttf'}}
+    inputs = [('local preconverted fonts', opentype, ready_faces),
+              ('local native fonts', native, native.fonts())]
+    inputs.extend((title, received[title], spec['fonts'])
+                  for title, spec in catalogue.items() if title in received)
+    # Choose a ready-made face across all present discs before converting a
+    # native copy. The manifest order breaks ties between equivalent copies.
+    for kind in ('opentype', 'native'):
+        for title, disc, fonts in inputs:
+            for name, source in fonts.items():
+                key = name.casefold()
+                if key in found or kind not in source:
+                    continue
+                suffix = Path(source[kind]).suffix.lower() if kind == 'opentype' else '.otf'
+                dest = faces / (hashlib.sha256(key.encode()).hexdigest()[:20] + suffix)
+                try:
+                    if kind == 'opentype':
+                        data = disc.read(source[kind])
+                        if not data or data[:4] not in (b'\x00\x01\x00\x00', b'OTTO', b'true'):
+                            continue
+                        dest.write_bytes(data)
+                    elif not convert_native(disc, source, dest):
+                        continue
+                except (OSError, subprocess.SubprocessError, ValueError) as exc:
+                    dest.unlink(missing_ok=True)
+                    print(f'{title}: could not collect {name}: {exc}', file=sys.stderr)
+                    continue
+                found[key] = dest.relative_to(output).as_posix()
+                mappings.setdefault(key, (name, []))[1].insert(0, found[key])
+    for name, alternatives in (aliases or {}).items():
+        key = name.casefold()
+        if key in found:
+            continue
+        candidates = list(dict.fromkeys(
+            path for face in alternatives for path in mappings.get(face.casefold(), ('', []))[1]
+        ))
+        if candidates:
+            mappings.setdefault(key, (name, []))[1][:0] = candidates
+    (output / 'font-mapping.json').write_text(
+        json.dumps(dict(mappings.values()), indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
+    )
+    print(f'Collected {len(found)} font faces from {len(received)} recognized discs')
+
+
+if __name__ == '__main__':
+    input_dir, defaults, catalogue, aliases, output = map(Path, sys.argv[1:])
+    collect(input_dir, json.loads(defaults.read_text()), json.loads(catalogue.read_text()),
+            output, json.loads(aliases.read_text()))

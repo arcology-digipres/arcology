@@ -24,6 +24,7 @@ from arcology_shared.enums import AnalysisType
 from arcology_shared.fontconfig import (
     MAPPING_FILENAMES,
     collect_aliases,
+    drawfile_face_family,
     font_families,
     fontconfig_available,
     fontconfig_family_key,
@@ -405,20 +406,41 @@ def _impression_availability(requests, roots):
             os.environ[env_key] = previous
 
 
-def _worker_font_inventory(path: str) -> tuple[set[str] | None, bool]:
+def _worker_font_inventory(path: str) -> tuple[set[str] | None, bool, set[str] | None]:
     try:
         inventory = json.loads(Path(path).read_text(encoding='utf-8'))
     except (OSError, ValueError):
-        return None, False
+        return None, False, None
     if not isinstance(inventory, dict):
-        return None, False
-    names = inventory.get('drawfile_families')
-    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
-        return None, False
-    return set(names), inventory.get('uses_shared_fonts') is True
+        return None, False, None
+
+    def names_for(key):
+        names = inventory.get(key)
+        return set(names) if isinstance(names, list) and all(isinstance(name, str) for name in names) else None
+
+    return names_for('drawfile_families'), inventory.get('uses_shared_fonts') is True, names_for('impression_aliases')
 
 
-def _font_availability(rows, roots, manifest_found, draw_families, worker_families):
+def _worker_impression_availability(requests, aliases):
+    from riscos_impression.output.ttf_font import _norm_name
+
+    standard = {name.lower() for name in _STANDARD_PDF_FONTS}
+    result = {}
+    for request in requests:
+        _, name, weight, slant = request
+        base = _norm_name(name)
+        candidates = {base}
+        if slant in {'italic', 'oblique'}:
+            candidates.update({base + 'italic', base + 'oblique'})
+        if weight in {'semibold', 'bold', 'extrabold', 'black'}:
+            candidates.update({base + 'bold', base + 'bolditalic'})
+            if slant in {'italic', 'oblique'}:
+                candidates.add(base + 'boldoblique')
+        result[request] = name.lower() in standard or bool(candidates & aliases)
+    return result
+
+
+def _font_availability(rows, roots, manifest_found, draw_families, worker_families, worker_impression):
     """Resolve each distinct requested face for the converter that used it."""
     requests = {(row.converter, row.font_name, row.weight, row.slant) for row in rows}
     available = dict.fromkeys(requests)
@@ -431,13 +453,16 @@ def _font_availability(rows, roots, manifest_found, draw_families, worker_famili
             normalised = {fontconfig_family_key(family) for family in families}
             for request in drawfile:
                 family = fontconfig_family_key(request[1].split('.', 1)[0])
-                if family in normalised:
+                exact = fontconfig_family_key(drawfile_face_family(request[1]))
+                if exact in normalised or family in normalised:
                     available[request] = True
                 elif worker_families is not None:
                     available[request] = False
 
     impression = {request for request in requests if request[0] == 'impression'}
-    if impression and manifest_found:
+    if impression and worker_impression is not None:
+        available.update(_worker_impression_availability(impression, worker_impression))
+    elif impression and manifest_found:
         available.update(_impression_availability(impression, roots))
     return available
 
@@ -466,9 +491,10 @@ def collect_document_font_report(*, format_filter: str | None = None,
         substring = font_filter.casefold()
         rows = [row for row in rows if substring in row.font_name.casefold()]
     worker_families = None
+    worker_impression = None
     inventory_path = os.environ.get('ARCOLOGY_DRAWFILE_FONT_INVENTORY')
     if inventory_path and not font_dirs:
-        worker_families, uses_shared_fonts = _worker_font_inventory(inventory_path)
+        worker_families, uses_shared_fonts, worker_impression = _worker_font_inventory(inventory_path)
         # The web container cannot inspect the fonts bundled in the worker.
         manifest_found = manifest_found and uses_shared_fonts
 
@@ -477,7 +503,7 @@ def collect_document_font_report(*, format_filter: str | None = None,
         row.converter == 'drawfile' for row in rows
     ):
         draw_families = _drawfile_families(roots)
-    availability = _font_availability(rows, roots, manifest_found, draw_families, worker_families)
+    availability = _font_availability(rows, roots, manifest_found, draw_families, worker_families, worker_impression)
 
     grouped = {}
     for name, family, weight, slant, converter, artefact_id, partition_id, file_path in rows:
@@ -505,7 +531,8 @@ def collect_document_font_report(*, format_filter: str | None = None,
         fonts.append(entry)
     fonts.sort(key=lambda entry: (entry['font_name'], entry['formats']))
     return {
-        'manifest_found': manifest_found or worker_families is not None or bool(draw_families),
+        'manifest_found': (manifest_found or worker_families is not None
+                           or worker_impression is not None or bool(draw_families)),
         'fonts': fonts,
     }
 

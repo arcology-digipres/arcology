@@ -1,0 +1,195 @@
+{
+  "AvantG.Book": [
+    "/usr/share/fonts/opentype/urw-base35/URWGothic-Book.otf"
+  ],
+  "AvantG.Book.Oblique": [
+    "/usr/share/fonts/opentype/urw-base35/URWGothic-BookOblique.otf"
+  ],
+  "AvantG.Demi": [
+    "/usr/share/fonts/opentype/urw-base35/URWGothic-Demi.otf"
+  ],
+  "AvantG.Demi.Oblique": [
+    "/usr/share/fonts/opentype/urw-base35/URWGothic-DemiOblique.otf"
+  ],
+  "AvantGarde.Book": [
+    "/usr/share/fonts/opentype/urw-base35/URWGothic-Book.otf"
+  ],
+  "BookM.Demi": [
+    "/usr/share/fonts/opentype/urw-base35/URWBookman-Demi.otf"
+  ],
+  "BookM.Demi.Italic": [
+    "/usr/share/fonts/opentype/urw-base35/URWBookman-DemiItalic.otf"
+  ],
+  "BookM.Light": [
+    "/usr/share/fonts/opentype/urw-base35/URWBookman-Light.otf"
+  ],
+  "BookM.Light.Italic": [
+    "/usr/share/fonts/opentype/urw-base35/URWBookman-LightItalic.otf"
+  ],
+  "Bookman.Demi": [
+    "/usr/share/fonts/opentype/urw-base35/URWBookman-Demi.otf"
+  ],
+  "Corpus.Bold": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Corpus.Bold.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusMonoPS-Bold.otf"
+  ],
+  "Corpus.Bold.Oblique": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Corpus.Bold.Oblique.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusMonoPS-BoldItalic.otf"
+  ],
+  "Corpus.Medium": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Corpus.Medium.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusMonoPS-Regular.otf"
+  ],
+  "Corpus.Medium.Oblique": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Corpus.Medium.Oblique.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusMonoPS-Italic.otf"
+  ],
+  "Homerton.Bold": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Homerton.Bold.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusSans-Bold.otf"
+  ],
+  "Homerton.Bold.Oblique": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Homerton.Bold.Oblique.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusSans-BoldItalic.otf"
+  ],
+  "Homerton.Medium": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Homerton.Medium.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusSans-Regular.otf"
+  ],
+  "Homerton.Medium.Oblique": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Homerton.Medium.Oblique.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusSans-Italic.otf"
+  ],
+  "NewHall.Bold": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/NewHall.Bold.otf",
+    "/usr/share/fonts/opentype/urw-base35/C059-Bold.otf"
+  ],
+  "NewHall.Bold.Italic": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/NewHall.Bold.Italic.otf",
+    "/usr/share/fonts/opentype/urw-base35/C059-BdIta.otf"
+  ],
+  "NewHall.Medium": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/NewHall.Medium.otf",
+    "/usr/share/fonts/opentype/urw-base35/C059-Roman.otf"
+  ],
+  "NewHall.Medium.Italic": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/NewHall.Medium.Italic.otf",
+    "/usr/share/fonts/opentype/urw-base35/C059-Italic.otf"
+  ],
+  "NewSchbook.Bold": [
+    "/usr/share/fonts/opentype/urw-base35/C059-Bold.otf"
+  ],
+  "NewSchbook.Bold.Oblique": [
+    "/usr/share/fonts/opentype/urw-base35/C059-BdIta.otf"
+  ],
+  "NewSchbook.Medium": [
+    "/usr/share/fonts/opentype/urw-base35/C059-Roman.otf"
+  ],
+  "NewSchbook.Medium.Oblique": [
+    "/usr/share/fonts/opentype/urw-base35/C059-Italic.otf"
+  ],
+  "NwCenSchBk.Roman": [
+    "/usr/share/fonts/opentype/urw-base35/C059-Roman.otf"
+  ],
+  "Pembroke.Bold": [
+    "/usr/share/fonts/opentype/urw-base35/P052-Bold.otf"
+  ],
+  "Pembroke.Bold.Italic": [
+    "/usr/share/fonts/opentype/urw-base35/P052-BoldItalic.otf"
+  ],
+  "Pembroke.Medium": [
+    "/usr/share/fonts/opentype/urw-base35/P052-Roman.otf"
+  ],
+  "Pembroke.Medium.Italic": [
+    "/usr/share/fonts/opentype/urw-base35/P052-Italic.otf"
+  ],
+  "Sassoon.Primary": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Sassoon.Primary.otf"
+  ],
+  "Sassoon.Primary.Bold": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Sassoon.Primary.Bold.otf"
+  ],
+  "Selwyn": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Selwyn.otf"
+  ],
+  "Sidney": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Sidney.otf"
+  ],
+  "System.Fixed": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/System.Fixed.otf"
+  ],
+  "System.Medium": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/System.Medium.otf"
+  ],
+  "TeX.cmbx10": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman10-bold.otf"
+  ],
+  "TeX.cmbx12": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman12-bold.otf"
+  ],
+  "TeX.cmbxsl10": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmromanslant10-bold.otf"
+  ],
+  "TeX.cmr10": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman10-regular.otf"
+  ],
+  "TeX.cmr12": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman12-regular.otf"
+  ],
+  "TeX.cmr17": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman17-regular.otf"
+  ],
+  "TeX.cmr6": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman6-regular.otf"
+  ],
+  "TeX.cmr8": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman8-regular.otf"
+  ],
+  "TeX.cmr9": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman9-regular.otf"
+  ],
+  "TeX.cmti10": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman10-italic.otf"
+  ],
+  "TeX.cmti9": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmroman9-italic.otf"
+  ],
+  "TeX.cmtt10": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmmono10-regular.otf"
+  ],
+  "TeX.cmtt9": [
+    "/usr/share/texmf/fonts/opentype/public/lm/lmmono9-regular.otf"
+  ],
+  "Trinity.Bold": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Trinity.Bold.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusRoman-Bold.otf"
+  ],
+  "Trinity.Bold.Italic": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Trinity.Bold.Italic.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusRoman-BoldItalic.otf"
+  ],
+  "Trinity.Medium": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Trinity.Medium.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusRoman-Regular.otf"
+  ],
+  "Trinity.Medium.Italic": [
+    "/usr/share/fonts/arcology/riscos-free-fonts/Fonts/Trinity.Medium.Italic.otf",
+    "/usr/share/fonts/opentype/urw-base35/NimbusRoman-Italic.otf"
+  ],
+  "Zapf.Chancery": [
+    "/usr/share/fonts/opentype/urw-base35/Z003-MediumItalic.otf"
+  ],
+  "Zapf.Chancery.Medium.Italic": [
+    "/usr/share/fonts/opentype/urw-base35/Z003-MediumItalic.otf"
+  ],
+  "Zapf.Dingbats": [
+    "/usr/share/fonts/opentype/urw-base35/D050000L.otf"
+  ],
+  "ZapfChance": [
+    "/usr/share/fonts/opentype/urw-base35/Z003-MediumItalic.otf"
+  ],
+  "ZapfChance.Oblique": [
+    "/usr/share/fonts/opentype/urw-base35/Z003-MediumItalic.otf"
+  ]
+}

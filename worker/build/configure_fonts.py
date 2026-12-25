@@ -11,12 +11,15 @@ from xml.etree import ElementTree
 from arcology_shared.fontconfig import (
     MAPPING_FILENAMES,
     collect_aliases,
+    drawfile_face_family,
     fontconfig_family_key,
+    mapped_font_faces,
     write_config,
 )
 
 DEFAULT_FONT_DIR = Path('/usr/share/fonts/arcology')
 DEFAULT_OUTPUT = Path('/etc/fonts/conf.d/99-arcology-riscos-fonts.conf')
+DEFAULT_FACE_INVENTORY = Path('/etc/fonts/arcology-drawfile-faces.json')
 
 
 def installed_font_families() -> set[str]:
@@ -109,6 +112,15 @@ def has_usable_fonts(font_dir: Path) -> bool:
     return bool(all_fonts())
 
 
+def impression_font_aliases(faces):
+    from riscos_impression.output.extra_fonts import all_fonts, find_font
+    from riscos_impression.output.ttf_font import _norm_name
+
+    aliases = {alias for font in all_fonts() for alias in font.aliases}
+    aliases.update(_norm_name(name) for name in faces if find_font(name) is not None)
+    return sorted(aliases)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args and args[0] == '--has-fonts':
@@ -116,10 +128,25 @@ def main(argv: list[str] | None = None) -> int:
     font_dir = Path(args[0]) if args else DEFAULT_FONT_DIR
     output_path = Path(args[1]) if len(args) > 1 else DEFAULT_OUTPUT
     aliases = collect_aliases(font_dir)
-    write_config(aliases, output_path)
+    roots = [Path(part) for part in os.environ.get('RISCOS_IMPRESSION_FONT_DIR', '').split(os.pathsep)
+             if part] if font_dir == DEFAULT_FONT_DIR else []
+    if font_dir not in roots:
+        roots.append(font_dir)
+    faces = {name.casefold(): path.absolute()
+             for root in roots for name, path, _ in mapped_font_faces(root)}
+    write_config(aliases, output_path, faces)
+    if font_dir == DEFAULT_FONT_DIR:
+        # Changing scan rules requires refreshing even when the same fonts
+        # were previously cached by the base image.
+        directories = {root for root in roots if root.is_dir()} | {path.parent for path in faces.values()}
+        subprocess.run(['fc-cache', '-f', *map(str, sorted(directories))], check=True)
+        installed = {fontconfig_family_key(name) for name in installed_font_families()}
+        exact = sorted(name for name in faces if fontconfig_family_key(drawfile_face_family(name)) in installed)
+        DEFAULT_FACE_INVENTORY.write_text(json.dumps(exact), encoding='utf-8')
     inventory_path = os.environ.get('ARCOLOGY_DRAWFILE_FONT_INVENTORY')
     if inventory_path:
-        subprocess.run(['fc-cache', '-f', str(font_dir)], check=True)
+        if font_dir != DEFAULT_FONT_DIR:
+            subprocess.run(['fc-cache', '-f', str(font_dir)], check=True)
         installed = installed_font_families()
         families = installed | configured_font_aliases(installed)
         inventory = Path(inventory_path)
@@ -129,6 +156,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 json.dump({
                     'drawfile_families': sorted(families),
+                    'impression_aliases': impression_font_aliases(faces),
                     'uses_shared_fonts': font_dir.resolve() == Path('/mnt/arcology-fonts'),
                 }, temp)
                 temp.flush()

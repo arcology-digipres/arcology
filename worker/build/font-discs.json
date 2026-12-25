@@ -1,0 +1,584 @@
+{
+  "Electronic Font Foundry 2.5": {
+    "identity": {
+      "TRUETYPE/FONTS/NSBBR.TTF": "5b9f25bef5b117bb9a51c48feee4179b2d24cdf3c77c1892ba472249dbf76a37"
+    },
+    "fonts": {
+      "Albert": {
+        "opentype": "TRUETYPE/FONTS/ALBRR.TTF",
+        "native": [
+          "RISCOS/FONTS/ALBERT/INTMETRICS",
+          "RISCOS/FONTS/ALBERT/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Allegro": {
+        "opentype": "TRUETYPE/FONTS/ALLRR.TTF",
+        "native": [
+          "RISCOS/FONTS/ALLEGRO/INTMETRICS",
+          "RISCOS/FONTS/ALLEGRO/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "ANTIQUA.BLACK": {
+        "opentype": "TRUETYPE/FONTS/MNTXR.TTF",
+        "native": [
+          "RISCOS/FONTS/ANTIQUA/BLACK/INTMETRICS",
+          "RISCOS/FONTS/ANTIQUA/BLACK/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Bodoni.Bold": {
+        "opentype": "TRUETYPE/FONTS/BDNBR.TTF",
+        "native": [
+          "RISCOS/FONTS/BODONI/BOLD/INTMETRICS",
+          "RISCOS/FONTS/BODONI/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Bodoni.Bold.Italic": {
+        "opentype": "TRUETYPE/FONTS/BDNBI.TTF",
+        "native": [
+          "RISCOS/FONTS/BODONI/BOLD/ITALIC/INTMETRICS",
+          "RISCOS/FONTS/BODONI/BOLD/ITALIC/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Clauch": {
+        "opentype": "TRUETYPE/FONTS/CLHRR.TTF",
+        "native": [
+          "RISCOS/FONTS/CLAUCH/INTMETRICS",
+          "RISCOS/FONTS/CLAUCH/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "ERIC": {
+        "opentype": "TRUETYPE/FONTS/ERCRR.TTF",
+        "native": [
+          "RISCOS/FONTS/ERIC/INTMETRICS",
+          "RISCOS/FONTS/ERIC/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "ERIC.BOLD": {
+        "opentype": "TRUETYPE/FONTS/ERCBR.TTF",
+        "native": [
+          "RISCOS/FONTS/ERIC/BOLD/INTMETRICS",
+          "RISCOS/FONTS/ERIC/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Eric.Bold.Italic": {
+        "opentype": "TRUETYPE/FONTS/ERCBI.TTF",
+        "native": [
+          "RISCOS/FONTS/ERIC/BOLD/ITALIC/INTMETRICS",
+          "RISCOS/FONTS/ERIC/BOLD/ITALIC/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "ERIC.EXTRABOLD": {
+        "opentype": "TRUETYPE/FONTS/ERCER.TTF",
+        "native": [
+          "RISCOS/FONTS/ERIC/EXTRABOLD/INTMETRICS",
+          "RISCOS/FONTS/ERIC/EXTRABOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Eric.UltraBold": {
+        "opentype": "TRUETYPE/FONTS/ERCHR.TTF",
+        "native": [
+          "RISCOS/FONTS/ERIC/ULTRABOLD/INTMETRICS",
+          "RISCOS/FONTS/ERIC/ULTRABOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "FancyDress": {
+        "opentype": "TRUETYPE/FONTS/FDPRR.TTF",
+        "native": [
+          "RISCOS/FONTS/FANCYDRESS/INTMETRICS",
+          "RISCOS/FONTS/FANCYDRESS/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Formal.Bold": {
+        "opentype": "TRUETYPE/FONTS/FORBR.TTF",
+        "native": [
+          "RISCOS/FONTS/FORMAL/BOLD/INTMETRICS",
+          "RISCOS/FONTS/FORMAL/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Formal.Medium": {
+        "opentype": "TRUETYPE/FONTS/FORMR.TTF",
+        "native": [
+          "RISCOS/FONTS/FORMAL/MEDIUM/INTMETRICS",
+          "RISCOS/FONTS/FORMAL/MEDIUM/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Formal.UltraBold": {
+        "opentype": "TRUETYPE/FONTS/FORHR.TTF",
+        "native": [
+          "RISCOS/FONTS/FORMAL/ULTRABOLD/INTMETRICS",
+          "RISCOS/FONTS/FORMAL/ULTRABOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "GARAMONDE.BOLD": {
+        "opentype": "TRUETYPE/FONTS/GREBR.TTF",
+        "native": [
+          "RISCOS/FONTS/GARAMONDE/BOLD/INTMETRICS",
+          "RISCOS/FONTS/GARAMONDE/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Goudy": {
+        "opentype": "TRUETYPE/FONTS/FRDRR.TTF",
+        "native": [
+          "RISCOS/FONTS/GOUDY/INTMETRICS",
+          "RISCOS/FONTS/GOUDY/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Goudy.Bold": {
+        "opentype": "TRUETYPE/FONTS/FRDBR.TTF",
+        "native": [
+          "RISCOS/FONTS/GOUDY/BOLD/INTMETRICS",
+          "RISCOS/FONTS/GOUDY/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "GOUDY.OLDSTYLE": {
+        "opentype": "TRUETYPE/FONTS/FDSRR.TTF",
+        "native": [
+          "RISCOS/FONTS/GOUDY/OLDSTYLE/INTMETRICS",
+          "RISCOS/FONTS/GOUDY/OLDSTYLE/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "GOUDY.OLDSTYLE.BOLD": {
+        "opentype": "TRUETYPE/FONTS/FDSBR.TTF",
+        "native": [
+          "RISCOS/FONTS/GOUDY/OLDSTYLE/BOLD/INTMETRICS",
+          "RISCOS/FONTS/GOUDY/OLDSTYLE/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "MICHAEL": {
+        "opentype": "TRUETYPE/FONTS/MCHRR.TTF",
+        "native": [
+          "RISCOS/FONTS/MICHAEL/INTMETRICS",
+          "RISCOS/FONTS/MICHAEL/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "NewSchbook.Bold": {
+        "opentype": "TRUETYPE/FONTS/NSBBR.TTF",
+        "native": [
+          "RISCOS/FONTS/NEWSCHBOOK/BOLD/INTMETRICS",
+          "RISCOS/FONTS/NEWSCHBOOK/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "NewSchbook.Bold.Oblique": {
+        "opentype": "TRUETYPE/FONTS/NSBBI.TTF",
+        "native": [
+          "RISCOS/FONTS/NEWSCHBOOK/BOLD/ITALIC/INTMETRICS",
+          "RISCOS/FONTS/NEWSCHBOOK/BOLD/ITALIC/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "NewSchbook.Medium": {
+        "opentype": "TRUETYPE/FONTS/NSBRR.TTF",
+        "native": [
+          "RISCOS/FONTS/NEWSCHBOOK/INTMETRICS",
+          "RISCOS/FONTS/NEWSCHBOOK/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "NewSchbook.Medium.Oblique": {
+        "opentype": "TRUETYPE/FONTS/NSBRI.TTF",
+        "native": [
+          "RISCOS/FONTS/NEWSCHBOOK/ITALIC/INTMETRICS",
+          "RISCOS/FONTS/NEWSCHBOOK/ITALIC/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Oxford.Bold": {
+        "opentype": "TRUETYPE/FONTS/OXFBR.TTF",
+        "native": [
+          "RISCOS/FONTS/OXFORD/BOLD/INTMETRICS",
+          "RISCOS/FONTS/OXFORD/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Shel": {
+        "opentype": "TRUETYPE/FONTS/SHLRR.TTF",
+        "native": [
+          "RISCOS/FONTS/SHEL/INTMETRICS",
+          "RISCOS/FONTS/SHEL/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Sophie": {
+        "opentype": "TRUETYPE/FONTS/SOPRR.TTF",
+        "native": [
+          "RISCOS/FONTS/SOPHIE/INTMETRICS",
+          "RISCOS/FONTS/SOPHIE/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Streak": {
+        "opentype": "TRUETYPE/FONTS/STRRR.TTF",
+        "native": [
+          "RISCOS/FONTS/STREAK/INTMETRICS",
+          "RISCOS/FONTS/STREAK/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Swiss": {
+        "opentype": "TRUETYPE/FONTS/SWSRR.TTF",
+        "native": [
+          "RISCOS/FONTS/SWISS/INTMETRICS",
+          "RISCOS/FONTS/SWISS/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Swiss.Black": {
+        "opentype": "TRUETYPE/FONTS/SWSXR.TTF",
+        "native": [
+          "RISCOS/FONTS/SWISS/BLACK/INTMETRICS",
+          "RISCOS/FONTS/SWISS/BLACK/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Swiss.Black.Oblique": {
+        "opentype": "TRUETYPE/FONTS/SWSXO.TTF",
+        "native": [
+          "RISCOS/FONTS/SWISS/BLACK/OBLIQUE/INTMETRICS",
+          "RISCOS/FONTS/SWISS/BLACK/OBLIQUE/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Swiss.Bold": {
+        "opentype": "TRUETYPE/FONTS/SWSBR.TTF",
+        "native": [
+          "RISCOS/FONTS/SWISS/BOLD/INTMETRICS",
+          "RISCOS/FONTS/SWISS/BOLD/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Swiss.Bold.Oblique": {
+        "opentype": "TRUETYPE/FONTS/SWSBO.TTF",
+        "native": [
+          "RISCOS/FONTS/SWISS/BOLD/OBLIQUE/INTMETRICS",
+          "RISCOS/FONTS/SWISS/BOLD/OBLIQUE/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "SWISS.MONOSPACED.BOLD.ITALIC": {
+        "opentype": "TRUETYPE/FONTS/SWMBI.TTF",
+        "native": [
+          "RISCOS/FONTS/SWISS/MONOSPACED/BOLD/ITALIC/INTMETRICS",
+          "RISCOS/FONTS/SWISS/MONOSPACED/BOLD/ITALIC/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Swiss.Oblique": {
+        "opentype": "TRUETYPE/FONTS/SWSRO.TTF",
+        "native": [
+          "RISCOS/FONTS/SWISS/OBLIQUE/INTMETRICS",
+          "RISCOS/FONTS/SWISS/OBLIQUE/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Tamsin": {
+        "opentype": "TRUETYPE/FONTS/TQQRR.TTF",
+        "native": [
+          "RISCOS/FONTS/TAMSIN/INTMETRICS",
+          "RISCOS/FONTS/TAMSIN/OUTLINES"
+        ],
+        "encoding": "latin1"
+      }
+    }
+  },
+  "All Fonts CD-ROM Vol. 1": {
+    "identity": {
+      "TRUETYPE/P/PALATI_B.TTF": "3281c7a00cb0211b1e69f37c621d153d8a5e80aa7130bb1596a9f3368d9e3b11"
+    },
+    "fonts": {
+      "Ballet.Engraved": {
+        "opentype": "TRUETYPE/B/BALLETEN.TTF"
+      },
+      "Black": {
+        "opentype": "TRUETYPE/B/BLACK.TTF"
+      },
+      "Bodoni.Bold": {
+        "opentype": "TRUETYPE/B/BODON2_B.TTF"
+      },
+      "Brush.Script": {
+        "opentype": "TRUETYPE/B/BRUSHSCR.TTF"
+      },
+      "Bubble": {
+        "opentype": "TRUETYPE/B/BUBBLE.TTF"
+      },
+      "Caligula": {
+        "opentype": "TRUETYPE/C/CALIGULA.TTF"
+      },
+      "Chinese": {
+        "opentype": "TRUETYPE/C/CHINESE.TTF"
+      },
+      "Chunky": {
+        "opentype": "TRUETYPE/C/CHUNKY.TTF"
+      },
+      "Doric": {
+        "opentype": "TRUETYPE/D/DORIC.TTF"
+      },
+      "Ermine": {
+        "opentype": "TRUETYPE/E/ERMINE.TTF"
+      },
+      "Formal.Script": {
+        "opentype": "TRUETYPE/F/FORMALSC.TTF"
+      },
+      "Futura": {
+        "opentype": "TRUETYPE/F/FUTUR.TTF"
+      },
+      "Gothic": {
+        "opentype": "TRUETYPE/G/GOTHIC.TTF"
+      },
+      "GOUDY.OLDSTYLE.BOLD": {
+        "opentype": "TRUETYPE/G/GOUD_OSB.TTF"
+      },
+      "Lineout": {
+        "opentype": "TRUETYPE/L/LINE_OUT.TTF"
+      },
+      "Muriel": {
+        "opentype": "TRUETYPE/M/MURIEL.TTF"
+      },
+      "OCRB": {
+        "opentype": "TRUETYPE/O/OCRB.TTF"
+      },
+      "Pembroke.Bold": {
+        "opentype": "TRUETYPE/P/PALATI_B.TTF"
+      }
+    }
+  },
+  "Zenta Font Emporium 1.00": {
+    "identity": {
+      "!EMPORIUM/FONTS/13/JOTTER/OUTLINES": "7c9a8143ae9fcd9de909c1b9d4e70bb22b8cfd2b671d5232638eea327b4c8ad9"
+    },
+    "fonts": {
+      "Acorn": {
+        "native": [
+          "!EMPORIUM/FONTS/11/ACORN/INTMETRICS",
+          "!EMPORIUM/FONTS/11/ACORN/OUTLINES"
+        ]
+      },
+      "Ballet": {
+        "native": [
+          "!EMPORIUM/FONTS/4/BALLET/INTMETRICS",
+          "!EMPORIUM/FONTS/4/BALLET/OUTLINES"
+        ]
+      },
+      "Balloon": {
+        "native": [
+          "!EMPORIUM/FONTS/4/BALLOON/INTMETRICS",
+          "!EMPORIUM/FONTS/4/BALLOON/OUTLINES"
+        ]
+      },
+      "Baskervill.Bold": {
+        "native": [
+          "!EMPORIUM/FONTS/13/BASKERVILL/BOLD/INTMETRICS",
+          "!EMPORIUM/FONTS/13/BASKERVILL/BOLD/OUTLINES"
+        ]
+      },
+      "Baskervill.Bold.Italic": {
+        "native": [
+          "!EMPORIUM/FONTS/13/BASKERVILL/BOLD/ITALIC/INTMETRICS",
+          "!EMPORIUM/FONTS/13/BASKERVILL/BOLD/ITALIC/OUTLINES"
+        ]
+      },
+      "Baskervill.Roman": {
+        "native": [
+          "!EMPORIUM/FONTS/13/BASKERVILL/ROMAN/INTMETRICS",
+          "!EMPORIUM/FONTS/13/BASKERVILL/ROMAN/OUTLINES"
+        ]
+      },
+      "Baskervill.Roman.Italic": {
+        "native": [
+          "!EMPORIUM/FONTS/13/BASKERVILL/ROMAN/ITALIC/INTMETRICS",
+          "!EMPORIUM/FONTS/13/BASKERVILL/ROMAN/ITALIC/OUTLINES"
+        ]
+      },
+      "Black": {
+        "native": [
+          "!EMPORIUM/FONTS/4/BLACK/INTMETRICS",
+          "!EMPORIUM/FONTS/4/BLACK/OUTLINES"
+        ]
+      },
+      "Brushscrip": {
+        "native": [
+          "!EMPORIUM/FONTS/6/BRUSHSCRIP/INTMETRICS",
+          "!EMPORIUM/FONTS/6/BRUSHSCRIP/OUTLINES"
+        ]
+      },
+      "Bubble": {
+        "native": [
+          "!EMPORIUM/FONTS/4/BUBBLE/INTMETRICS",
+          "!EMPORIUM/FONTS/4/BUBBLE/OUTLINES"
+        ]
+      },
+      "Caligula": {
+        "native": [
+          "!EMPORIUM/FONTS/3/CALIGULA/INTMETRICS",
+          "!EMPORIUM/FONTS/3/CALIGULA/OUTLINES"
+        ]
+      },
+      "Celtic": {
+        "native": [
+          "!EMPORIUM/FONTS/8/CELTIC/INTMETRICS",
+          "!EMPORIUM/FONTS/8/CELTIC/OUTLINES"
+        ]
+      },
+      "Charlie": {
+        "native": [
+          "!EMPORIUM/FONTS/3/CHARLIE/INTMETRICS",
+          "!EMPORIUM/FONTS/3/CHARLIE/OUTLINES"
+        ]
+      },
+      "Chinese": {
+        "native": [
+          "!EMPORIUM/FONTS/3/CHINESE/INTMETRICS",
+          "!EMPORIUM/FONTS/3/CHINESE/OUTLINES"
+        ]
+      },
+      "Dingbats": {
+        "native": [
+          "!EMPORIUM/FONTS/15/DINGBATS/INTMETRICS",
+          "!EMPORIUM/FONTS/15/DINGBATS/OUTLINES"
+        ]
+      },
+      "Dragon": {
+        "native": [
+          "!EMPORIUM/FONTS/7/DRAGON/INTMETRICS",
+          "!EMPORIUM/FONTS/7/DRAGON/OUTLINES"
+        ]
+      },
+      "HanziKaish": {
+        "native": [
+          "!EMPORIUM/FONTS/15/HANZIKAISH/INTMETRICS",
+          "!EMPORIUM/FONTS/15/HANZIKAISH/OUTLINES"
+        ]
+      },
+      "Housey": {
+        "native": [
+          "!EMPORIUM/FONTS/4/HOUSEY/INTMETRICS",
+          "!EMPORIUM/FONTS/4/HOUSEY/OUTLINES"
+        ]
+      },
+      "Jotter": {
+        "native": [
+          "!EMPORIUM/FONTS/13/JOTTER/INTMETRICS",
+          "!EMPORIUM/FONTS/13/JOTTER/OUTLINES"
+        ],
+        "encoding": "latin1"
+      },
+      "Lauren": {
+        "native": [
+          "!EMPORIUM/FONTS/5/LAUREN/INTMETRICS",
+          "!EMPORIUM/FONTS/5/LAUREN/OUTLINES"
+        ]
+      },
+      "Lauren.Oblique": {
+        "native": [
+          "!EMPORIUM/FONTS/5/LAUREN/OBLIQUE/INTMETRICS",
+          "!EMPORIUM/FONTS/5/LAUREN/OBLIQUE/OUTLINES"
+        ]
+      },
+      "Mardi": {
+        "native": [
+          "!EMPORIUM/FONTS/3/MARDI/INTMETRICS",
+          "!EMPORIUM/FONTS/3/MARDI/OUTLINES"
+        ]
+      },
+      "MiltKeynes.Bold": {
+        "native": [
+          "!EMPORIUM/FONTS/12/MILTKEYNES/BOLD/INTMETRICS",
+          "!EMPORIUM/FONTS/12/MILTKEYNES/BOLD/OUTLINES"
+        ]
+      },
+      "MiltKeynes.Medium": {
+        "native": [
+          "!EMPORIUM/FONTS/12/MILTKEYNES/MEDIUM/INTMETRICS",
+          "!EMPORIUM/FONTS/12/MILTKEYNES/MEDIUM/OUTLINES"
+        ]
+      },
+      "Muriel": {
+        "native": [
+          "!EMPORIUM/FONTS/5/MURIEL/INTMETRICS",
+          "!EMPORIUM/FONTS/5/MURIEL/OUTLINES"
+        ]
+      },
+      "OldEng": {
+        "native": [
+          "!EMPORIUM/FONTS/8/OLDENG/INTMETRICS",
+          "!EMPORIUM/FONTS/8/OLDENG/OUTLINES"
+        ]
+      },
+      "OldEng.Oblique": {
+        "native": [
+          "!EMPORIUM/FONTS/8/OLDENG/OBLIQUE/INTMETRICS",
+          "!EMPORIUM/FONTS/8/OLDENG/OBLIQUE/OUTLINES"
+        ]
+      },
+      "Oxford.Bold": {
+        "native": [
+          "!EMPORIUM/FONTS/13/OXFORD/BOLD/INTMETRICS",
+          "!EMPORIUM/FONTS/13/OXFORD/BOLD/OUTLINES"
+        ]
+      },
+      "Oxford.Bold.Italic": {
+        "native": [
+          "!EMPORIUM/FONTS/13/OXFORD/BOLD/ITALIC/INTMETRICS",
+          "!EMPORIUM/FONTS/13/OXFORD/BOLD/ITALIC/OUTLINES"
+        ]
+      },
+      "ParkAvenue": {
+        "native": [
+          "!EMPORIUM/FONTS/5/PARKAVENUE/INTMETRICS",
+          "!EMPORIUM/FONTS/5/PARKAVENUE/OUTLINES"
+        ]
+      },
+      "ParkAvenue.Oblique": {
+        "native": [
+          "!EMPORIUM/FONTS/5/PARKAVENUE/OBLIQUE/INTMETRICS",
+          "!EMPORIUM/FONTS/5/PARKAVENUE/OBLIQUE/OUTLINES"
+        ]
+      },
+      "Runes": {
+        "native": [
+          "!EMPORIUM/FONTS/15/RUNES/INTMETRICS",
+          "!EMPORIUM/FONTS/15/RUNES/OUTLINES"
+        ]
+      },
+      "SoftWords": {
+        "native": [
+          "!EMPORIUM/FONTS/7/SOFTWORDS/INTMETRICS",
+          "!EMPORIUM/FONTS/7/SOFTWORDS/OUTLINES"
+        ]
+      },
+      "Swz": {
+        "native": [
+          "!EMPORIUM/FONTS/12/SWZ/INTMETRICS",
+          "!EMPORIUM/FONTS/12/SWZ/OUTLINES"
+        ]
+      },
+      "Swz.Black": {
+        "native": [
+          "!EMPORIUM/FONTS/12/SWZ/BLACK/INTMETRICS",
+          "!EMPORIUM/FONTS/12/SWZ/BLACK/OUTLINES"
+        ]
+      }
+    }
+  }
+}

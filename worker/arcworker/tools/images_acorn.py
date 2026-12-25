@@ -5,10 +5,13 @@ Provides wrappers for converting Acorn Sprite and Draw files to portable formats
 """
 
 import io
+import json
 import re
 import traceback as _tb
+from functools import cache
 from itertools import count
 from pathlib import Path
+from arcology_shared.fontconfig import drawfile_face_family, drawfile_face_name
 from ..config import log
 from ..utils.text import decode_riscos_latin1
 from .base import open_sector_reader, read_file_capped, tool_result
@@ -471,6 +474,15 @@ def drawfile_used_fonts(path: Path) -> list[str]:
         return []
 
 
+@cache
+def _mapped_drawfile_faces() -> frozenset[str]:
+    try:
+        path = Path('/etc/fonts/arcology-drawfile-faces.json')
+        return frozenset(json.loads(path.read_text(encoding='utf-8')))
+    except (OSError, ValueError, TypeError):
+        return frozenset()
+
+
 def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict:
     """
     Convert an Acorn Draw file to SVG using drawfile_render.
@@ -503,7 +515,16 @@ def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict
         if _DRAWFILE_RENDER_DIR not in _sys.path:
             _sys.path.insert(0, _DRAWFILE_RENDER_DIR)
         from render_drawfile import DrawFileRender
-        df = DrawFileRender(filename=str(input_path))
+
+        class MappedDrawFileRender(DrawFileRender):
+            def _map_riscos_font(self, riscos_name: str) -> dict:
+                face = drawfile_face_name(riscos_name)
+                if face.casefold() in _mapped_drawfile_faces():
+                    # The alias selects a particular file, including its style.
+                    return {'family': drawfile_face_family(face), 'bold': False, 'italic': False}
+                return super()._map_riscos_font(face)
+
+        df = MappedDrawFileRender(filename=str(input_path))
         df.render_to_context(filename=output_base, img_format='svg')
     except Exception as e:
         log.warning(f'SVG generation failed for {input_path}: {e}')

@@ -248,6 +248,41 @@ MAX_DECOMPRESSED_BYTES=10737418240  # Decompression size cap in bytes (default: 
 MASTERING_TRACK_SCAN_COUNT=5      # Number of trailing tracks scanned for mastering fingerprints
 ```
 
+### Optional RISC OS fonts
+
+The worker installs the mappings in `worker/build/font-mapping.json` using
+Ubuntu's URW Base 35 and Latin Modern fonts. Your existing
+`worker/build/fonts/font-mapping.json` can override those defaults for both
+Impression and DrawFile.
+
+Put raw **All Fonts CD-ROM Vol. 1**, **Electronic Font Foundry 2.5**, or
+**Zenta Font Emporium 1.00** ISO files in `worker/build/font-archives/` before
+building the worker. The image names can vary. The builder recognizes each
+disc by a file inside its filesystem, so padding after the filesystem does
+not affect recognition. The manifest in `worker/build/font-discs.json`
+lists the faces the builder can collect from each disc.
+
+For floppies or other sources, copy the extracted `!Fonts` tree into
+`worker/build/font-archives/native/`. Each face needs its `IntMetrics` and
+`Outlines` files in the same directory, and numbered outlines need their
+companion `BaseN` encoding. The builder reads the face name from the
+metrics file, so the parent folders can use any names. If a disc has a
+preconverted copy in the manifest, the builder prefers it to native
+conversion. Native input is converted to OpenType in a separate build
+stage. Symbol and math fonts should be checked against the original
+character slots before relying on them for previews.
+
+The input directories are gitignored. Selected fonts are included in
+the resulting worker image.
+
+For individual preconverted faces, put `<RISC OS face name>.ttf` or
+`<RISC OS face name>.otf` under `worker/build/font-archives/opentype/`.
+For example, `opentype/NewSchbook.Bold.ttf` supplies `NewSchbook.Bold`
+regardless of the original filename. Keep known alternative face names
+in `worker/build/font-aliases.json`; the builder reuses the same font file
+for each alias. Local preconverted files take priority over the copies
+from ISO images.
+
 ## Quick Start (Development)
 
 ```bash

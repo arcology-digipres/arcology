@@ -11,6 +11,7 @@ font's real family name and install the aliases in ``/etc/fonts/conf.d``.
 import ctypes as ct
 import json
 import os
+import re
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
@@ -102,6 +103,15 @@ def collect_aliases(
 ) -> dict[str, str]:
     """Return ``{RISC OS family prefix: candidate font family}`` mappings."""
     aliases: dict[str, str] = {}
+    for name, _, actual in mapped_font_faces(font_dir, family_for):
+        family = name.split('.', 1)[0].strip()
+        if family and actual.casefold() != family.casefold():
+            aliases.setdefault(family, actual)
+    return aliases
+
+
+def mapped_font_faces(font_dir: Path, family_for=font_family):
+    """Yield each full name, its first usable file, and the file's family."""
     mapping_paths = [font_dir] if font_dir.is_file() else [
         font_dir / filename for filename in MAPPING_FILENAMES
     ]
@@ -115,10 +125,8 @@ def collect_aliases(
         if not isinstance(data, dict):
             continue
         for riscos_name, candidates in data.items():
-            # drawfile-render derives the family from the first dot-separated
-            # component of a RISC OS font name (e.g. Freestyle.Script).
-            family = str(riscos_name).split('.', 1)[0].strip()
-            if not family:
+            name = riscos_name.strip()
+            if not name:
                 continue
             if isinstance(candidates, str):
                 candidates = [candidates]
@@ -137,13 +145,21 @@ def collect_aliases(
                 if actual is None:
                     # Unreadable/corrupt candidate: try the next mapped path.
                     continue
-                if actual.casefold() != family.casefold():
-                    aliases.setdefault(family, actual)
+                yield name, path, actual
                 break
-    return aliases
 
 
-def write_config(aliases: dict[str, str], output_path: Path) -> None:
+def drawfile_face_name(name: str) -> str:
+    # Some font tables store a Font Manager selector with an encoding suffix.
+    name = re.sub(r'^\\+F', '', name.strip())
+    return re.split(r'\\+E', name, maxsplit=1)[0]
+
+
+def drawfile_face_family(name: str) -> str:
+    return f'Arcology face {drawfile_face_name(name).casefold()}'
+
+
+def write_config(aliases: dict[str, str], output_path: Path, faces=None) -> None:
     """Write a fontconfig alias fragment for *aliases*."""
     lines = [
         '<?xml version="1.0"?>',
@@ -161,6 +177,16 @@ def write_config(aliases: dict[str, str], output_path: Path) -> None:
             '        </prefer>',
             '    </alias>',
         ])
+    for name, candidate in sorted((faces or {}).items()):
+        for path in sorted({candidate, candidate.resolve()}):
+            lines.extend([
+                '    <match target="scan">',
+                f'        <test name="file"><string>{escape(str(path))}</string></test>',
+                '        <edit name="family" mode="append" binding="strong">',
+                f'            <string>{escape(drawfile_face_family(name))}</string>',
+                '        </edit>',
+                '    </match>',
+            ])
     lines.append('</fontconfig>')
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')

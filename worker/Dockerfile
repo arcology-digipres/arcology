@@ -291,6 +291,17 @@ RUN --mount=type=ssh --mount=type=secret,id=github_token \
     sh /run/tool-build/clone-tool.sh "${DRAWFILE_RENDER_REPO}" "${DRAWFILE_RENDER_SHA}" /opt/drawfile_render
 RUN find /opt/drawfile_render -name .git -prune -exec rm -rf {} +
 
+FROM ubuntu-base AS collect-document-fonts
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+        p7zip-full python3 fontforge-nox fontforge-extras
+COPY arcology_shared/__init__.py arcology_shared/riscos_text.py /font-tools/arcology_shared/
+RUN --mount=type=bind,source=worker/build,target=/font-input \
+    PYTHONPATH=/font-tools python3 /font-input/collect_fonts.py \
+        /font-input/font-archives /font-input/font-mapping.json /font-input/font-discs.json \
+        /font-input/font-aliases.json /font-output
+
 #################
 # Assemble final image with tools + worker
 #################
@@ -332,7 +343,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 		libcairo2 libfontconfig1 fontconfig python3-cairo python3-cairocffi python3-pillow \
 		libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 \
 		imagemagick \
-		fonts-freefont-ttf \
+		fonts-freefont-ttf fonts-urw-base35 fonts-lmodern \
 		scour
 
 # Install Greaseweazle for disk image conversion.
@@ -413,7 +424,8 @@ COPY arcology_shared/ ./arcology_shared/
 # submodule; licensed/local fonts and font-mapping.json live alongside it in
 # the (gitignored) build directory.
 COPY worker/build/fonts/ /opt/arcology-bundled-fonts/
-ENV RISCOS_IMPRESSION_FONT_DIR=/usr/share/fonts/arcology
+COPY --from=collect-document-fonts /font-output/ /usr/local/share/fonts/arcology-defaults/
+ENV RISCOS_IMPRESSION_FONT_DIR=/usr/local/share/fonts/arcology-defaults:/usr/share/fonts/arcology
 COPY worker/build/configure_fonts.py /app/configure_fonts.py
 RUN ln -s /opt/arcology-bundled-fonts /usr/share/fonts/arcology && \
     python3 /app/configure_fonts.py && \
