@@ -10,12 +10,15 @@ Run:
 """
 
 import importlib.util
+import json
 import os
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
+from worker.build import collect_fonts
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
@@ -74,7 +77,6 @@ class TestConfigureFonts(unittest.TestCase):
 
     def test_inventory_includes_only_configured_aliases_with_installed_matches(self):
         from types import SimpleNamespace
-        from unittest.mock import patch
 
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'fontconfig.conf'
@@ -101,6 +103,42 @@ class TestConfigureFonts(unittest.TestCase):
                 self.assertEqual(configure_fonts.configured_font_aliases({'installed face'}), {
                     'requested', 'serif', 'sans-serif', 'monospace',
                 })
+
+    def test_collector_orders_exact_faces_then_alias_targets_then_fallbacks(self):
+        local_face = b'OTTO local'
+        disc_face = b'OTTO disc'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            inputs = root / 'inputs'
+            local = inputs / 'opentype'
+            local.mkdir(parents=True)
+            (local / 'Both.otf').write_bytes(local_face)
+            native = inputs / 'native'
+            native.mkdir()
+            (native / 'IntMetrics').write_bytes(b'DiscFirst\0')
+            (native / 'Outlines').write_bytes(b'FONT')
+            (inputs / 'catalogue.iso').touch()
+            catalogue = {'Disc': {'identity': {}, 'fonts': {
+                'Both': {'opentype': 'both.otf'},
+                'DiscFirst': {'opentype': 'disc.otf'},
+            }}}
+            defaults = {'Both': ['own.otf'], 'DiscFirst': ['disc-fallback.otf'],
+                        'Alias': ['alias-fallback.otf']}
+            aliases = {'Both': ['DiscFirst'], 'Alias': ['DiscFirst', 'Both'], 'OneHop': ['Alias']}
+            output = root / 'output'
+            with patch.object(collect_fonts, 'Disc') as disc, patch.object(collect_fonts, 'convert_native') as convert:
+                disc.return_value.matches.return_value = True
+                disc.return_value.read.return_value = disc_face
+                collect_fonts.collect(inputs, defaults, catalogue, output, aliases)
+            convert.assert_not_called()
+            mappings = json.loads((output / 'font-mapping.json').read_text())
+            both, disc_first = mappings['Both'][0], mappings['DiscFirst'][0]
+            self.assertEqual((output / both).read_bytes(), local_face)
+            self.assertEqual((output / disc_first).read_bytes(), disc_face)
+            self.assertEqual(mappings['Both'], [both, 'own.otf'])
+            self.assertEqual(mappings['Alias'],
+                             [disc_first, 'disc-fallback.otf', both, 'own.otf', 'alias-fallback.otf'])
+            self.assertEqual(mappings['OneHop'], ['alias-fallback.otf'])
 
 
 if __name__ == '__main__':

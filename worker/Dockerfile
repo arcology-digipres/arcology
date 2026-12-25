@@ -299,8 +299,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 COPY arcology_shared/__init__.py arcology_shared/riscos_text.py /font-tools/arcology_shared/
 RUN --mount=type=bind,source=worker/build,target=/font-input \
     PYTHONPATH=/font-tools python3 /font-input/collect_fonts.py \
-        /font-input/font-archives /font-input/font-mapping.json /font-input/font-discs.json \
-        /font-input/font-aliases.json /font-output
+        /font-input/font-archives /font-input/font-mapping.toml /font-input/font-discs.json /font-output
 
 #################
 # Assemble final image with tools + worker

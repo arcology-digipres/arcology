@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import tomllib
 
 MAX_FONT_BYTES = 4 * 1024 * 1024
 
@@ -57,7 +58,6 @@ class NativeTree:
         return None
 
     def fonts(self):
-        discovered = {}
         for directory in sorted({path.parent for path in self.root.rglob('*')
                                  if path.name.casefold().startswith('intmetric')}):
             entries = {path.name.partition(',')[0].casefold(): path.relative_to(self.root).as_posix()
@@ -88,8 +88,7 @@ class NativeTree:
                         print(f'{name}: missing Base{suffix} for the numbered outlines', file=sys.stderr)
                         continue
                     spec['base'] = base
-                discovered.setdefault(name, spec)
-        return discovered
+                yield name, spec
 
 
 def convert_native(disc, spec, dest):
@@ -143,18 +142,18 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
     found = {}
     native = NativeTree(input_dir / 'native')
     opentype = NativeTree(input_dir / 'opentype')
-    ready_faces = {font.stem: {'opentype': font.relative_to(opentype.root).as_posix()}
+    ready_faces = [(font.stem, {'opentype': font.relative_to(opentype.root).as_posix()})
                    for font in sorted(opentype.root.rglob('*'))
-                   if font.is_file() and font.suffix.casefold() in {'.otf', '.ttf'}}
+                   if font.is_file() and font.suffix.casefold() in {'.otf', '.ttf'}]
     inputs = [('local preconverted fonts', opentype, ready_faces),
-              ('local native fonts', native, native.fonts())]
-    inputs.extend((title, received[title], spec['fonts'])
+              ('local native fonts', native, list(native.fonts()))]
+    inputs.extend((title, received[title], spec['fonts'].items())
                   for title, spec in catalogue.items() if title in received)
-    # Choose a ready-made face across all present discs before converting a
-    # native copy. The manifest order breaks ties between equivalent copies.
+    # Prefer preconverted faces across both input types. Within a format,
+    # prefer local copies, then use the order of the discs in the manifest.
     for kind in ('opentype', 'native'):
         for title, disc, fonts in inputs:
-            for name, source in fonts.items():
+            for name, source in fonts:
                 key = name.casefold()
                 if key in found or kind not in source:
                     continue
@@ -174,12 +173,13 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
                     continue
                 found[key] = dest.relative_to(output).as_posix()
                 mappings.setdefault(key, (name, []))[1].insert(0, found[key])
+    direct_faces = {key: tuple(paths) for key, (_, paths) in mappings.items()}
     for name, alternatives in (aliases or {}).items():
         key = name.casefold()
         if key in found:
             continue
         candidates = list(dict.fromkeys(
-            path for face in alternatives for path in mappings.get(face.casefold(), ('', []))[1]
+            path for face in alternatives for path in direct_faces.get(face.casefold(), ())
         ))
         if candidates:
             mappings.setdefault(key, (name, []))[1][:0] = candidates
@@ -190,7 +190,8 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
 
 
 if __name__ == '__main__':
-    input_dir, defaults, catalogue, aliases, output = map(Path, sys.argv[1:])
-    default_faces = json.loads(defaults.read_text(encoding='utf-8'))['faces']
-    collect(input_dir, default_faces, json.loads(catalogue.read_text()),
-            output, json.loads(aliases.read_text()))
+    input_dir, mapping, catalogue, output = map(Path, sys.argv[1:])
+    with mapping.open('rb') as source:
+        config = tomllib.load(source)
+    collect(input_dir, config['faces'], json.loads(catalogue.read_text(encoding='utf-8')),
+            output, config['aliases'])

@@ -250,13 +250,27 @@ MASTERING_TRACK_SCAN_COUNT=5      # Number of trailing tracks scanned for master
 
 ### Optional RISC OS fonts
 
-The worker installs the `faces` mappings in `worker/build/font-mapping.json`
-using the bundled fonts, Ubuntu's URW Base 35, and Latin Modern. The
-`families` and `references` sections document RISC OS names, their standard
-equivalents, aliases, and substitutes. The builder reads `faces` when
-generating the runtime map. Your existing flat
-`worker/build/fonts/font-mapping.json` can override those defaults for both
-Impression and DrawFile.
+Edit `worker/build/font-mapping.toml` to change the worker's font mappings.
+Quote names such as `"Trinity.Medium.Italic"` to keep the dots in the face
+name. The `families` and `references` tables document standard equivalents
+and substitutes. The builder uses `faces` and `aliases` to generate the flat
+JSON map consumed by Impression and DrawFile.
+
+For a requested face, the worker tries candidates in this order.
+
+1. A usable matching entry in the local `worker/build/fonts/font-mapping.json` override.
+2. A gathered font with that face name. Preconverted TTF and OTF files
+   come before native conversions. Within either format, local copies
+   come first, followed by the discs in manifest order.
+3. The direct faces named in the `aliases` list, in order. Each target
+   contributes its gathered file, if present, followed by its `faces`
+   fallback paths. Alias targets are looked up one level deep.
+4. The requested face's own `faces` fallback paths, in order.
+
+For example, an exact local `Trinity.Italic` takes priority. Otherwise
+the alias points at `Trinity.Medium.Italic`, which tries the bundled Trinity
+face before Nimbus Roman Italic. The family table records the Times Roman
+equivalence for reference.
 
 Put raw **All Fonts CD-ROM Vol. 1**, **Electronic Font Foundry 2.5**, or
 **Zenta Font Emporium 1.00** ISO files in `worker/build/font-archives/` before
@@ -281,10 +295,8 @@ the resulting worker image.
 For individual preconverted faces, put `<RISC OS face name>.ttf` or
 `<RISC OS face name>.otf` under `worker/build/font-archives/opentype/`.
 For example, `opentype/NewSchbook.Bold.ttf` supplies `NewSchbook.Bold`
-regardless of the original filename. Keep known alternative face names
-in `worker/build/font-aliases.json`; the builder reuses the same font file
-for each alias. Local preconverted files take priority over the copies
-from ISO images.
+regardless of the original filename. Add alternative face names to the
+`aliases` table in `font-mapping.toml` to reuse the same file.
 
 ## Quick Start (Development)
 
