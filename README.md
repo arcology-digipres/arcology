@@ -251,10 +251,10 @@ MASTERING_TRACK_SCAN_COUNT=5      # Number of trailing tracks scanned for master
 ### Optional RISC OS fonts
 
 Edit `worker/build/font-mapping.toml` to change the worker's font mappings.
-Quote names such as `"Trinity.Medium.Italic"` to keep the dots in the face
-name. The `families` and `references` tables document standard equivalents
-and substitutes. The builder uses `faces` and `aliases` to generate the flat
-JSON map consumed by Impression and DrawFile.
+Each `[[family]]` records the RISC OS family and its standard equivalent.
+Its `[[family.face]]` records keep each full face name, alternate faces
+(`try_faces`), and fallback filenames (`files`) together. The builder uses
+those face records to generate the flat JSON map for Impression and DrawFile.
 
 For a requested face, the worker tries candidates in this order.
 
@@ -262,10 +262,10 @@ For a requested face, the worker tries candidates in this order.
 2. A gathered font with that face name. Preconverted TTF and OTF files
    come before native conversions. Within either format, local copies
    come first, followed by the discs in manifest order.
-3. The direct faces named in the `aliases` list, in order. Each target
-   contributes its gathered file, if present, followed by its `faces`
-   fallback paths. Alias targets are looked up one level deep.
-4. The requested face's own `faces` fallback paths, in order.
+3. The direct faces named in the `try_faces` list, in order. Each target
+   contributes its gathered file, if present, followed by its `files`
+   fallback paths. Alternate faces are looked up one level deep.
+4. The requested face's own `files` fallback paths, in order.
 
 For example, an exact local `Trinity.Italic` takes priority. Otherwise
 the alias points at `Trinity.Medium.Italic`, which tries the bundled Trinity
@@ -295,8 +295,8 @@ the resulting worker image.
 For individual preconverted faces, put `<RISC OS face name>.ttf` or
 `<RISC OS face name>.otf` under `worker/build/font-archives/opentype/`.
 For example, `opentype/NewSchbook.Bold.ttf` supplies `NewSchbook.Bold`
-regardless of the original filename. Add alternative face names to the
-`aliases` table in `font-mapping.toml` to reuse the same file.
+regardless of the original filename. Add a face record with `try_faces`
+to reuse a face under another name.
 
 ## Quick Start (Development)
 

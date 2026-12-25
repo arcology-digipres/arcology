@@ -25,6 +25,7 @@ from arcology_shared.fontconfig import (
     MAPPING_FILENAMES,
     collect_aliases,
     drawfile_face_family,
+    drawfile_face_name,
     font_families,
     fontconfig_available,
     fontconfig_family_key,
@@ -452,7 +453,7 @@ def _font_availability(rows, roots, manifest_found, draw_families, worker_famili
             # spaces, so DejaVuSans and DejaVu Sans refer to the same family.
             normalised = {fontconfig_family_key(family) for family in families}
             for request in drawfile:
-                family = fontconfig_family_key(request[1].split('.', 1)[0])
+                family = fontconfig_family_key(drawfile_face_name(request[1]).split('.', 1)[0])
                 exact = fontconfig_family_key(drawfile_face_family(request[1]))
                 if exact in normalised or family in normalised:
                     available[request] = True

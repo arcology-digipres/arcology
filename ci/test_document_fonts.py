@@ -650,7 +650,8 @@ class TestDocumentFontsCLI(_Base):
         _, artefact = self._item_artefact()
         self.db.session.add_all([
             DocumentFont(artefact_id=artefact.id, converter='drawfile', font_name=name)
-            for name in ('WorkerSystem.Bold', 'Unavailable.Font', 'Zapf.Chancery', 'Zapf.Dingbats')
+            for name in ('WorkerSystem.Bold', r'\FWorkerSystem.Bold\ELatin1',
+                         'Unavailable.Font', 'Zapf.Chancery', 'Zapf.Dingbats')
         ])
         self.db.session.commit()
         with tempfile.TemporaryDirectory() as tmp:
@@ -664,6 +665,7 @@ class TestDocumentFontsCLI(_Base):
                 self.assertTrue(report['manifest_found'])
                 self.assertEqual({row['font_name']: row['available'] for row in report['fonts']},
                                  {'WorkerSystem.Bold': True, 'Unavailable.Font': False,
+                                  r'\FWorkerSystem.Bold\ELatin1': True,
                                   'Zapf.Chancery': True, 'Zapf.Dingbats': False})
                 offline = collect_document_font_report(font_dirs=[tmp])
                 self.assertTrue(all(row['available'] is None for row in offline['fonts']))

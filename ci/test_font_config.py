@@ -12,6 +12,7 @@ Run:
 import importlib.util
 import json
 import os
+import struct
 import sys
 import tempfile
 import unittest
@@ -105,14 +106,21 @@ class TestConfigureFonts(unittest.TestCase):
                 })
 
     def test_collector_orders_exact_faces_then_alias_targets_then_fallbacks(self):
-        local_face = b'OTTO local'
-        disc_face = b'OTTO disc'
+        def sfnt(marker):
+            tags = (b'cmap', b'head', b'hhea', b'hmtx', b'maxp', b'name')
+            offset = 12 + 16 * len(tags)
+            records = [struct.pack('>4sIII', tag, 0, offset + i, 1) for i, tag in enumerate(tags)]
+            return struct.pack('>4s4H', b'OTTO', len(tags), 0, 0, 0) + b''.join(records) + marker * len(tags)
+
+        local_face = sfnt(b'L')
+        disc_face = sfnt(b'D')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             inputs = root / 'inputs'
             local = inputs / 'opentype'
             local.mkdir(parents=True)
             (local / 'Both.otf').write_bytes(local_face)
+            (local / 'DiscFirst.otf').write_bytes(local_face[:-1])
             native = inputs / 'native'
             native.mkdir()
             (native / 'IntMetrics').write_bytes(b'DiscFirst\0')
@@ -126,11 +134,17 @@ class TestConfigureFonts(unittest.TestCase):
                         'Alias': ['alias-fallback.otf']}
             aliases = {'Both': ['DiscFirst'], 'Alias': ['DiscFirst', 'Both'], 'OneHop': ['Alias']}
             output = root / 'output'
-            with patch.object(collect_fonts, 'Disc') as disc, patch.object(collect_fonts, 'convert_native') as convert:
+            with (
+                patch.object(collect_fonts, 'Disc') as disc,
+                patch.object(collect_fonts, 'convert_native') as convert,
+                patch.object(collect_fonts.subprocess, 'run') as fontconfig,
+            ):
                 disc.return_value.matches.return_value = True
                 disc.return_value.read.return_value = disc_face
+                fontconfig.return_value.stdout = b'Test Font'
                 collect_fonts.collect(inputs, defaults, catalogue, output, aliases)
             convert.assert_not_called()
+            self.assertEqual(fontconfig.call_count, 2)
             mappings = json.loads((output / 'font-mapping.json').read_text())
             both, disc_first = mappings['Both'][0], mappings['DiscFirst'][0]
             self.assertEqual((output / both).read_bytes(), local_face)
@@ -139,6 +153,36 @@ class TestConfigureFonts(unittest.TestCase):
             self.assertEqual(mappings['Alias'],
                              [disc_first, 'disc-fallback.otf', both, 'own.otf', 'alias-fallback.otf'])
             self.assertEqual(mappings['OneHop'], ['alias-fallback.otf'])
+
+    def test_registers_a_font_outside_fontconfig_search_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            installed = root / 'installed.otf'
+            external = root / 'external.otf'
+            directory = root / 'registered'
+            with patch.object(configure_fonts.subprocess, 'run') as proc:
+                proc.return_value.stdout = f'{installed}\n'
+                faces, extra_dir = configure_fonts.register_external_faces(
+                    {'known': installed, 'override': external}, directory,
+                )
+            self.assertEqual(faces['known'], installed)
+            self.assertEqual(faces['override'].resolve(), external)
+            self.assertEqual(list(directory.iterdir()), [faces['override']])
+            self.assertEqual(extra_dir, directory)
+            fragment = root / 'fonts.conf'
+            configure_fonts.write_config({}, fragment, faces, extra_dir)
+            self.assertEqual(ET.parse(fragment).getroot().findtext('dir'), str(directory))
+
+    def test_face_record_co_locates_ordered_files_and_aliases(self):
+        fonts = {'family': [{'name': 'Trinity', 'face': [
+            {'name': 'Trinity.Italic', 'try_faces': ['Trinity.Medium.Italic'],
+             'files': ['direct-fallback.otf']},
+            {'name': 'Trinity.Medium.Italic', 'files': ['trinity.otf', 'nimbus.otf']},
+        ]}]}
+        files, aliases = collect_fonts.font_rules(fonts)
+        self.assertEqual(files['Trinity.Medium.Italic'], ['trinity.otf', 'nimbus.otf'])
+        self.assertEqual(files['Trinity.Italic'], ['direct-fallback.otf'])
+        self.assertEqual(aliases, {'Trinity.Italic': ['Trinity.Medium.Italic']})
 
 
 if __name__ == '__main__':

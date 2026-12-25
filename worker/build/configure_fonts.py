@@ -1,5 +1,6 @@
 """Install fontconfig aliases for the worker's shared RISC OS fonts."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -20,6 +21,7 @@ from arcology_shared.fontconfig import (
 DEFAULT_FONT_DIR = Path('/usr/share/fonts/arcology')
 DEFAULT_OUTPUT = Path('/etc/fonts/conf.d/99-arcology-riscos-fonts.conf')
 DEFAULT_FACE_INVENTORY = Path('/etc/fonts/arcology-drawfile-faces.json')
+DEFAULT_MAPPED_FONT_DIR = Path('/etc/fonts/arcology-mapped-fonts')
 
 
 def installed_font_families() -> set[str]:
@@ -112,13 +114,40 @@ def has_usable_fonts(font_dir: Path) -> bool:
     return bool(all_fonts())
 
 
-def impression_font_aliases(faces):
-    from riscos_impression.output.extra_fonts import all_fonts, find_font
-    from riscos_impression.output.ttf_font import _norm_name
+def register_external_faces(faces, directory):
+    """Register just the selected files outside Fontconfig's usual search paths."""
+    listing = subprocess.run(
+        ['fc-list', '--format', '%{file}\n'], capture_output=True, check=True, text=True,
+    )
+    installed = {Path(name).resolve() for name in listing.stdout.splitlines()
+                 if name and not Path(name).is_relative_to(directory)}
+    directory.mkdir(parents=True, exist_ok=True)
+    referenced = set()
+    registered = {}
+    for name, candidate in faces.items():
+        target = candidate.resolve()
+        fingerprint = hashlib.sha256(os.fsencode(target)).hexdigest()
+        link = directory / f'face-{fingerprint}{target.suffix}'
+        if target in installed and not link.is_symlink():
+            registered[name] = candidate
+            continue
+        if not link.is_symlink():
+            link.symlink_to(target)
+        referenced.add(link)
+        registered[name] = link
+    for link in directory.glob('face-*'):
+        if link.is_symlink() and link not in referenced:
+            link.unlink()
+    return registered, directory if referenced else None
 
-    aliases = {alias for font in all_fonts() for alias in font.aliases}
-    aliases.update(_norm_name(name) for name in faces if find_font(name) is not None)
-    return sorted(aliases)
+
+def impression_font_aliases():
+    from riscos_impression.output import extra_fonts
+
+    # The pinned resolver can load a file through an explicit mapping without
+    # making that file's internal names available for lookup.
+    extra_fonts.all_fonts()
+    return sorted(extra_fonts._BY_ALIAS)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -134,7 +163,10 @@ def main(argv: list[str] | None = None) -> int:
         roots.append(font_dir)
     faces = {name.casefold(): path.absolute()
              for root in roots for name, path, _ in mapped_font_faces(root)}
-    write_config(aliases, output_path, faces)
+    extra_font_dir = None
+    if font_dir == DEFAULT_FONT_DIR:
+        faces, extra_font_dir = register_external_faces(faces, DEFAULT_MAPPED_FONT_DIR)
+    write_config(aliases, output_path, faces, extra_font_dir)
     if font_dir == DEFAULT_FONT_DIR:
         # Changing scan rules requires refreshing even when the same fonts
         # were previously cached by the base image.
@@ -156,7 +188,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 json.dump({
                     'drawfile_families': sorted(families),
-                    'impression_aliases': impression_font_aliases(faces),
+                    'impression_aliases': impression_font_aliases(),
                     'uses_shared_fonts': font_dir.resolve() == Path('/mnt/arcology-fonts'),
                 }, temp)
                 temp.flush()

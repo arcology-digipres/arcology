@@ -159,7 +159,7 @@ def drawfile_face_family(name: str) -> str:
     return f'Arcology face {drawfile_face_name(name).casefold()}'
 
 
-def write_config(aliases: dict[str, str], output_path: Path, faces=None) -> None:
+def write_config(aliases: dict[str, str], output_path: Path, faces=None, extra_font_dir: Path | None = None) -> None:
     """Write a fontconfig alias fragment for *aliases*."""
     lines = [
         '<?xml version="1.0"?>',
@@ -167,6 +167,8 @@ def write_config(aliases: dict[str, str], output_path: Path, faces=None) -> None
         '<fontconfig>',
         '    <!-- Generated at build time from the local RISC OS font mappings. -->',
     ]
+    if extra_font_dir is not None:
+        lines.append(f'    <dir>{escape(str(extra_font_dir))}</dir>')
     for family in sorted(aliases):
         actual = aliases[family]
         lines.extend([

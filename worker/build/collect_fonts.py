@@ -2,11 +2,11 @@
 
 import hashlib
 import json
+import struct
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
-import tomllib
 
 MAX_FONT_BYTES = 4 * 1024 * 1024
 
@@ -119,6 +119,30 @@ def convert_native(disc, spec, dest):
     return dest.is_file()
 
 
+def write_preconverted(data, destination):
+    """Check the whole SFNT table directory before offering a face to the renderers."""
+    if len(data) < 12 or data[:4] not in (b'\x00\x01\x00\x00', b'OTTO', b'true'):
+        raise ValueError('invalid font header')
+    count = struct.unpack_from('>H', data, 4)[0]
+    directory_end = 12 + 16 * count
+    if directory_end > len(data):
+        raise ValueError('truncated font table directory')
+    tags = set()
+    for tag, _, offset, length in struct.iter_unpack('>4sIII', data[12:directory_end]):
+        if offset + length > len(data) or (length and offset < directory_end):
+            raise ValueError(f'invalid location of font table {tag!r}')
+        tags.add(tag)
+    if not {b'cmap', b'head', b'hhea', b'hmtx', b'maxp', b'name'} <= tags:
+        raise ValueError('missing font tables')
+    destination.write_bytes(data)
+    probe = subprocess.run(
+        ['fc-scan', '--format', '%{family}', str(destination)],
+        capture_output=True, check=True, timeout=30,
+    )
+    if not probe.stdout.strip():
+        raise ValueError('Fontconfig could not identify the face')
+
+
 def collect(input_dir, defaults, catalogue, output, aliases=None):
     received = {}
     for image in sorted(input_dir.iterdir()):
@@ -162,9 +186,9 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
                 try:
                     if kind == 'opentype':
                         data = disc.read(source[kind])
-                        if not data or data[:4] not in (b'\x00\x01\x00\x00', b'OTTO', b'true'):
+                        if data is None:
                             continue
-                        dest.write_bytes(data)
+                        write_preconverted(data, dest)
                     elif not convert_native(disc, source, dest):
                         continue
                 except (OSError, subprocess.SubprocessError, ValueError) as exc:
@@ -182,16 +206,34 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
             path for face in alternatives for path in direct_faces.get(face.casefold(), ())
         ))
         if candidates:
-            mappings.setdefault(key, (name, []))[1][:0] = candidates
+            paths = mappings.setdefault(key, (name, []))[1]
+            paths[:] = dict.fromkeys(candidates + paths)
     (output / 'font-mapping.json').write_text(
         json.dumps(dict(mappings.values()), indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
     )
     print(f'Collected {len(found)} font faces from {len(received)} recognized discs')
 
 
+def font_rules(config):
+    """Read file fallbacks and alternate faces from the same face record."""
+    defaults, aliases, seen = {}, {}, set()
+    for family in config['family']:
+        for face in family.get('face', []):
+            name = face['name']
+            if name.casefold() in seen:
+                raise ValueError(f'duplicate font face: {name}')
+            seen.add(name.casefold())
+            if 'files' in face:
+                defaults[name] = face['files']
+            if 'try_faces' in face:
+                aliases[name] = face['try_faces']
+    return defaults, aliases
+
+
 if __name__ == '__main__':
+    import tomllib
+
     input_dir, mapping, catalogue, output = map(Path, sys.argv[1:])
     with mapping.open('rb') as source:
-        config = tomllib.load(source)
-    collect(input_dir, config['faces'], json.loads(catalogue.read_text(encoding='utf-8')),
-            output, config['aliases'])
+        defaults, aliases = font_rules(tomllib.load(source))
+    collect(input_dir, defaults, json.loads(catalogue.read_text(encoding='utf-8')), output, aliases)
