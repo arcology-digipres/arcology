@@ -149,7 +149,7 @@ class TestConfigureFonts(unittest.TestCase):
             both, disc_first = mappings['Both'][0], mappings['DiscFirst'][0]
             self.assertEqual((output / both).read_bytes(), local_face)
             self.assertEqual((output / disc_first).read_bytes(), disc_face)
-            self.assertEqual(mappings['Both'], [both, 'own.otf'])
+            self.assertEqual(mappings['Both'], [both, disc_first, 'disc-fallback.otf', 'own.otf'])
             self.assertEqual(mappings['Alias'],
                              [disc_first, 'disc-fallback.otf', both, 'own.otf', 'alias-fallback.otf'])
             self.assertEqual(mappings['OneHop'], ['alias-fallback.otf'])
@@ -183,6 +183,16 @@ class TestConfigureFonts(unittest.TestCase):
         self.assertEqual(files['Trinity.Medium.Italic'], ['trinity.otf', 'nimbus.otf'])
         self.assertEqual(files['Trinity.Italic'], ['direct-fallback.otf'])
         self.assertEqual(aliases, {'Trinity.Italic': ['Trinity.Medium.Italic']})
+
+    def test_impression_inventory_excludes_internal_names_of_mapped_only_files(self):
+        font = Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')
+        if not font.is_file() or importlib.util.find_spec('riscos_impression') is None:
+            self.skipTest('Requires the DejaVu Sans test font and Impression resolver')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'font-mapping.json').write_text(json.dumps({'Explicit.Face': str(font)}), encoding='utf-8')
+            with patch.dict(os.environ, {'RISCOS_IMPRESSION_FONT_DIR': str(root)}):
+                self.assertEqual(configure_fonts.impression_font_aliases(), ['explicitface'])
 
 
 if __name__ == '__main__':

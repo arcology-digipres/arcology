@@ -200,14 +200,11 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
     direct_faces = {key: tuple(paths) for key, (_, paths) in mappings.items()}
     for name, alternatives in (aliases or {}).items():
         key = name.casefold()
-        if key in found:
-            continue
-        candidates = list(dict.fromkeys(
-            path for face in alternatives for path in direct_faces.get(face.casefold(), ())
-        ))
+        candidates = [path for face in alternatives for path in direct_faces.get(face.casefold(), ())]
         if candidates:
             paths = mappings.setdefault(key, (name, []))[1]
-            paths[:] = dict.fromkeys(candidates + paths)
+            exact = [found[key]] if key in found else []
+            paths[:] = dict.fromkeys(exact + candidates + paths)
     (output / 'font-mapping.json').write_text(
         json.dumps(dict(mappings.values()), indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
     )
