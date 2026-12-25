@@ -191,5 +191,6 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
 
 if __name__ == '__main__':
     input_dir, defaults, catalogue, aliases, output = map(Path, sys.argv[1:])
-    collect(input_dir, json.loads(defaults.read_text()), json.loads(catalogue.read_text()),
+    default_faces = json.loads(defaults.read_text(encoding='utf-8'))['faces']
+    collect(input_dir, default_faces, json.loads(catalogue.read_text()),
             output, json.loads(aliases.read_text()))

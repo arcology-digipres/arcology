@@ -250,8 +250,11 @@ MASTERING_TRACK_SCAN_COUNT=5      # Number of trailing tracks scanned for master
 
 ### Optional RISC OS fonts
 
-The worker installs the mappings in `worker/build/font-mapping.json` using
-Ubuntu's URW Base 35 and Latin Modern fonts. Your existing
+The worker installs the `faces` mappings in `worker/build/font-mapping.json`
+using the bundled fonts, Ubuntu's URW Base 35, and Latin Modern. The
+`families` and `references` sections document RISC OS names, their standard
+equivalents, aliases, and substitutes. The builder reads `faces` when
+generating the runtime map. Your existing flat
 `worker/build/fonts/font-mapping.json` can override those defaults for both
 Impression and DrawFile.
 
