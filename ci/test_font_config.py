@@ -120,6 +120,7 @@ class TestConfigureFonts(unittest.TestCase):
             local = inputs / 'opentype'
             local.mkdir(parents=True)
             (local / 'Both.otf').write_bytes(local_face)
+            (local / 'Shared.otf').write_bytes(local_face)
             (local / 'DiscFirst.otf').write_bytes(local_face[:-1])
             native = inputs / 'native'
             native.mkdir()
@@ -132,7 +133,7 @@ class TestConfigureFonts(unittest.TestCase):
             }}}
             defaults = {'Both': ['own.otf'], 'DiscFirst': ['disc-fallback.otf'],
                         'Alias': ['alias-fallback.otf']}
-            aliases = {'Both': ['DiscFirst'], 'Alias': ['DiscFirst', 'Both'], 'OneHop': ['Alias']}
+            alternates = {'Both': ['DiscFirst'], 'Alias': ['DiscFirst', 'Both'], 'OneHop': ['Alias']}
             output = root / 'output'
             with (
                 patch.object(collect_fonts, 'Disc') as disc,
@@ -142,9 +143,9 @@ class TestConfigureFonts(unittest.TestCase):
                 disc.return_value.matches.return_value = True
                 disc.return_value.read.return_value = disc_face
                 fontconfig.return_value.stdout = b'Test Font'
-                collect_fonts.collect(inputs, defaults, catalogue, output, aliases)
+                collect_fonts.collect(inputs, defaults, catalogue, output, alternates, {'Shared': 'Both'})
             convert.assert_not_called()
-            self.assertEqual(fontconfig.call_count, 2)
+            self.assertEqual(fontconfig.call_count, 3)
             mappings = json.loads((output / 'font-mapping.json').read_text())
             both, disc_first = mappings['Both'][0], mappings['DiscFirst'][0]
             self.assertEqual((output / both).read_bytes(), local_face)
@@ -153,6 +154,9 @@ class TestConfigureFonts(unittest.TestCase):
             self.assertEqual(mappings['Alias'],
                              [disc_first, 'disc-fallback.otf', both, 'own.otf', 'alias-fallback.otf'])
             self.assertEqual(mappings['OneHop'], ['alias-fallback.otf'])
+            shared = mappings['Shared'][0]
+            self.assertNotEqual(shared, both)
+            self.assertEqual(mappings['Shared'], [shared, *mappings['Both']])
 
     def test_registers_a_font_outside_fontconfig_search_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -173,16 +177,32 @@ class TestConfigureFonts(unittest.TestCase):
             configure_fonts.write_config({}, fragment, faces, extra_dir)
             self.assertEqual(ET.parse(fragment).getroot().findtext('dir'), str(directory))
 
-    def test_face_record_co_locates_ordered_files_and_aliases(self):
-        fonts = {'family': [{'name': 'Trinity', 'face': [
-            {'name': 'Trinity.Italic', 'try_faces': ['Trinity.Medium.Italic'],
-             'files': ['direct-fallback.otf']},
-            {'name': 'Trinity.Medium.Italic', 'files': ['trinity.otf', 'nimbus.otf']},
-        ]}]}
-        files, aliases = collect_fonts.font_rules(fonts)
-        self.assertEqual(files['Trinity.Medium.Italic'], ['trinity.otf', 'nimbus.otf'])
-        self.assertEqual(files['Trinity.Italic'], ['direct-fallback.otf'])
-        self.assertEqual(aliases, {'Trinity.Italic': ['Trinity.Medium.Italic']})
+    def test_loads_flat_yaml_and_preserves_order(self):
+        data = collect_fonts.load_font_yaml("""
+Trinity.Medium.Italic:
+  aliases: [Trinity.Italic]
+  files: [trinity.otf, nimbus.otf]
+GillSans:
+  try_faces: [Gill.Sans, Mem.Gill.Sans]
+# References are for editors.
+""")
+        files, alternates, aliases = collect_fonts.font_rules(data)
+        self.assertEqual(files, {'Trinity.Medium.Italic': ['trinity.otf', 'nimbus.otf']})
+        self.assertEqual(alternates, {'GillSans': ['Gill.Sans', 'Mem.Gill.Sans']})
+        self.assertEqual(aliases, {'Trinity.Italic': 'Trinity.Medium.Italic'})
+
+    def test_yaml_rejects_duplicate_keys_and_inconsistent_rules(self):
+        from yaml.constructor import ConstructorError
+
+        for source, error in (
+            ('Face: {files: [a]}\nFace: {files: [b]}', ConstructorError),
+            ('Face: {files: [a], files: [b]}', ConstructorError),
+            ('Face: {aliases: [Other]}\nother: {files: [b]}', ValueError),
+            ('Face: {alias: [Other]}', ValueError),
+            ('Face: {files: font.otf}', ValueError),
+        ):
+            with self.subTest(source=source), self.assertRaises(error):
+                collect_fonts.font_rules(collect_fonts.load_font_yaml(source))
 
     def test_impression_inventory_excludes_internal_names_of_mapped_only_files(self):
         font = Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')

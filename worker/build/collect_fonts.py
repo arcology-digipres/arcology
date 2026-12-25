@@ -143,7 +143,7 @@ def write_preconverted(data, destination):
         raise ValueError('Fontconfig could not identify the face')
 
 
-def collect(input_dir, defaults, catalogue, output, aliases=None):
+def collect(input_dir, defaults, catalogue, output, alternatives=None, aliases=None):
     received = {}
     for image in sorted(input_dir.iterdir()):
         if image.suffix.casefold() != '.iso' or not image.is_file():
@@ -198,13 +198,19 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
                 found[key] = dest.relative_to(output).as_posix()
                 mappings.setdefault(key, (name, []))[1].insert(0, found[key])
     direct_faces = {key: tuple(paths) for key, (_, paths) in mappings.items()}
-    for name, alternatives in (aliases or {}).items():
+    for name, targets in (alternatives or {}).items():
         key = name.casefold()
-        candidates = [path for face in alternatives for path in direct_faces.get(face.casefold(), ())]
+        candidates = [path for face in targets for path in direct_faces.get(face.casefold(), ())]
         if candidates:
             paths = mappings.setdefault(key, (name, []))[1]
             exact = [found[key]] if key in found else []
             paths[:] = dict.fromkeys(exact + candidates + paths)
+    for name, target in (aliases or {}).items():
+        key = name.casefold()
+        _, candidates = mappings.get(target.casefold(), (target, []))
+        if candidates:
+            paths = mappings.setdefault(key, (name, []))[1]
+            paths[:] = dict.fromkeys(paths + candidates)
     (output / 'font-mapping.json').write_text(
         json.dumps(dict(mappings.values()), indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
     )
@@ -212,25 +218,55 @@ def collect(input_dir, defaults, catalogue, output, aliases=None):
 
 
 def font_rules(config):
-    """Read file fallbacks and alternate faces from the same face record."""
-    defaults, aliases, seen = {}, {}, set()
-    for family in config['family']:
-        for face in family.get('face', []):
-            name = face['name']
-            if name.casefold() in seen:
-                raise ValueError(f'duplicate font face: {name}')
-            seen.add(name.casefold())
-            if 'files' in face:
-                defaults[name] = face['files']
-            if 'try_faces' in face:
-                aliases[name] = face['try_faces']
-    return defaults, aliases
+    if not isinstance(config, dict):
+        raise ValueError('font mapping must be a mapping keyed by face name')
+    defaults, alternatives, aliases, seen = {}, {}, {}, set()
+    for name, rule in config.items():
+        if not isinstance(name, str) or not name.strip() or name != name.strip():
+            raise ValueError(f'invalid font face name: {name!r}')
+        if not isinstance(rule, dict) or not rule or rule.keys() - {'files', 'try_faces', 'aliases'}:
+            raise ValueError(f'{name}: expected files, try_faces, or aliases')
+        for field, values in rule.items():
+            if not isinstance(values, list) or not values or any(
+                not isinstance(value, str) or not value.strip() or value != value.strip()
+                for value in values
+            ):
+                raise ValueError(f'{name}: {field} must contain a list of nonempty strings')
+        for entry in (name, *rule.get('aliases', ())):
+            if entry.casefold() in seen:
+                raise ValueError(f'duplicate font face or alias: {entry}')
+            seen.add(entry.casefold())
+        if 'files' in rule:
+            defaults[name] = rule['files']
+        if 'try_faces' in rule:
+            alternatives[name] = rule['try_faces']
+        aliases.update(dict.fromkeys(rule.get('aliases', ()), name))
+    return defaults, alternatives, aliases
+
+
+def load_font_yaml(source):
+    import yaml
+
+    class FontMappingLoader(yaml.SafeLoader):
+        def construct_mapping(self, node, deep=False):
+            # SafeLoader otherwise silently keeps the last value for a duplicate key.
+            result = {}
+            for key_node, value_node in node.value:
+                key = self.construct_object(key_node, deep=deep)
+                if not isinstance(key, str) or key in result:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f'invalid or duplicate key: {key!r}', key_node.start_mark,
+                    )
+                result[key] = self.construct_object(value_node, deep=deep)
+            return result
+
+    return yaml.load(source, Loader=FontMappingLoader)
 
 
 if __name__ == '__main__':
-    import tomllib
-
     input_dir, mapping, catalogue, output = map(Path, sys.argv[1:])
-    with mapping.open('rb') as source:
-        defaults, aliases = font_rules(tomllib.load(source))
-    collect(input_dir, defaults, json.loads(catalogue.read_text(encoding='utf-8')), output, aliases)
+    with mapping.open(encoding='utf-8') as source:
+        defaults, alternatives, aliases = font_rules(load_font_yaml(source))
+    with catalogue.open(encoding='utf-8') as source:
+        discs = load_font_yaml(source)
+    collect(input_dir, defaults, discs, output, alternatives, aliases)
