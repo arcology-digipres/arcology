@@ -280,7 +280,7 @@ RUN mkdir -p /opt/dexvert && \
 FROM fetch-base AS fetch-drawfile-render
 
 # philpem fork with signed-coordinate and spritefile fixes.
-ARG DRAWFILE_RENDER_SHA=5d23499441f710b7eb7c0bf867a5c05a42c76eff
+ARG DRAWFILE_RENDER_SHA=44fc20c2afbe9215a0f22e1bbfab5f499d8c1766
 ARG DRAWFILE_RENDER_REPO=https://github.com/arcology-digipres/drawfile-render
 #ARG DRAWFILE_RENDER_SHA=7834d3bb626e68a51f49da145978d296599bc24d
 #ARG DRAWFILE_RENDER_REPO=https://github.com/dcf21/drawfile-render.git
