@@ -476,6 +476,8 @@ def drawfile_used_fonts(path: Path) -> list[str]:
 
 @cache
 def _mapped_drawfile_faces() -> frozenset[str]:
+    # Read the verified scan inventory once per worker process. An absent
+    # inventory leaves the renderer's normal family lookup available.
     try:
         path = Path('/etc/fonts/arcology-drawfile-faces.json')
         return frozenset(json.loads(path.read_text(encoding='utf-8')))
@@ -520,7 +522,8 @@ def convert_draw(input_path: Path, output_dir: Path, analysis_uuid: str) -> dict
             def _map_riscos_font(self, riscos_name: str) -> dict:
                 face = drawfile_face_name(riscos_name)
                 if face.casefold() in _mapped_drawfile_faces():
-                    # The alias selects a particular file, including its style.
+                    # The alias selects an already styled font file. Passing
+                    # style flags here could make Cairo synthesise the style again.
                     return {'family': drawfile_face_family(face), 'bold': False, 'italic': False}
                 return super()._map_riscos_font(face)
 

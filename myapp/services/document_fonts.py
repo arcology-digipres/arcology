@@ -415,6 +415,8 @@ def _worker_font_inventory(path: str) -> tuple[set[str] | None, bool, set[str] |
     if not isinstance(inventory, dict):
         return None, False, None
 
+    # Treat the two resolver inventories independently during rolling updates.
+    # A missing list means unknown. An empty list is a valid inventory.
     def names_for(key):
         names = inventory.get(key)
         return set(names) if isinstance(names, list) and all(isinstance(name, str) for name in names) else None
@@ -425,6 +427,8 @@ def _worker_font_inventory(path: str) -> tuple[set[str] | None, bool, set[str] |
 def _worker_impression_availability(requests, aliases):
     from riscos_impression.output.ttf_font import _norm_name
 
+    # The worker publishes normalized lookup keys. Match the styled names
+    # the Impression resolver can try and account for built-in PDF fonts.
     standard = {name.lower() for name in _STANDARD_PDF_FONTS}
     result = {}
     for request in requests:
@@ -454,6 +458,8 @@ def _font_availability(rows, roots, manifest_found, draw_families, worker_famili
             normalised = {fontconfig_family_key(family) for family in families}
             for request in drawfile:
                 family = fontconfig_family_key(drawfile_face_name(request[1]).split('.', 1)[0])
+                # A full-face scan alias can exist even when the renderer's
+                # usual family-prefix fallback cannot resolve the name.
                 exact = fontconfig_family_key(drawfile_face_family(request[1]))
                 if exact in normalised or family in normalised:
                     available[request] = True
@@ -461,6 +467,8 @@ def _font_availability(rows, roots, manifest_found, draw_families, worker_famili
                     available[request] = False
 
     impression = {request for request in requests if request[0] == 'impression'}
+    # A worker snapshot reflects its bundled fonts. Older workers can still
+    # be checked against a manifest when both containers use shared fonts.
     if impression and worker_impression is not None:
         available.update(_worker_impression_availability(impression, worker_impression))
     elif impression and manifest_found:

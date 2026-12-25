@@ -119,6 +119,8 @@ def register_external_faces(faces, directory):
     listing = subprocess.run(
         ['fc-list', '--format', '%{file}\n'], capture_output=True, check=True, text=True,
     )
+    # Exclude our managed links from this probe. An earlier startup may
+    # already have registered them, but they still need scan rules.
     installed = {Path(name).resolve() for name in listing.stdout.splitlines()
                  if name and not Path(name).is_relative_to(directory)}
     directory.mkdir(parents=True, exist_ok=True)
@@ -126,8 +128,12 @@ def register_external_faces(faces, directory):
     registered = {}
     for name, candidate in faces.items():
         target = candidate.resolve()
+        # Use one stable link per file so several face names can share it.
+        # Keep the suffix for Fontconfig's scanner.
         fingerprint = hashlib.sha256(os.fsencode(target)).hexdigest()
         link = directory / f'face-{fingerprint}{target.suffix}'
+        # Reuse a managed link while it is selected. This also keeps the
+        # generated scan rule stable across repeated configuration runs.
         if target in installed and not link.is_symlink():
             registered[name] = candidate
             continue
@@ -135,6 +141,8 @@ def register_external_faces(faces, directory):
             link.symlink_to(target)
         referenced.add(link)
         registered[name] = link
+    # Remove stale generated links after collecting the references from all
+    # active mappings. Leave other files in the directory alone.
     for link in directory.glob('face-*'):
         if link.is_symlink() and link not in referenced:
             link.unlink()
@@ -145,7 +153,8 @@ def impression_font_aliases():
     from riscos_impression.output import extra_fonts
 
     # The pinned resolver can load a file through an explicit mapping without
-    # making that file's internal names available for lookup.
+    # making that file's internal names available for lookup. Calling
+    # all_fonts() populates the actual lookup table before we snapshot it.
     extra_fonts.all_fonts()
     return sorted(extra_fonts._BY_ALIAS)
 
@@ -157,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     font_dir = Path(args[0]) if args else DEFAULT_FONT_DIR
     output_path = Path(args[1]) if len(args) > 1 else DEFAULT_OUTPUT
     aliases = collect_aliases(font_dir)
+    # Impression receives generated defaults first and local overrides last.
+    # Use the same root order so later usable mappings win for DrawFile too.
     roots = [Path(part) for part in os.environ.get('RISCOS_IMPRESSION_FONT_DIR', '').split(os.pathsep)
              if part] if font_dir == DEFAULT_FONT_DIR else []
     if font_dir not in roots:
@@ -164,6 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     faces = {name.casefold(): path.absolute()
              for root in roots for name, path, _ in mapped_font_faces(root)}
     extra_font_dir = None
+    # fc-cache scans a directory but does not add it to Fontconfig's
+    # search paths. Register individual external candidates via a managed
+    # directory so unrelated files beside those candidates stay out.
     if font_dir == DEFAULT_FONT_DIR:
         faces, extra_font_dir = register_external_faces(faces, DEFAULT_MAPPED_FONT_DIR)
     write_config(aliases, output_path, faces, extra_font_dir)
@@ -173,6 +187,8 @@ def main(argv: list[str] | None = None) -> int:
         directories = {root for root in roots if root.is_dir()} | {path.parent for path in faces.values()}
         subprocess.run(['fc-cache', '-f', *map(str, sorted(directories))], check=True)
         installed = {fontconfig_family_key(name) for name in installed_font_families()}
+        # Advertise only scanned aliases. DrawFile falls back to its normal
+        # family lookup when a selected file did not register.
         exact = sorted(name for name in faces if fontconfig_family_key(drawfile_face_family(name)) in installed)
         DEFAULT_FACE_INVENTORY.write_text(json.dumps(exact), encoding='utf-8')
     inventory_path = os.environ.get('ARCOLOGY_DRAWFILE_FONT_INVENTORY')
@@ -182,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         installed = installed_font_families()
         families = installed | configured_font_aliases(installed)
         inventory = Path(inventory_path)
+        # The web process reads this manifest independently. Write next to
+        # the final path so replace() publishes a complete inventory at once.
         with NamedTemporaryFile(mode='w', encoding='utf-8', dir=inventory.parent,
                                 delete=False) as temp:
             published = Path(temp.name)

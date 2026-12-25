@@ -103,6 +103,8 @@ def collect_aliases(
 ) -> dict[str, str]:
     """Return ``{RISC OS family prefix: candidate font family}`` mappings."""
     aliases: dict[str, str] = {}
+    # DrawFile's legacy fallback uses the first dotted component. The
+    # separate per-file rules below also support complete face names.
     for name, _, actual in mapped_font_faces(font_dir, family_for):
         family = name.split('.', 1)[0].strip()
         if family and actual.casefold() != family.casefold():
@@ -112,6 +114,8 @@ def collect_aliases(
 
 def mapped_font_faces(font_dir: Path, family_for=font_family):
     """Yield each full name, its first usable file, and the file's family."""
+    # With a directory input, use the renderer's recognized map filenames.
+    # An explicit file input is also accepted for callers testing a map.
     mapping_paths = [font_dir] if font_dir.is_file() else [
         font_dir / filename for filename in MAPPING_FILENAMES
     ]
@@ -167,6 +171,7 @@ def write_config(aliases: dict[str, str], output_path: Path, faces=None, extra_f
         '<fontconfig>',
         '    <!-- Generated at build time from the local RISC OS font mappings. -->',
     ]
+    # A generated directory lets Fontconfig discover selected external files.
     if extra_font_dir is not None:
         lines.append(f'    <dir>{escape(str(extra_font_dir))}</dir>')
     for family in sorted(aliases):
@@ -179,7 +184,10 @@ def write_config(aliases: dict[str, str], output_path: Path, faces=None, extra_f
             '        </prefer>',
             '    </alias>',
         ])
+    # Attach the synthetic family to the font file at scan time. Substituting
+    # its ordinary family could select a sibling such as the upright face.
     for name, candidate in sorted((faces or {}).items()):
+        # The scan path may retain a managed symlink or resolve it.
         for path in sorted({candidate, candidate.resolve()}):
             lines.extend([
                 '    <match target="scan">',

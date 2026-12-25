@@ -291,6 +291,8 @@ RUN --mount=type=ssh --mount=type=secret,id=github_token \
     sh /run/tool-build/clone-tool.sh "${DRAWFILE_RENDER_REPO}" "${DRAWFILE_RENDER_SHA}" /opt/drawfile_render
 RUN find /opt/drawfile_render -name .git -prune -exec rm -rf {} +
 
+# Convert and validate optional fonts in a build stage. Only the selected
+# faces and the generated map are copied into the final worker image.
 FROM ubuntu-base AS collect-document-fonts
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
@@ -423,6 +425,7 @@ COPY arcology_shared/ ./arcology_shared/
 # submodule; licensed/local fonts and font-mapping.json live alongside it in
 # the (gitignored) build directory.
 COPY worker/build/fonts/ /opt/arcology-bundled-fonts/
+# Load generated defaults before local overrides. Both renderers use this order.
 COPY --from=collect-document-fonts /font-output/ /usr/local/share/fonts/arcology-defaults/
 ENV RISCOS_IMPRESSION_FONT_DIR=/usr/local/share/fonts/arcology-defaults:/usr/share/fonts/arcology
 COPY worker/build/configure_fonts.py /app/configure_fonts.py
