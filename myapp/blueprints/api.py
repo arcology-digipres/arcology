@@ -12,7 +12,7 @@ from functools import wraps
 from flask import Blueprint, abort, current_app, g, jsonify, request
 from sqlalchemy import and_, func, or_, select, true, update
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
-from sqlalchemy.orm import contains_eager, defer, joinedload, selectinload, undefer
+from sqlalchemy.orm import contains_eager, joinedload, selectinload, undefer
 from sqlalchemy.orm.exc import StaleDataError
 from werkzeug.utils import secure_filename
 from arcology_shared.enums import COMPRESSED_RAW_SECTOR_TYPES
@@ -1187,14 +1187,16 @@ def request_analysis(uuid, conversion_batch=False):
 @require_auth('read_only')
 def get_artefact_analyses(uuid):
     artefact = _get_artefact_or_404(uuid)
+    analyses = Analysis.query.filter_by(artefact_id=artefact.id).order_by(Analysis.id.desc()).all()
+    if not analyses:
+        return jsonify({'analyses': []})
+
+    # Check restrictions after reading history so the gate applies to the
+    # details just loaded, even if restrictions changed during the read.
     user, sees_all = _api_viewer()
     include_details = sees_all or not analysis_details_blocked_for_artefact(user, artefact)
-    query = Analysis.query.filter_by(artefact_id=artefact.id).order_by(Analysis.id.desc())
-    if not include_details:
-        # Keep restricted payloads out of the history query as well as the response.
-        query = query.options(defer(Analysis.details, raiseload=True))
     return jsonify({
-        'analyses': [analysis_to_dict(a, include_details=include_details) for a in query.all()],
+        'analyses': [analysis_to_dict(a, include_details=include_details) for a in analyses],
     })
 
 

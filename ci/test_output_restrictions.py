@@ -627,8 +627,13 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
         try:
             blocked = fetch_history(self.key_viewer)
             self.assertEqual(len(blocked), 5)
-            self.assertEqual(sum('from extracted_file_restrictions' in sql for sql in statements), 1)
-            self.assertFalse(any('analyses.details' in sql for sql in statements))
+            history_reads = [index for index, sql in enumerate(statements) if 'from analyses' in sql]
+            restriction_reads = [
+                index for index, sql in enumerate(statements) if 'from extracted_file_restrictions' in sql
+            ]
+            self.assertEqual(len(history_reads), 1, statements)
+            self.assertEqual(len(restriction_reads), 1, statements)
+            self.assertLess(history_reads[0], restriction_reads[0], statements)
             self.assertTrue(all(analysis['details'] is None for analysis in blocked))
             self.assertEqual([analysis['id'] for analysis in blocked[:4]], additional_ids[::-1])
 
