@@ -421,6 +421,73 @@ class TestFileRestrictionMetadata(unittest.TestCase):
         self.assertEqual(counts[0], counts[1], counts)
 
 
+class TestItemArtefactMetadata(unittest.TestCase):
+    def test_item_detail_batches_visible_artefact_tags_and_restrictions(self):
+        from sqlalchemy import event
+        from arcology_shared.enums import ArtefactType
+        from myapp.app import create_app
+        from myapp.database import (
+            ApiKey,
+            ApiKeyPermission,
+            Artefact,
+            ArtefactRestriction,
+            Item,
+            RestrictionType,
+            Tag,
+            User,
+            UserPermission,
+        )
+
+        app = create_app()
+        app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+        visible_labels = [f'Disc {number}' for number in range(30)]
+        with app.app_context():
+            db.create_all()
+            user = User(username='item-metadata-reader', password_hash='unused',
+                        permission=UserPermission.READ_ONLY, can_use_api=True)
+            db.session.add(user)
+            db.session.flush()
+            key, raw_key = ApiKey.create(user_id=user.id, name='item-read',
+                                         permission=ApiKeyPermission.READ_ONLY)
+            item = Item(name='Item detail query test')
+            tag = Tag(name='disk image')
+            for label in [*visible_labels, 'Private disc']:
+                artefact = Artefact(item=item, label=label, artefact_type=ArtefactType.UNKNOWN,
+                                    original_filename=f'{label}.img', storage_path=f'{label}.img',
+                                    is_private=label == 'Private disc', tags=[tag])
+                if label != visible_labels[0]:
+                    artefact.restrictions.append(ArtefactRestriction(restriction_type=RestrictionType.PII))
+            db.session.add_all([item, key])
+            db.session.commit()
+            url = f'/api/items/{item.uuid}'
+            engine = db.engine
+
+        statements = []
+
+        def record(conn, cursor, statement, parameters, context, executemany):
+            if statement.lstrip().upper().startswith('SELECT'):
+                statements.append(statement)
+
+        event.listen(engine, 'before_cursor_execute', record)
+        try:
+            response = app.test_client().get(url, headers={'X-API-Key': raw_key})
+        finally:
+            event.remove(engine, 'before_cursor_execute', record)
+
+        self.assertEqual(response.status_code, 200, response.data)
+        rows = {row['label']: row for row in response.get_json()['artefacts']}
+        self.assertCountEqual(rows.keys(), visible_labels)
+        for label, row in rows.items():
+            self.assertEqual(row['tags'], ['disk image'])
+            restricted = label != visible_labels[0]
+            self.assertEqual(row['restrictions'], ['pii'] if restricted else [])
+            self.assertEqual(row['is_restricted'], restricted)
+
+        for table in ('artefact_tags', 'artefact_restrictions'):
+            with self.subTest(table=table):
+                self.assertEqual(sum(table in statement for statement in statements), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
 

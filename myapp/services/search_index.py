@@ -22,10 +22,12 @@ transaction that records the analysis status.
 """
 
 import json
+from zlib import crc32
 from flask import current_app
 from sqlalchemy import or_, text
 from sqlalchemy.exc import IntegrityError
 from arcology_shared.enums import AnalysisType
+from arcology_shared.hints import MAX_CONVERSION_FILE_IDS
 from ..database import (
     Analysis,
     AnalysisStatus,
@@ -534,13 +536,46 @@ _HANDLER_MAP = {
 }
 
 
-# Namespace for the per-artefact advisory lock that serialises search-index
-# writes.  Paired with the artefact id, it gives each artefact its own lock in
-# PostgreSQL's advisory-lock space — distinct from the artefact *row* lock that
-# request_analysis / produce_artefact take, so index population never queues
-# behind (nor blocks) the heavily-contended job-creation path during extraction.
-# Value is an arbitrary constant within signed int4 range.
+# Preserve the two-int artefact lock so older web processes and unscoped
+# index writes still exclude the new path-scoped writes during a rollout.
 _SEARCH_INDEX_LOCK_NAMESPACE = 0x53494458  # 'SIDX'
+
+
+def _lock_search_index(analysis: Analysis, details: dict) -> None:
+    art_id = analysis.artefact_id
+    lock_params = {'ns': _SEARCH_INDEX_LOCK_NAMESPACE, 'aid': art_id}
+    paths = set()
+    # Both conversion handlers replace rows by exact source path. A normal
+    # extraction batch with known paths can run alongside disjoint batches.
+    # Direct conversions, legacy payloads and large scans keep the artefact
+    # lock, which also bounds the largest number of locks a job can acquire.
+    if analysis.analysis_type == AnalysisType.FORMAT_CONVERT and isinstance(details, dict):
+        outputs = details.get('outputs')
+        if details.get('mode') == 'extraction_scan' and isinstance(outputs, list) and outputs:
+            for output in outputs:
+                path = output.get('source_file') if isinstance(output, dict) else None
+                if not isinstance(path, str) or not path:
+                    paths.clear()
+                    break
+                paths.add(path)
+                if len(paths) > MAX_CONVERSION_FILE_IDS:
+                    paths.clear()
+                    break
+
+    if not paths:
+        db.session.execute(text('SELECT pg_advisory_xact_lock(:ns, :aid)'), lock_params)
+        return
+
+    db.session.execute(text('SELECT pg_advisory_xact_lock_shared(:ns, :aid)'), lock_params)
+    # The one-bigint keyspace does not overlap the two-int keyspace. Include
+    # the artefact ID and a stable path checksum. A checksum collision merely
+    # serialises two otherwise independent writers. Acquire distinct keys in
+    # database sort order so overlapping batches cannot deadlock one another.
+    lock_ids = sorted({(art_id << 32) | crc32(path.encode('utf-8')) for path in paths})
+    db.session.execute(text(
+        'SELECT pg_advisory_xact_lock(lock_id) '
+        'FROM unnest(CAST(:lock_ids AS bigint[])) AS locks(lock_id) ORDER BY lock_id'
+    ), {'lock_ids': lock_ids})
 
 
 def populate_search_index_from_analysis(analysis: Analysis) -> None:
@@ -551,16 +586,12 @@ def populate_search_index_from_analysis(analysis: Analysis) -> None:
     status update *before* opening the savepoint so a savepoint rollback
     cannot undo it.
 
-    A transaction-scoped advisory lock keyed on the artefact id serialises
-    concurrent completions of the same analysis type so they don't clobber each
-    other's freshly-inserted rows.  Unlike the former ``SELECT … FOR UPDATE`` on
-    the artefact row, an advisory lock lives in its own lock space: index
-    population no longer contends with the artefact row lock that
-    ``request_analysis`` / ``produce_artefact`` hold while creating follow-on and
-    derived-artefact jobs, which under heavy extraction could stall this update
-    past the worker's API timeout.  The lock is released automatically when the
-    outer transaction commits.  (No-op on non-PostgreSQL backends, e.g. the
-    SQLite test DB, which serialises writes globally.)
+    PostgreSQL advisory locks serialise overlapping writes until the outer
+    transaction commits.  Bounded extraction conversion batches can index
+    disjoint paths on the same artefact concurrently.  Unscoped writers and
+    old web processes still exclude other writers on the same artefact.
+    Advisory locks do not contend with the artefact row locks used by the
+    worker enqueue endpoints.  SQLite serialises writes without these locks.
     """
     if not analysis.details:
         return
@@ -582,10 +613,7 @@ def populate_search_index_from_analysis(analysis: Analysis) -> None:
         with db.session.begin_nested():
             if (analysis.artefact_id is not None
                     and db.session.get_bind().dialect.name == 'postgresql'):
-                db.session.execute(
-                    text('SELECT pg_advisory_xact_lock(:ns, :aid)'),
-                    {'ns': _SEARCH_INDEX_LOCK_NAMESPACE, 'aid': analysis.artefact_id},
-                )
+                _lock_search_index(analysis, details)
             handler(analysis, details)
             db.session.flush()
     except Exception:
