@@ -650,20 +650,23 @@ class TestDocumentFontsCLI(_Base):
         _, artefact = self._item_artefact()
         self.db.session.add_all([
             DocumentFont(artefact_id=artefact.id, converter='drawfile', font_name=name)
-            for name in ('WorkerSystem.Bold', 'Unavailable.Font')
+            for name in ('WorkerSystem.Bold', r'\FWorkerSystem.Bold\ELatin1',
+                         'Unavailable.Font', 'Zapf.Chancery', 'Zapf. Chancery', 'Zapf.Dingbats')
         ])
         self.db.session.commit()
         with tempfile.TemporaryDirectory() as tmp:
             inventory = Path(tmp) / 'drawfile.json'
             inventory.write_text(json.dumps({
-                'drawfile_families': ['worker system'],
+                'drawfile_families': ['worker system', 'arcology face zapf.chancery'],
                 'uses_shared_fonts': False,
             }), encoding='utf-8')
             with patch.dict(os.environ, {'ARCOLOGY_DRAWFILE_FONT_INVENTORY': str(inventory)}):
                 report = collect_document_font_report()
                 self.assertTrue(report['manifest_found'])
                 self.assertEqual({row['font_name']: row['available'] for row in report['fonts']},
-                                 {'WorkerSystem.Bold': True, 'Unavailable.Font': False})
+                                 {'WorkerSystem.Bold': True, 'Unavailable.Font': False,
+                                  r'\FWorkerSystem.Bold\ELatin1': True,
+                                  'Zapf.Chancery': True, 'Zapf. Chancery': False, 'Zapf.Dingbats': False})
                 offline = collect_document_font_report(font_dirs=[tmp])
                 self.assertTrue(all(row['available'] is None for row in offline['fonts']))
 
@@ -689,6 +692,31 @@ class TestDocumentFontsCLI(_Base):
             ):
                 self.assertIsNone(collect_document_font_report()['fonts'][0]['available'])
                 self.assertFalse(collect_document_font_report(font_dirs=[root])['fonts'][0]['available'])
+                inventory.write_text(json.dumps({
+                    'drawfile_families': ['worker system'], 'uses_shared_fonts': False,
+                    'impression_aliases': ['testfont'],
+                }), encoding='utf-8')
+                self.assertTrue(collect_document_font_report()['fonts'][0]['available'])
+
+    def test_impression_report_treats_invalid_font_mapping_as_unknown(self):
+        from myapp.database import DocumentFont
+        from myapp.services.document_fonts import collect_document_font_report
+
+        _, artefact = self._item_artefact()
+        self.db.session.add_all([
+            DocumentFont(artefact_id=artefact.id, converter='impression', font_name=name)
+            for name in ('External.Font', 'Helvetica')
+        ])
+        self.db.session.commit()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'font-mapping.json').write_text(
+                '{"External.Font": "~arcology-missing-user-for-font-tests/font.ttf"}', encoding='utf-8',
+            )
+            for _ in range(2):
+                report = collect_document_font_report(font_dirs=[root])
+                self.assertEqual({row['font_name']: row['available'] for row in report['fonts']},
+                                 {'External.Font': None, 'Helvetica': True})
 
     def test_terminal_report_escapes_controls_without_changing_json(self):
         from myapp.database import DocumentFont

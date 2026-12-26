@@ -248,6 +248,61 @@ MAX_DECOMPRESSED_BYTES=10737418240  # Decompression size cap in bytes (default: 
 MASTERING_TRACK_SCAN_COUNT=5      # Number of trailing tracks scanned for mastering fingerprints
 ```
 
+### Optional RISC OS fonts
+
+Edit `worker/build/font-mapping.yaml` to change the worker's font mappings.
+Each key is a complete RISC OS face name. List equivalent names under
+`aliases`, alternate collected faces under `try_faces`, and installed
+fallback files under `files`. Family names and references are in comments.
+The builder generates separate flat JSON maps over the same font files.
+DrawFile keeps exact face names. Impression ignores punctuation and spaces,
+so equivalent lookup keys share one list. For a collision, the builder tries
+collected exact copies before fallbacks. Within each group, names with
+explicit file lists come first, then names with alternate faces, then aliases,
+then other collected spellings. The builder reports different first choices.
+
+For a requested face, the worker tries candidates in this order.
+
+1. A usable matching entry in the local `worker/build/fonts/font-mapping.json`
+   override.
+2. A gathered font with that exact face name. Preconverted TTF and OTF files
+   come before native conversions. Within either format, local copies
+   come first, followed by the discs in manifest order.
+3. For an alias, the gathered font under its canonical face name.
+4. The canonical face's `try_faces` targets in order. Each target contributes
+   its gathered file, if present, then its own `files` list.
+5. The canonical face's own `files` list in order.
+
+For example, an exact collected `Trinity.Italic` takes priority over the
+shared `Trinity.Medium.Italic` candidates, which end with the bundled
+Trinity Italic and Nimbus Roman Italic fallback files.
+
+Put raw **All Fonts CD-ROM Vol. 1**, **Electronic Font Foundry 2.5**, or
+**Zenta Font Emporium 1.00** ISO files in `worker/build/font-archives/` before
+building the worker. The image names can vary. The builder recognizes each
+disc by a file inside its filesystem, so padding after the filesystem does
+not affect recognition. The manifest in `worker/build/font-discs.yaml`
+lists the faces the builder can collect from each disc.
+
+For floppies or other sources, copy the extracted `!Fonts` tree into
+`worker/build/font-archives/native/`. Each face needs its `IntMetrics` and
+`Outlines` files in the same directory, and numbered outlines need their
+companion `BaseN` encoding. The builder reads the face name from the
+metrics file, so the parent folders can use any names. If a disc has a
+preconverted copy in the manifest, the builder prefers it to native
+conversion. Native input is converted to OpenType in a separate build
+stage. Symbol and math fonts should be checked against the original
+character slots before relying on them for previews.
+
+The input directories are gitignored. Selected fonts are included in
+the resulting worker image.
+
+For individual preconverted faces, put `<RISC OS face name>.ttf` or
+`<RISC OS face name>.otf` under `worker/build/font-archives/opentype/`.
+For example, `opentype/NewSchbook.Bold.ttf` supplies `NewSchbook.Bold`
+regardless of the original filename. Use `aliases` to share a face’s fallback rule
+with another name, or `try_faces` to try a different collected face.
+
 ## Quick Start (Development)
 
 ```bash

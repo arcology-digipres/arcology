@@ -11,12 +11,15 @@ font's real family name and install the aliases in ``/etc/fonts/conf.d``.
 import ctypes as ct
 import json
 import os
+import re
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 MAPPING_FILENAMES = ('font-mapping.json', 'fonts.json')
+DRAWFILE_MAPPING_FILENAME = 'drawfile-font-mapping.json'
 
 
 class _FcFontSet(ct.Structure):
@@ -84,7 +87,7 @@ def font_family(path: Path) -> str | None:
     return families[0] if families else None
 
 
-def _candidate_paths(font_dir: Path, mapping_path: Path, candidate: str) -> list[Path]:
+def _candidate_paths(mapping_path: Path, candidate: str, search_roots) -> list[Path]:
     try:
         raw = Path(candidate).expanduser()
     except RuntimeError:
@@ -92,19 +95,38 @@ def _candidate_paths(font_dir: Path, mapping_path: Path, candidate: str) -> list
     if raw.is_absolute():
         return [raw]
     # Match riscos-impression's lookup order: relative to the mapping file
-    # first, then relative to the font root.
-    return [mapping_path.parent / raw, font_dir / raw]
+    # first, then look in all configured directories in root order.
+    return [mapping_path.parent / raw, *(root / raw for root in search_roots if root.is_dir())]
 
 
 def collect_aliases(
     font_dir: Path,
     family_for: Callable[[Path], str | None] = font_family,
+    *, search_roots=None,
 ) -> dict[str, str]:
     """Return ``{RISC OS family prefix: candidate font family}`` mappings."""
     aliases: dict[str, str] = {}
-    mapping_paths = [font_dir] if font_dir.is_file() else [
-        font_dir / filename for filename in MAPPING_FILENAMES
-    ]
+    # DrawFile's legacy fallback uses the first dotted component. The
+    # separate per-file rules below also support complete face names.
+    for name, _, actual in mapped_font_faces(font_dir, family_for, search_roots=search_roots):
+        family = name.split('.', 1)[0].strip()
+        if family and actual.casefold() != family.casefold():
+            aliases.setdefault(family, actual)
+    return aliases
+
+
+def mapped_font_faces(font_dir: Path, family_for=font_family, *, search_roots=None):
+    """Yield each full name, its first usable file, and the file's family."""
+    search_roots = (font_dir,) if search_roots is None else search_roots
+    drawfile_mapping = font_dir / DRAWFILE_MAPPING_FILENAME
+    if font_dir.is_file():
+        mapping_paths = [font_dir]
+    elif drawfile_mapping.is_file():
+        # The generated DrawFile map preserves names that Impression's
+        # punctuation-insensitive resolver treats as the same face.
+        mapping_paths = [drawfile_mapping]
+    else:
+        mapping_paths = [font_dir / filename for filename in MAPPING_FILENAMES]
     for mapping_path in mapping_paths:
         if mapping_path.suffix.lower() != '.json' or not mapping_path.is_file():
             continue
@@ -115,10 +137,8 @@ def collect_aliases(
         if not isinstance(data, dict):
             continue
         for riscos_name, candidates in data.items():
-            # drawfile-render derives the family from the first dot-separated
-            # component of a RISC OS font name (e.g. Freestyle.Script).
-            family = str(riscos_name).split('.', 1)[0].strip()
-            if not family:
+            name = riscos_name.strip()
+            if not name:
                 continue
             if isinstance(candidates, str):
                 candidates = [candidates]
@@ -128,7 +148,7 @@ def collect_aliases(
                 if not isinstance(candidate, str):
                     continue
                 actual = None
-                for path in _candidate_paths(font_dir, mapping_path, candidate):
+                for path in _candidate_paths(mapping_path, candidate, search_roots):
                     if not path.is_file():
                         continue
                     actual = family_for(path)
@@ -137,13 +157,24 @@ def collect_aliases(
                 if actual is None:
                     # Unreadable/corrupt candidate: try the next mapped path.
                     continue
-                if actual.casefold() != family.casefold():
-                    aliases.setdefault(family, actual)
+                yield name, path, actual
                 break
-    return aliases
 
 
-def write_config(aliases: dict[str, str], output_path: Path) -> None:
+def drawfile_face_name(name: str) -> str:
+    # Some font tables store a Font Manager selector with an encoding suffix.
+    name = re.sub(r'^\\+F', '', name.strip())
+    return re.split(r'\\+E', name, maxsplit=1)[0]
+
+
+def drawfile_face_family(name: str) -> str:
+    # Fontconfig ignores blanks in family names. Escape the face key so
+    # two exact names that differ by a space can still use separate files.
+    face = quote(drawfile_face_name(name).casefold())
+    return f'Arcology face {face}'
+
+
+def write_config(aliases: dict[str, str], output_path: Path, faces=None, extra_font_dir: Path | None = None) -> None:
     """Write a fontconfig alias fragment for *aliases*."""
     lines = [
         '<?xml version="1.0"?>',
@@ -151,6 +182,9 @@ def write_config(aliases: dict[str, str], output_path: Path) -> None:
         '<fontconfig>',
         '    <!-- Generated at build time from the local RISC OS font mappings. -->',
     ]
+    # A generated directory lets Fontconfig discover selected external files.
+    if extra_font_dir is not None:
+        lines.append(f'    <dir>{escape(str(extra_font_dir))}</dir>')
     for family in sorted(aliases):
         actual = aliases[family]
         lines.extend([
@@ -161,6 +195,19 @@ def write_config(aliases: dict[str, str], output_path: Path) -> None:
             '        </prefer>',
             '    </alias>',
         ])
+    # Attach the synthetic family to the font file at scan time. Substituting
+    # its ordinary family could select a sibling such as the upright face.
+    for name, candidate in sorted((faces or {}).items()):
+        # The scan path may retain a managed symlink or resolve it.
+        for path in sorted({candidate, candidate.resolve()}):
+            lines.extend([
+                '    <match target="scan">',
+                f'        <test name="file"><string>{escape(str(path))}</string></test>',
+                '        <edit name="family" mode="append" binding="strong">',
+                f'            <string>{escape(drawfile_face_family(name))}</string>',
+                '        </edit>',
+                '    </match>',
+            ])
     lines.append('</fontconfig>')
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')

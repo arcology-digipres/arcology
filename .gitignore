@@ -38,10 +38,10 @@ instance/
 # devtools/fetch_swagger_ui.sh for local dev — not committed to the repo)
 myapp/static/swagger-ui/
 
-# RISC OS build-time fonts and RISC OS-name mappings, shared by the DrawFile
-# and Impression converters.  Local licensed fonts and font-mapping.json are
-# supplied at build time (not committed); the redistributable standard fonts
-# live in the riscos-free-fonts submodule.
+# Local font files, overrides and disc images stay out of Git. The checked-in
+# mapping and disc manifest live in worker/build above these input directories.
 /worker/build/fonts/*
 !/worker/build/fonts/.gitkeep
 !/worker/build/fonts/riscos-free-fonts
+/worker/build/font-archives/*
+!/worker/build/font-archives/.gitkeep
