@@ -17,11 +17,12 @@ from flask_login import current_user, login_required
 from flask_wtf import FlaskForm
 from flask_wtf.file import FileField, FileRequired
 from natsort import natsorted, ns
-from sqlalchemy import and_, desc, false, func, or_
-from sqlalchemy.orm import defer, joinedload, load_only, selectinload
+from sqlalchemy import and_, desc, false, func, or_, select
+from sqlalchemy.orm import aliased, defer, joinedload, load_only, selectinload
 from werkzeug.exceptions import NotFound
 from wtforms import BooleanField, IntegerField, SelectField, StringField, TextAreaField
 from wtforms.validators import DataRequired, Optional, ValidationError
+from arcology_shared.archive_formats import RISCOS_SINGLE_FILE_COMPRESSORS
 from arcology_shared.hints import HintKey
 from ..database import (
     ANALYSIS_PRIORITY_HIGH,
@@ -1849,6 +1850,49 @@ def _view_analysis_summaries(all_artefact_ids):
     )
 
 
+def _compression_payloads(artefact_ids=None):
+    """Match a stored Squash or CFS original to its single same-name payload."""
+    original = aliased(ExtractedFile)
+    query = (
+        select(
+            ExtractedFile.id.label('payload_id'), original.id.label('original_id'),
+            ExtractedFile.risc_os_filetype, ExtractedFile.extension, ExtractedFile.file_size,
+            ExtractedFile.md5, ExtractedFile.sha1,
+        )
+        .join(original, original.id == ExtractedFile.parent_file_id)
+        .where(
+            original.is_archive.is_(True),
+            original.risc_os_filetype.in_(RISCOS_SINGLE_FILE_COMPRESSORS),
+            ExtractedFile.partition_id == original.partition_id,
+            ExtractedFile.is_directory.is_(False),
+            or_(ExtractedFile.entry_type.is_(None), ExtractedFile.entry_type == 'regular'),
+            func.lower(ExtractedFile.path) == func.lower(original.path + '/' + original.filename),
+        )
+    )
+    if artefact_ids is not None:
+        query = query.where(original.partition_id.in_(
+            select(Partition.id).where(Partition.artefact_id.in_(artefact_ids))
+        ))
+    return query
+
+
+def _view_compression_payloads(files):
+    original_ids = [
+        file.id for file in files
+        if file.is_archive and file.risc_os_filetype in RISCOS_SINGLE_FILE_COMPRESSORS
+    ]
+    if not original_ids:
+        return {}
+    matches = _compression_payloads().subquery()
+    pairs = db.session.execute(
+        select(matches.c.original_id, ExtractedFile)
+        .join(ExtractedFile, ExtractedFile.id == matches.c.payload_id)
+        .where(matches.c.original_id.in_(original_ids))
+        .order_by(ExtractedFile.id)
+    )
+    return {original_id: payload for original_id, payload in pairs}
+
+
 def _view_file_listing(file_form, all_artefact_ids):
     """File listing table: filtered query, sorting, pagination, hash matches."""
     files_query = ExtractedFile.query.join(Partition).filter(
@@ -1871,7 +1915,24 @@ def _view_file_listing(file_form, all_artefact_ids):
     if file_form.partition_uuid.data:
         files_query = files_query.filter(Partition.uuid == file_form.partition_uuid.data)
 
-    # Show empty directory entries so users can see the full disc structure
+    # The read-only file browser uses the expanded file's metadata. Hash DB
+    # mode still works on the original and derived records independently.
+    payloads = None
+    if request.args.get('mode') != 'hashdb':
+        payloads = _compression_payloads(all_artefact_ids).subquery()
+        files_query = files_query.filter(
+            ~ExtractedFile.id.in_(select(payloads.c.payload_id))
+        )
+
+    def displayed_value(field):
+        column = getattr(ExtractedFile, field)
+        if payloads is None:
+            return column
+        expanded = (
+            select(payloads.c[field]).where(payloads.c.original_id == ExtractedFile.id)
+            .order_by(payloads.c.payload_id.desc()).limit(1).scalar_subquery()
+        )
+        return func.coalesce(expanded, column)
 
     if file_form.filename.data:
         fn = file_form.filename.data
@@ -1889,12 +1950,14 @@ def _view_file_listing(file_form, all_artefact_ids):
         ft_raw = file_form.filetype.data.strip().lstrip('#&')
         ft = lookup_filetype_hex(ft_raw)
         if ft is not None:
-            files_query = files_query.filter(ExtractedFile.risc_os_filetype == ft)
+            column = (ExtractedFile.risc_os_filetype if ft in RISCOS_SINGLE_FILE_COMPRESSORS
+                      else displayed_value('risc_os_filetype'))
+            files_query = files_query.filter(column == ft)
         else:
             # Not a RISC OS type — treat as a file extension (e.g. "wmf", ".bmp")
             ext_raw = ft_raw.lstrip('.').lower()
             if ext_raw:
-                files_query = files_query.filter(ExtractedFile.extension == ext_raw)
+                files_query = files_query.filter(displayed_value('extension') == ext_raw)
             else:
                 files_query = files_query.filter(false())
 
@@ -1915,10 +1978,10 @@ def _view_file_listing(file_form, all_artefact_ids):
             )
 
     if file_form.md5.data:
-        files_query = files_query.filter(ExtractedFile.md5 == file_form.md5.data.lower())
+        files_query = files_query.filter(displayed_value('md5') == file_form.md5.data.lower())
     
     if file_form.sha1.data:
-        files_query = files_query.filter(ExtractedFile.sha1 == file_form.sha1.data.lower())
+        files_query = files_query.filter(displayed_value('sha1') == file_form.sha1.data.lower())
     
     if file_form.hide_known.data == 'hide':
         # Always show archive files even when hiding known files, because
@@ -1956,8 +2019,8 @@ def _view_file_listing(file_form, all_artefact_ids):
     sort_col = sort_param.lstrip('-')
     _sort_columns = {
         'path': func.lower(ExtractedFile.path),
-        'size': ExtractedFile.file_size,
-        'filetype': ExtractedFile.risc_os_filetype,
+        'size': displayed_value('file_size'),
+        'filetype': displayed_value('risc_os_filetype'),
         'known': ExtractedFile.is_known,
         'date': ExtractedFile.modified_time,
     }
@@ -2088,12 +2151,13 @@ def _view_subdirectories(file_form, files_query, all_partitions, all_artefact_id
                 ),
             )
             .options(load_only(ExtractedFile.path, ExtractedFile.is_directory,
-                               ExtractedFile.is_archive, ExtractedFile.unix_metadata))
+                               ExtractedFile.is_archive, ExtractedFile.unix_metadata,
+                               ExtractedFile.risc_os_filetype))
             .all()
         )
         for entry, p_uuid in flag_rows:
             dir_path, is_dir, is_arc = entry.path, entry.is_directory, entry.is_archive
-            if is_arc:
+            if is_arc and entry.risc_os_filetype not in RISCOS_SINGLE_FILE_COMPRESSORS:
                 archive_paths.add(dir_path)
             if _sel_partition and p_uuid != _sel_partition:
                 continue
@@ -2752,6 +2816,8 @@ def _render_artefact_view(artefact):
         viewable_filenames=viewable_filenames,
         failed_conversion_info=failed_conversion_info,
         has_converted_outputs=has_converted_outputs,
+        compression_payloads=_view_compression_payloads(files_pagination.items),
+        compression_formats=RISCOS_SINGLE_FILE_COMPRESSORS,
         module_info=module_info,
         replay_info=replay_info,
         media_info=media_info,

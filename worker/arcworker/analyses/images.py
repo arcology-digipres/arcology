@@ -18,6 +18,8 @@ import signal
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from arcology_shared.archive_formats import RISCOS_SINGLE_FILE_COMPRESSORS
 from arcology_shared.artefact_types import (
     RISCOS_VIEWABLE_SUFFIXES,
     VIEWABLE_EXTENSIONS,
@@ -25,7 +27,7 @@ from arcology_shared.artefact_types import (
 )
 from arcology_shared.enums import AnalysisType, ArtefactType
 from arcology_shared.hints import MAX_CONVERSION_FILE_IDS, HintKey
-from arcology_shared.storage import compact_storage_key
+from arcology_shared.storage import LocalStorage, compact_storage_key
 from ..config import log
 from ..tools import (
     convert_draw,
@@ -42,8 +44,9 @@ from ..tools import (
     word_to_text,
     xls_to_text,
 )
+from ..tools.archives import extract_riscosarc
 from ..tools.document_pdf import render_document_pdf
-from ..tools.documents import _impression_source_path, _riscos_base
+from ..tools.documents import _IMPRESSION_MAX_BYTES, _impression_source_path, _riscos_base
 from ..tools.images_acorn import drawfile_used_fonts
 from ..utils.paths import artefact_output_subdir
 from ._common import analysis_handler, iter_resolved_files, scan_partition_files
@@ -509,7 +512,9 @@ def _impression_tree_entry_in_scope(relative: Path) -> bool:
         return False
     if len(parts) == 1:
         return _is_impression_header(parts[0])
-    return _IMPRESSION_CHAPTER_DIR_RE.match(_riscos_base(parts[0])) is not None
+    return (len(parts) == 2
+            and _IMPRESSION_CHAPTER_DIR_RE.fullmatch(_riscos_base(parts[0])) is not None
+            and _IMPRESSION_COMPANION_RE.fullmatch(_riscos_base(parts[1])) is not None)
 
 
 def _download_impression_file(worker, base_prefix: str, relative_paths: list[str],
@@ -530,13 +535,39 @@ def _download_impression_file(worker, base_prefix: str, relative_paths: list[str
             names.append(f'{rel},{ft.upper()}')
         names.append(rel)
         for name in names:
-            key = compact_storage_key(base_prefix, name)
+            key = (f'{base_prefix}/{name}' if isinstance(worker.storage, LocalStorage)
+                   else compact_storage_key(base_prefix, name))
             try:
                 worker.storage.get(key, target)
                 return True
             except FileNotFoundError:
                 target.unlink(missing_ok=True)
     return False
+
+
+def _materialise_impression_component(worker, base_prefix: str, relative_paths: list[str],
+                                      filetype: str, target: Path) -> bool:
+    if filetype not in RISCOS_SINGLE_FILE_COMPRESSORS:
+        return _download_impression_file(worker, base_prefix, relative_paths, filetype, target)
+
+    # Squash and CFS expand one file at its original name. Use the compressed
+    # original directly so conversion can run before its separate archive job.
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='impression-component-', dir=target.parent) as tmp:
+        scratch = Path(tmp)
+        compressed = scratch / f'{target.name},{filetype}'
+        if not _download_impression_file(worker, base_prefix, relative_paths, filetype, compressed):
+            raise FileNotFoundError(f'Compressed Impression component {target.name} was not found')
+        expanded = scratch / 'expanded'
+        result = extract_riscosarc(compressed, expanded, timeout=30, max_file_bytes=_IMPRESSION_MAX_BYTES)
+        if not result['success']:
+            raise ValueError(f'Could not decompress {target.name}: {result["error"]}')
+        members = list(expanded.iterdir())
+        if (len(members) != 1 or not members[0].is_file()
+                or _riscos_base(members[0].name).casefold() != _riscos_base(target.name).casefold()):
+            raise ValueError(f'Expected one same-name file when decompressing {target.name}')
+        members[0].replace(target)
+    return True
 
 
 def _fetch_impression_tree_from_api(worker, file_path: Path, db_path: str,
@@ -567,10 +598,9 @@ def _fetch_impression_tree_from_api(worker, file_path: Path, db_path: str,
     if not files:
         return None
 
-    base_prefix = 'outputs/' + extraction_path.strip('/')
-    found_header = False
+    components = []
     for file_data in files:
-        if file_data.get('is_directory'):
+        if file_data.get('is_directory') or file_data.get('entry_type') not in (None, 'regular'):
             continue
         full_path = file_data.get('path') or ''
         try:
@@ -582,14 +612,27 @@ def _fetch_impression_tree_from_api(worker, file_path: Path, db_path: str,
             continue
         if not _impression_tree_entry_in_scope(relative):
             continue
+        filetype = (file_data.get('risc_os_filetype') or '').lower()
+        components.append((full_path, relative, filetype))
+
+    if (isinstance(worker.storage, LocalStorage)
+            and _impression_source_path(file_path) != file_path
+            and not any(ft in RISCOS_SINGLE_FILE_COMPRESSORS for _, _, ft in components)):
+        return file_path
+
+    if isinstance(worker.storage, LocalStorage) and Path(extraction_path).is_absolute():
+        extraction_path = (
+            Path(extraction_path).resolve().relative_to(worker.storage.outputs_dir.resolve()).as_posix()
+        )
+    base_prefix = 'outputs/' + extraction_path.strip('/')
+    found_header = False
+    for full_path, relative, filetype in components:
         disk_path = _strip_extraction_prefix(full_path, path_prefix)
         relative_paths = [disk_path]
         if disk_path != full_path:
             relative_paths.append(full_path)
         target = dest / relative
-        if _download_impression_file(
-                worker, base_prefix, relative_paths,
-                file_data.get('risc_os_filetype'), target):
+        if _materialise_impression_component(worker, base_prefix, relative_paths, filetype, target):
             if len(relative.parts) == 1 and _is_impression_header(relative.name):
                 found_header = True
         else:
@@ -615,14 +658,10 @@ def _prepare_impression_input(worker, file_path: Path, db_path: str,
     the converter at the downloaded header.  Single-file documents and
     already-complete local trees pass through unchanged.
     """
-    if not _is_impression_header(file_path.name):
+    if not _is_impression_header(Path(db_path).name) or not extraction_path:
         return file_path
-    if _impression_source_path(file_path) != file_path:
-        return file_path
-    if not extraction_path:
-        return file_path
-    from arcology_shared.storage import LocalStorage
-    if isinstance(worker.storage, LocalStorage):
+    local = isinstance(worker.storage, LocalStorage)
+    if not local and _impression_source_path(file_path) != file_path:
         return file_path
 
     disk_path = _strip_extraction_prefix(db_path, path_prefix)
@@ -638,6 +677,8 @@ def _prepare_impression_input(worker, file_path: Path, db_path: str,
     )
     if fetched is not None:
         return fetched
+    if local:
+        return file_path
 
     base_prefix = 'outputs/' + extraction_path.strip('/')
     prefixes = [base_prefix + ('/' + rel_dir if rel_dir else '')]
@@ -828,11 +869,24 @@ def process_format_convert(self, analysis: dict, artefact: dict, work_dir: Path)
 
         conversion_path = file_path
         if viewable_type == ArtefactType.ACORN_IMPRESSION:
-            conversion_path = _prepare_impression_input(
-                self, file_path, db_path, scan.extraction_path,
-                scan.path_prefix, work_dir, file_index,
-                partition_uuid=scan.partition_uuid,
-            )
+            if (_is_impression_header(Path(scan.path_prefix).name)
+                    and db_path.casefold() == f'{scan.path_prefix}/{Path(scan.path_prefix).name}'.casefold()
+                    and file_data.get('parent_file_id')):
+                parent = self.api.get(f"/files/{file_data['parent_file_id']}")
+                if ((parent or {}).get('risc_os_filetype') or '').lower() in RISCOS_SINGLE_FILE_COMPRESSORS:
+                    continue  # the enclosing scan handles the whole document
+            try:
+                conversion_path = _prepare_impression_input(
+                    self, file_path, db_path, scan.extraction_path,
+                    scan.path_prefix, work_dir, file_index,
+                    partition_uuid=scan.partition_uuid,
+                )
+            except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                failed_conversions.append({
+                    'source_file': db_path, 'error': str(exc), 'warnings': [],
+                })
+                file_index += 1
+                continue
 
         # display_path is the DB path (already matches ExtractedFile.path)
         display_path = db_path

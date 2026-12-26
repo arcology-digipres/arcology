@@ -103,6 +103,64 @@ class TestDocumentPdfDownload(unittest.TestCase):
                     self.assertEqual(response.mimetype, 'application/pdf')
                     self.assertEqual(response.headers['Content-Disposition'], f'attachment; filename={title}')
 
+    def test_single_file_compression_has_one_row_and_two_downloads(self):
+        for filetype, name, label in (('fca', 'Labels', 'Squash'), ('d96', 'Report', 'CFS')):
+            compressed = ExtractedFile(
+                partition_id=self.partition.id, filename=name, path=f'Docs/{name}',
+                risc_os_filetype=filetype, is_archive=True, file_size=10,
+            )
+            db.session.add(compressed)
+            db.session.flush()
+            payload = ExtractedFile(
+                partition_id=self.partition.id, filename=name,
+                path=f'Docs/{name}/{name}', parent_file_id=compressed.id, extraction_depth=1,
+                risc_os_filetype='d88', file_size=len(_ORIGINAL),
+            )
+            db.session.add(payload)
+            db.session.add(Analysis(
+                artefact_id=self.artefact.id, analysis_type=AnalysisType.ARCHIVE_EXTRACT,
+                status=AnalysisStatus.COMPLETED, success=True,
+                hints=json.dumps({'file_id': compressed.id, 'partition_uuid': self.partition.uuid}),
+                output_path=f'{self.layout}/{name}-expanded',
+            ))
+            db.session.commit()
+            original_path = self.outputs / self.layout / 'extraction' / f'Docs/{name},{filetype}'
+            original_path.parent.mkdir(parents=True, exist_ok=True)
+            original_path.write_bytes(b'compressed')
+            payload_path = self.outputs / self.layout / f'{name}-expanded' / f'{name},d88'
+            payload_path.parent.mkdir(parents=True)
+            payload_path.write_bytes(_ORIGINAL)
+
+            with self.app.test_request_context():
+                listing = url_for('myapp_blueprints_artefacts.view', item_id=self.item.uuid,
+                                  artefact_id=self.artefact.uuid, path='Docs/')
+                original_url = url_for('myapp_blueprints_artefacts.download_file', uuid=compressed.uuid)
+                payload_url = url_for('myapp_blueprints_artefacts.download_file', uuid=payload.uuid)
+            response = self.client.get(listing, follow_redirects=True)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn(f'id="file-row-{compressed.id}"', response.text)
+            self.assertNotIn(f'id="file-row-{payload.id}"', response.text)
+            self.assertIn(f'>{label}</span>', response.text)
+            self.assertIn('aria-label="Download decompressed file"', response.text)
+            self.assertIn('aria-label="Download compressed original"', response.text)
+            self.assertIn(f'href="{original_url}"', response.text)
+            self.assertIn(f'href="{payload_url}"', response.text)
+            self.assertEqual(self.client.get(original_url).data, b'compressed')
+            self.assertEqual(self.client.get(payload_url).data, _ORIGINAL)
+            filtered = self.client.get(f'{listing}&filetype=d88&sort=size', follow_redirects=True)
+            self.assertIn(f'id="file-row-{compressed.id}"', filtered.text)
+            self.assertNotIn(f'id="file-row-{payload.id}"', filtered.text)
+
+            db.session.add(ExtractedFileRestriction(
+                extracted_file_id=payload.id, restriction_type=RestrictionType.COPYRIGHT,
+            ))
+            db.session.commit()
+            for url in (payload_url, original_url):
+                blocked = self.client.get(url, follow_redirects=True)
+                self.assertEqual(blocked.history[0].status_code, 302)
+                self.assertIn('File download restricted: Copyright', blocked.text)
+
+
     def test_impression_pdf_respects_companion_restrictions(self):
         original, pdf, listing = self._document('Book/!DocData', 'd87', 'Book.pdf', document_directory=True)
         story = ExtractedFile(partition_id=self.partition.id, filename='Story1', path='Book/Chapter1/Story1')

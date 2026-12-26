@@ -12,7 +12,7 @@
 
 # RISC OS Impression document conversion (pure Python, MIT), pinned commit
 # matching worker/Dockerfile's RISCOS_IMPRESSION_VERSION.
-riscos-impression @ https://codeload.github.com/arcology-digipres/riscos-impression/tar.gz/7df1c69c5a761d295ca916dc52fe9b7e2d5bf80b
+riscos-impression @ https://codeload.github.com/arcology-digipres/riscos-impression/tar.gz/9ace3799d695ed15c0033ac9f54c7a2fb5c4887a
 
 # Standalone UTF-8 text command, pinned as in worker/Dockerfile.
 TechWriter @ https://codeload.github.com/arcology-digipres/dboddie-techwriter/tar.gz/3ca978e987e2dff04acd4a963ad1623360265b0b

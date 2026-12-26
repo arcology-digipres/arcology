@@ -356,7 +356,7 @@ RUN python3 -m pip install --break-system-packages \
 
 # RISC OS Impression document conversion (pure Python, MIT).  Pinned to a
 # specific commit SHA; update when upgrading.
-ARG RISCOS_IMPRESSION_VERSION=7df1c69c5a761d295ca916dc52fe9b7e2d5bf80b
+ARG RISCOS_IMPRESSION_VERSION=9ace3799d695ed15c0033ac9f54c7a2fb5c4887a
 RUN python3 -m pip install --break-system-packages \
 	"git+https://github.com/arcology-digipres/riscos-impression@${RISCOS_IMPRESSION_VERSION}"
 
