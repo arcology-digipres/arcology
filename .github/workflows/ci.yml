@@ -257,6 +257,11 @@ jobs:
       - name: Re-upgrade database (idempotency)
         run: flask db upgrade
 
+      - name: Exercise analysis progress on the migrated PostgreSQL schema
+        env:
+          WORKER_API_KEY: ci-test-worker-key
+        run: python -m unittest ci.test_progress_reporting.TestProgressUpdate -v
+
   docker-build-web:
     name: Docker Build (web)
     runs-on: ubuntu-latest
