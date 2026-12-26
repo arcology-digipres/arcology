@@ -108,6 +108,7 @@ from ..services.similarity import (
     similar_components,
     similar_files_by_tlsh,
 )
+from ..services.sybase_devices import sybase_device_report
 from ..services.upload_pipeline import QUEUE_CHECKSUM_ONLY, QUEUE_FULL, ingest_uploaded_artefact
 from ..utils.blobs import artefact_blob_storage_path, assign_blob
 from ..utils.config import int_config
@@ -2744,6 +2745,7 @@ def _render_artefact_view(artefact):
         path_display_names=path_display_names,
         archive_paths=archive_paths,
         partition_metadata=partition_metadata,
+        sybase_devices=sybase_device_report(artefact, detail_ctx['partition_detect_details'], current_user),
         iso9660_metadata=iso9660_metadata,
         hashdb_mode=hashdb_mode,
         RestrictionType=RestrictionType,
