@@ -198,6 +198,59 @@ class TestPopulateSearchIndex(unittest.TestCase):
         # The handler still ran under the simulated-PG path.
         self.assertEqual(len(self._protection_rows()), 1)
 
+    def test_disjoint_conversion_batches_do_not_wait_on_each_other(self):
+        from sqlalchemy import text
+        from sqlalchemy.exc import OperationalError
+        from arcology_shared.enums import AnalysisType
+        from myapp.database import Analysis, SearchDocument
+        from myapp.services.search_index import _lock_search_index, populate_search_index_from_analysis
+
+        if self.db.engine.dialect.name != 'postgresql':
+            self.skipTest('PostgreSQL required for advisory lock concurrency')
+
+        analysis = Analysis(artefact_id=self.artefact.id, analysis_type=AnalysisType.FORMAT_CONVERT)
+        held = {
+            'mode': 'extraction_scan',
+            'outputs': [{'type': 'text', 'source_file': 'Archive/Alpha', 'text': 'first'}],
+        }
+        disjoint = {
+            'mode': 'extraction_scan',
+            'outputs': [{'type': 'text', 'source_file': 'Archive/Beta', 'text': 'second'}],
+        }
+        overlap = {
+            'mode': 'extraction_scan',
+            'outputs': [*disjoint['outputs'],
+                        {'type': 'text', 'source_file': 'Archive/Alpha', 'text': 'replaced'}],
+        }
+        analysis.details = json.dumps(held)
+        populate_search_index_from_analysis(analysis)
+        with self.app.app_context():
+            self.db.session.execute(text("SET LOCAL lock_timeout = '250ms'"))
+            analysis.details = json.dumps(disjoint)
+            populate_search_index_from_analysis(analysis)
+            self.db.session.commit()
+            self.assertEqual(SearchDocument.query.one().file_path, 'Archive/Beta')
+
+            # An overlapping batch and a legacy artefact-wide writer both
+            # need to wait until the first transaction has finished.
+            for blocked in (overlap, {'outputs': held['outputs']}):
+                with self.subTest(blocked=blocked):
+                    self.db.session.execute(text("SET LOCAL lock_timeout = '250ms'"))
+                    with self.assertRaises(OperationalError) as context:
+                        _lock_search_index(analysis, blocked)
+                    error = context.exception.orig
+                    self.assertEqual(getattr(error, 'sqlstate', None) or error.pgcode, '55P03')
+                    self.db.session.rollback()
+
+        self.db.session.commit()
+        analysis.details = json.dumps(overlap)
+        populate_search_index_from_analysis(analysis)
+        self.db.session.commit()
+        self.assertEqual(
+            {row.file_path: row.content for row in SearchDocument.query.all()},
+            {'Archive/Alpha': 'replaced', 'Archive/Beta': 'second'},
+        )
+
     def test_no_advisory_lock_on_sqlite(self):
         """On the SQLite test DB no advisory lock is attempted (no-op branch)."""
         from myapp.services.search_index import populate_search_index_from_analysis
