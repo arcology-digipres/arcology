@@ -72,7 +72,7 @@ def artefact_to_dict(artefact, include_partitions=False, include_storage=False):
     return result
 
 
-def analysis_to_dict(analysis, include_artefact=False, include_artefact_storage=False):
+def analysis_to_dict(analysis, include_artefact=False, include_artefact_storage=False, *, include_details=True):
     result = {
         'id': analysis.id, 'uuid': analysis.uuid, 'artefact_id': analysis.artefact_id,
         'artefact_uuid': analysis.artefact.uuid if analysis.artefact else None,
@@ -81,7 +81,7 @@ def analysis_to_dict(analysis, include_artefact=False, include_artefact_storage=
         'output_url': analysis.output_url,
         'output_path': analysis.output_path,
         'success': analysis.success, 'summary': analysis.summary, 'error_message': analysis.error_message,
-        'details': analysis.details,
+        'details': analysis.details if include_details else None,
         'priority': analysis.priority,
         'progress_message': analysis.progress_message,
         'progress_current': analysis.progress_current,

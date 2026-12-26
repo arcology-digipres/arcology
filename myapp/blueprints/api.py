@@ -96,6 +96,7 @@ from ..services.hash_rescan import (
 )
 from ..services.restrictions import (
     analysis_details_blocked_for,
+    analysis_details_blocked_for_artefact,
     artefact_contained_file_restrictions,
     collect_all_file_restrictions,
     collect_ancestor_file_restrictions,
@@ -1205,7 +1206,16 @@ def request_analysis(uuid, conversion_batch=False):
 def get_artefact_analyses(uuid):
     artefact = _get_artefact_or_404(uuid)
     analyses = Analysis.query.filter_by(artefact_id=artefact.id).order_by(Analysis.id.desc()).all()
-    return jsonify({'analyses': [_analysis_to_dict_for_reader(a) for a in analyses]})
+    if not analyses:
+        return jsonify({'analyses': []})
+
+    # Check restrictions after reading history so the gate applies to the
+    # details just loaded, even if restrictions changed during the read.
+    user, sees_all = _api_viewer()
+    include_details = sees_all or not analysis_details_blocked_for_artefact(user, artefact)
+    return jsonify({
+        'analyses': [analysis_to_dict(a, include_details=include_details) for a in analyses],
+    })
 
 
 @blueprint.route('/analysis/<string:uuid>', methods=['GET'])
