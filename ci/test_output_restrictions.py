@@ -551,6 +551,69 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
             self.assertIn(self.paths['secret.png'].encode(), r.data)
             self.assertIn(b'explicit-gate', r.data)
 
+    def test_nested_source_restrictions_use_batched_queries(self):
+        from sqlalchemy import event
+        from myapp.database import ExtractedFile, ExtractedFileRestriction, FilesystemType, Partition, RestrictionType
+        from myapp.services.restrictions import file_restrictions_by_sources
+
+        with self.app.app_context():
+            partition = Partition(artefact_id=self.art_id, partition_index=1, filesystem=FilesystemType.UNKNOWN)
+            alternate = Partition(artefact_id=self.art_id, partition_index=2, filesystem=FilesystemType.UNKNOWN)
+            other_owner = Partition(artefact_id=self.clean_art_id, partition_index=1, filesystem=FilesystemType.UNKNOWN)
+            self.db.session.add_all([partition, alternate, other_owner])
+            self.db.session.flush()
+
+            paths = []
+            for index in range(24):
+                root_path = f'nested-{index}.zip'
+                leaf_path = f'{root_path}/inner.zip/file.txt'
+                paths.append(leaf_path)
+                root = ExtractedFile(partition_id=partition.id, path=root_path, filename=root_path)
+                inner = ExtractedFile(partition_id=partition.id, parent_file=root,
+                                      path=f'{root_path}/inner.zip', filename='inner.zip')
+                leaf = ExtractedFile(partition_id=partition.id, parent_file=inner,
+                                     path=leaf_path, filename='file.txt')
+                same_path = ExtractedFile(partition_id=alternate.id, path=leaf_path, filename='file.txt')
+                clean = ExtractedFile(partition_id=other_owner.id, path=leaf_path, filename='file.txt')
+                root.restrictions.append(ExtractedFileRestriction(restriction_type=RestrictionType.COPYRIGHT))
+                inner.restrictions.append(ExtractedFileRestriction(restriction_type=RestrictionType.PII))
+                same_path.restrictions.append(ExtractedFileRestriction(restriction_type=RestrictionType.EXPLICIT))
+                self.db.session.add_all([root, inner, leaf, same_path, clean])
+
+            self.db.session.flush()
+            self.db.session.expunge_all()
+            statements = []
+
+            def capture(_conn, _cursor, statement, _parameters, _context, _executemany):
+                statements.append(statement)
+
+            engine = self.db.engine
+            event.listen(engine, 'before_cursor_execute', capture)
+            try:
+                result = file_restrictions_by_sources(
+                    (artefact_id, path) for artefact_id in (self.art_id, self.clean_art_id) for path in paths
+                )
+            finally:
+                event.remove(engine, 'before_cursor_execute', capture)
+            self.assertEqual(len(statements), 1, statements)
+            for path in paths:
+                self.assertEqual(
+                    {r.restriction_type for r in result[self.art_id, path]},
+                    {RestrictionType.COPYRIGHT, RestrictionType.PII, RestrictionType.EXPLICIT},
+                )
+                self.assertEqual(result[self.clean_art_id, path], [])
+
+    def test_download_loads_only_the_requested_outputs_source_paths(self):
+        from unittest.mock import patch
+        from myapp.services.restrictions import file_restrictions_by_path
+
+        self._login(self.viewer_id)
+        with patch('myapp.services.downloads.file_restrictions_by_path', wraps=file_restrictions_by_path) as load:
+            response = self.client.get('/outputs/' + self.paths['clean.txt'])
+        self.assertEqual(response.status_code, 200, response.data)
+        load.assert_called_once()
+        self.assertEqual(load.call_args.args[1], {'clean.txt'})
+
     def test_shared_media_outputs_do_not_bypass_file_restrictions(self):
         self._login(self.viewer_id)
         for output in self.media_paths:

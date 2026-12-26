@@ -214,11 +214,11 @@ def resolve_output_artefacts(filename, *, owner_cache=None):
     return [artefact] if artefact is not None else []
 
 
-def _output_file_restrictions(artefact):
+def _output_file_restrictions(artefact, *, filename=None):
     """Map converted output paths to their source-file restrictions.
 
-    Include legacy SVG aliases and media posters/transcodes. Read stored
-    metadata, never output bytes; existing outputs need no rebuild.
+    Include legacy SVG aliases and media posters/transcodes. When a filename
+    is supplied, load restrictions only for sources that contribute to it.
     """
     sources = {}
     document_directories = {}
@@ -240,21 +240,26 @@ def _output_file_restrictions(artefact):
             if not isinstance(out, dict) or not out.get('source_file'):
                 continue
             for key in ('filename', 'svg_filename'):
-                if out.get(key):
-                    sources.setdefault(out[key], set()).add(out['source_file'])
-            if out.get('type') == 'document_pdf' and out.get('source_dependencies') and out.get('filename'):
-                sources[out['filename']].update(p for p in out['source_dependencies'] if isinstance(p, str))
-            if out.get('type') == 'document_pdf' and out.get('source_directory') and partition_uuid:
+                output_path = out.get(key)
+                if output_path and (filename is None or output_path == filename):
+                    sources.setdefault(output_path, set()).add(out['source_file'])
+            document_path = out.get('filename')
+            if out.get('type') != 'document_pdf' or document_path not in sources:
+                continue
+            sources[document_path].update(p for p in out.get('source_dependencies') or () if isinstance(p, str))
+            if out.get('source_directory') and partition_uuid:
                 directory = out['source_file'].rpartition('/')[0]
-                document_directories[out['filename']] = (partition_uuid, directory)
+                document_directories[document_path] = (partition_uuid, directory)
     for model in (ReplayMovie, MediaFile):
-        rows = db.session.execute(
+        query = (
             db.select(model.file_path, model.mp4_output_path, model.poster_path)
             .where(model.artefact_id == artefact.id, model.file_path.is_not(None))
-        ).all()
-        for source, movie, poster in rows:
+        )
+        if filename is not None:
+            query = query.where(db.or_(model.mp4_output_path == filename, model.poster_path == filename))
+        for source, movie, poster in db.session.execute(query):
             for path in (movie, poster):
-                if path:
+                if path and (filename is None or path == filename):
                     sources.setdefault(path, set()).add(source)
     restrictions = file_restrictions_by_path(
         artefact, {p for paths in sources.values() for p in paths})
@@ -268,10 +273,11 @@ def _output_file_restrictions(artefact):
         rows = db.session.execute(
             db.select(Partition.uuid, ExtractedFile.path, ExtractedFileRestriction)
             .select_from(ExtractedFileRestriction).join(ExtractedFile).join(Partition)
-            .where(Partition.artefact_id == artefact.id)
+            .where(Partition.artefact_id == artefact.id,
+                   Partition.uuid.in_({volume for volume, _ in document_directories.values()}))
         ).all()
-        for filename, (partition_uuid, directory) in document_directories.items():
-            result[filename].extend(restriction for volume, path, restriction in rows
+        for output_path, (partition_uuid, directory) in document_directories.items():
+            result[output_path].extend(restriction for volume, path, restriction in rows
                                     if volume == partition_uuid
                                     and (not directory or path == directory or path.startswith(directory + '/')))
     return result
@@ -305,15 +311,16 @@ def output_access_decision(filename, user, *, sees_all=False,
     ]
     if not viewable:
         return 'not_found'
-    cache = restriction_cache if restriction_cache is not None else {}
     for artefact in viewable:
         if output_blocked_for(user, artefact):
             continue
-        if artefact.id not in cache:
-            cache[artefact.id] = _output_file_restrictions(artefact)
-        if can_download_despite_restrictions(
-            user, cache[artefact.id].get(filename, []), artefact,
-        ):
+        if restriction_cache is None:
+            restrictions = _output_file_restrictions(artefact, filename=filename)
+        else:
+            if artefact.id not in restriction_cache:
+                restriction_cache[artefact.id] = _output_file_restrictions(artefact)
+            restrictions = restriction_cache[artefact.id]
+        if can_download_despite_restrictions(user, restrictions.get(filename, []), artefact):
             return 'ok'
     return 'restricted'
 
