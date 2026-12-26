@@ -280,7 +280,8 @@ def _run_extraction_command(
     )
 
 
-def extract_riscosarc(input_path: Path, output_dir: Path) -> dict[str, Any]:
+def extract_riscosarc(input_path: Path, output_dir: Path, *, timeout: int | None = None,
+                      max_file_bytes: int | None = None) -> dict[str, Any]:
     """
     Extract archive using riscosarc.
 
@@ -299,7 +300,10 @@ def extract_riscosarc(input_path: Path, output_dir: Path) -> dict[str, Any]:
     # extraction pipeline calls normalize_extracted_filenames() before any
     # archive job is queued, so the .arc file on disk already has a UTF-8 name.
     cmd = ['riscosarc', '-x', '-F', str(input_path)]
-    result, output = run_tool_with_output(cmd, cwd=str(output_dir), write_dirs=(output_dir,))
+    if max_file_bytes is not None:
+        cmd = ['prlimit', f'--fsize={max_file_bytes}', '--', *cmd]
+    result, output = run_tool_with_output(
+        cmd, timeout=timeout, cwd=str(output_dir), write_dirs=(output_dir,))
 
     if result.returncode != 0:
         return _archive_error(

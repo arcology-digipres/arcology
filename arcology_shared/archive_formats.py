@@ -322,6 +322,12 @@ def get_archive_info(archive_type: ArchiveType) -> dict:
     return ARCHIVE_FORMATS.get(archive_type, {})
 
 
+RISCOS_SINGLE_FILE_COMPRESSORS = {
+    ARCHIVE_FORMATS[kind]['risc_os_filetype']: kind
+    for kind in (ArchiveType.SQUASH, ArchiveType.CFS)
+}
+
+
 def get_archive_by_filetype(filetype: str) -> ArchiveType:
     """Get archive type from RISC OS filetype (e.g., '3fb' -> ArchiveType.ARCFS)."""
     return FILETYPE_TO_ARCHIVE.get(filetype.lower())

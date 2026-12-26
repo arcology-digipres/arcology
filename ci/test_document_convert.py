@@ -654,6 +654,56 @@ class TestImpressionWiring(unittest.TestCase):
             self.assertTrue((result.parent / 'Chapter1' / 'STORY7').is_file())
             self.assertFalse((result.parent / 'Other.txt').exists())
 
+    def test_prefetch_expands_single_file_compressors_at_original_paths(self):
+        from types import SimpleNamespace
+        from arcology_shared.storage import LocalStorage
+        from worker.arcworker.analyses.images import _prepare_impression_input
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            storage = LocalStorage(root / 'uploads', root / 'outputs')
+            header = storage.outputs_dir / 'extract' / 'Book' / '!DocData,FCA'
+            chapter = header.parent / 'Chapter2'
+            chapter.mkdir(parents=True)
+            header.write_bytes(b'compressed header')
+            (chapter / 'Text,D96').write_bytes(b'compressed text')
+            (chapter / 'Story1,AFF').write_bytes(b'picture')
+
+            def extract(path, output, **limits):
+                self.assertEqual(limits['timeout'], 30)
+                self.assertGreater(limits['max_file_bytes'], 0)
+                name, _filetype = path.name.rsplit(',', 1)
+                output.mkdir()
+                (output / f'{name},d88').write_bytes(path.read_bytes().removeprefix(b'compressed '))
+                return {'success': True}
+
+            files = [
+                {'path': 'Book/!DocData', 'risc_os_filetype': 'fca'},
+                {'path': 'Book/!DocData/!DocData', 'risc_os_filetype': 'd87'},
+                {'path': 'Book/Chapter2/Text', 'risc_os_filetype': 'd96'},
+                {'path': 'Book/Chapter2/Text/Text', 'risc_os_filetype': 'd88'},
+                {'path': 'Book/Chapter2/Story1', 'risc_os_filetype': 'aff'},
+            ]
+            api = SimpleNamespace(get_partition_files=lambda *_args, **_kwargs: files)
+            object_storage = SimpleNamespace(get=storage.get)
+            flat_header = root / '!DocData,fca'
+            flat_header.write_bytes(header.read_bytes())
+
+            with patch('worker.arcworker.analyses.images.extract_riscosarc', side_effect=extract):
+                for index, (backend, source) in enumerate(((storage, header), (object_storage, flat_header))):
+                    with self.subTest(backend=type(backend).__name__):
+                        worker = SimpleNamespace(api=api, storage=backend)
+                        result = _prepare_impression_input(
+                            worker, source, 'Book/!DocData', 'extract', '', root, index,
+                            partition_uuid='partition-1',
+                        )
+                        self.assertEqual(result.read_bytes(), b'header')
+                        self.assertEqual((result.parent / 'Chapter2/Text').read_bytes(), b'text')
+                        self.assertEqual((result.parent / 'Chapter2/Story1').read_bytes(), b'picture')
+                        self.assertFalse((result / '!DocData').exists())
+            self.assertEqual(header.read_bytes(), b'compressed header')
+
+
 if __name__ == '__main__':
     unittest.main()
 

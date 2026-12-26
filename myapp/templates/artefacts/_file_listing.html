@@ -116,6 +116,10 @@
                         {% set _rel = (file.path[_cp|length:] if (_cp and file.path.startswith(_cp)) else file.path).lstrip('/') %}
                         {% set _parts = _rel.split('/') if _rel else [file.path.split('/')[-1]] %}
                         {% set _name = file.display_filename %}
+                        {% set _compression = compression_formats.get(file.risc_os_filetype) if compression_formats is defined and file.is_archive and not hashdb_mode else none %}
+                        {% set _payload = compression_payloads.get(file.id) if _compression else none %}
+                        {% set _content = _payload or file %}
+                        {% set _view_path = file.path if file.path in viewable_filenames else _content.path %}
                         {% set _parents = _parts[:-1] %}
                         {# Name tooltip: Replay/media title when known, else the full path. #}
                         {% set _replay = replay_info.get(file.path) if replay_info is defined and replay_info else none %}
@@ -139,6 +143,13 @@
                                         <i class="bi bi-check2-square"></i> {{ rp_match.product.title }}
                                     </span>
                                     {% endif %}
+                                {% elif _compression %}
+                                    {% if _payload and _payload.is_archive %}
+                                    <a href="?{{ dict(pagination_args, partition_uuid=file.partition.uuid, path=_payload.path + '/') | urlencode }}" class="text-primary text-decoration-none"><code>{{ _name }}</code></a>
+                                    {% else %}
+                                    <code title="{{ file.display_path }}">{{ _name }}</code>
+                                    {% endif %}
+                                    <span class="badge bg-secondary ms-1">{{ 'Squash' if _compression.name == 'SQUASH' else 'CFS' }}</span>
                                 {% elif file.is_archive %}
                                     {# Archive — emphasised name with zip icon, click to browse contents #}
                                     <a href="?{{ dict(pagination_args, partition_uuid=file.partition.uuid, path=file.path + '/') | urlencode }}"
@@ -171,7 +182,12 @@
                                 {% if file.has_file_content %}
                                 {# Effective restrictions = direct on this file + inherited from ancestor archives #}
                                 {% set _eff_restr = file.restrictions + file_inherited_restrictions.get(file.id, []) %}
-                                {{ file_download_icon(file.uuid, artefact, _eff_restr) }}
+                                {% if _compression %}
+                                    {% if _payload %}{{ file_download_icon(_payload.uuid, artefact, _eff_restr, 'Download decompressed file') }}{% endif %}
+                                    {{ file_download_icon(file.uuid, artefact, _eff_restr, 'Download compressed original', 'file-zip') }}
+                                {% else %}
+                                    {{ file_download_icon(file.uuid, artefact, _eff_restr) }}
+                                {% endif %}
                                 {# ── Restriction badges (direct only; inherited shown via ancestor's own badge) ── #}
                                 {% if file.restrictions %}
                                   {% for r in file.restrictions %}
@@ -209,8 +225,8 @@
                                 <a href="{{ pdf_url }}"
                                    class="text-muted ms-1" title="Download PDF" aria-label="Download PDF"><i class="bi bi-file-earmark-pdf" aria-hidden="true"></i></a>
                                 {% endif %}
-                                {% if file.path in viewable_filenames %}
-                                <a href="{{ artefact_url(artefact, 'viewer') }}?file={{ file.path | urlencode }}{% if file_form.filename.data %}&amp;filename={{ file_form.filename.data | urlencode }}{% endif %}"
+                                {% if _view_path in viewable_filenames %}
+                                <a href="{{ artefact_url(artefact, 'viewer') }}?file={{ _view_path | urlencode }}{% if file_form.filename.data %}&amp;filename={{ file_form.filename.data | urlencode }}{% endif %}"
                                    class="text-muted ms-1" title="View"><i class="bi bi-search"></i></a>
                                 {% endif %}
                                 {% set duplicate_count = duplicate_counts.get((file.file_size, file.sha256), 0) %}
@@ -237,24 +253,24 @@
                                     media_info[file.path] if media_info is defined and file.path in media_info else None) }}
                                 {% endif %}
                             </td>
-                            <td>{% if file.is_directory %}<span class="text-muted">DIR</span>{% elif file.file_size is not none %}<span title="{{ file.file_size }} bytes">{{ file.file_size | format_filesize }}</span>{% else %}-{% endif %}</td>
+                            <td>{% if file.is_directory %}<span class="text-muted">DIR</span>{% elif _content.file_size is not none %}<span title="{{ _content.file_size }} bytes">{{ _content.file_size | format_filesize }}</span>{% else %}-{% endif %}</td>
                             <td class="text-nowrap">{% set _fdate = file.modified_time or file.created_time %}{% if _fdate %}<span class="text-muted small" title="{{ 'modified' if file.modified_time else 'created' }}: {{ _fdate.isoformat() }}">{{ _fdate.strftime('%Y-%m-%d %H:%M') }}</span>{% else %}-{% endif %}</td>
                             <td>
                                 {% if file.entry_type and not file.has_file_content %}
                                     <small class="text-muted">{{ file.entry_type_label }}</small>
-                                {% elif file.risc_os_filetype %}
-                                    <a href="?{{ dict(pagination_args, filetype=file.risc_os_filetype, page=1) | urlencode }}"
+                                {% elif _content.risc_os_filetype %}
+                                    <a href="?{{ dict(pagination_args, filetype=_content.risc_os_filetype, page=1) | urlencode }}"
                                        class="text-muted text-decoration-none"
-                                       title="{{ file.risc_os_filetype | format_filetype }} — click to filter">
-                                        <small>{{ (file.risc_os_filetype | filetype_name) or ('&' ~ file.risc_os_filetype | upper) }}</small>
+                                       title="{{ _content.risc_os_filetype | format_filetype }} — click to filter">
+                                        <small>{{ (_content.risc_os_filetype | filetype_name) or ('&' ~ _content.risc_os_filetype | upper) }}</small>
                                     </a>
-                                {% elif file.unix_metadata and file.unix_metadata.get('text_encoding') == 'utf-8' and not file.extension %}
+                                {% elif _content.unix_metadata and _content.unix_metadata.get('text_encoding') == 'utf-8' and not _content.extension %}
                                     <small class="text-muted" title="Plain text detected from file contents">Text</small>
-                                {% elif file.extension %}
-                                    <a href="?{{ dict(pagination_args, filetype=file.extension, page=1) | urlencode }}"
+                                {% elif _content.extension %}
+                                    <a href="?{{ dict(pagination_args, filetype=_content.extension, page=1) | urlencode }}"
                                        class="text-muted text-decoration-none"
-                                       title="Inferred from extension .{{ file.extension }} — click to filter">
-                                        <small>{{ file.extension | extension_label }}</small>
+                                       title="Inferred from extension .{{ _content.extension }} — click to filter">
+                                        <small>{{ _content.extension | extension_label }}</small>
                                     </a>
                                 {% else %}-{% endif %}
                             </td>
