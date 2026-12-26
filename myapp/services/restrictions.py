@@ -176,7 +176,7 @@ def artefact_contained_file_restrictions(artefact):
     )
 
 
-def analysis_details_blocked_for(user, analysis):
+def analysis_details_blocked_for_artefact(user, artefact):
     """Withhold analysis payloads that can embed restricted source content.
 
     Details include inline text and tool logs, not just output links. Gate the
@@ -184,12 +184,16 @@ def analysis_details_blocked_for(user, analysis):
     """
     from ..visibility import can_download_despite_restrictions
 
-    artefact = analysis.artefact
     if artefact is None:
         return False
     restrictions = list(artefact.effective_restrictions)
     restrictions.extend(artefact_contained_file_restrictions(artefact))
     return not can_download_despite_restrictions(user, restrictions, artefact)
+
+
+def analysis_details_blocked_for(user, analysis):
+    """Check the artefact-level details gate for a single analysis."""
+    return analysis_details_blocked_for_artefact(user, analysis.artefact)
 
 
 def grantable_bypass_rtypes(artefact, all_artefact_ids=None):

@@ -659,6 +659,61 @@ class TestExtractedOutputRestrictions(unittest.TestCase):
                 self.assertEqual(r.status_code, 403, r.data)
             presign.assert_not_called()
 
+    def test_analysis_history_checks_file_restrictions_once_and_omits_blocked_details(self):
+        from sqlalchemy import event
+        from myapp.database import Analysis, AnalysisType
+
+        with self.app.app_context():
+            additional = [
+                Analysis(artefact_id=self.art_id, analysis_type=AnalysisType.METADATA_EXTRACT,
+                         details=_SECRET_TEXT)
+                for _ in range(4)
+            ]
+            self.db.session.add_all(additional)
+            self.db.session.commit()
+            additional_ids = [analysis.id for analysis in additional]
+            engine = self.db.engine
+
+        statements = []
+
+        def record(_conn, _cursor, statement, _parameters, _context, _executemany):
+            statements.append(statement.lower())
+
+        def fetch_history(key):
+            statements.clear()
+            response = self.client.get(f'/api/artefacts/{self.art_uuid}/analysis',
+                                       headers={'X-API-Key': key})
+            self.assertEqual(response.status_code, 200, response.data)
+            return response.json['analyses']
+
+        event.listen(engine, 'before_cursor_execute', record)
+        try:
+            blocked = fetch_history(self.key_viewer)
+            self.assertEqual(len(blocked), 5)
+            history_reads = [index for index, sql in enumerate(statements) if 'from analyses' in sql]
+            restriction_reads = [
+                index for index, sql in enumerate(statements) if 'from extracted_file_restrictions' in sql
+            ]
+            self.assertEqual(len(history_reads), 1, statements)
+            self.assertEqual(len(restriction_reads), 1, statements)
+            self.assertLess(history_reads[0], restriction_reads[0], statements)
+            self.assertTrue(all(analysis['details'] is None for analysis in blocked))
+            self.assertEqual([analysis['id'] for analysis in blocked[:4]], additional_ids[::-1])
+
+            granted = fetch_history(self.key_grantee)
+            self.assertEqual(sum('from extracted_file_restrictions' in sql for sql in statements), 1)
+            self.assertTrue(all(_SECRET_TEXT in analysis['details'] for analysis in granted))
+
+            worker = fetch_history(os.environ['WORKER_API_KEY'])
+            self.assertFalse(any('from extracted_file_restrictions' in sql for sql in statements))
+            self.assertEqual(worker, granted)
+            self.assertEqual(blocked, [dict(analysis, details=None) for analysis in worker])
+        finally:
+            event.remove(engine, 'before_cursor_execute', record)
+            with self.app.app_context():
+                Analysis.query.filter(Analysis.id.in_(additional_ids)).delete()
+                self.db.session.commit()
+
     def test_analysis_details_cannot_leak_inline_restricted_text(self):
         self._login(self.viewer_id)
         for url in (
