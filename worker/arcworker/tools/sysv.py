@@ -43,6 +43,7 @@ _SUPERBLOCK_LAYOUTS = (
     ('classic', 'big', 0x1f8, 0x1fc, (1, 2, 3)),
     ('classic', 'little', 0x1f8, 0x1fc, (1, 2, 3)),
     ('classic', 'pdp11', 0x1f8, 0x1fc, (1, 2, 3)),
+    ('aligned', 'little', 0x1f8, 0x1fc, (1, 2, 3)),
     ('unixpc', 'big', 0x1f0, 0x1f4, (1, 2, 3)),
     ('unixpc', 'little', 0x1f0, 0x1f4, (1, 2, 3)),
     ('unixpc', 'pdp11', 0x1f0, 0x1f4, (1, 2, 3)),
@@ -89,8 +90,11 @@ def _label_bytes(raw: bytes) -> str:
     return raw.split(b'\0', 1)[0].decode('latin-1', errors='replace').strip()
 
 
-def _superblock_metadata(header: bytes, byteorder: str, flavor: str) -> dict:
+def _superblock_metadata(header: bytes, byteorder: str, flavor: str, *,
+                         aligned: bool = False) -> dict:
     """Decode labels, clean state and free totals from a superblock."""
+    # Three 16-bit padding fields precede s_time in the aligned layout.
+    padding = 6 if aligned else 0
     metadata = {
         'filesystem_name': None,
         'pack_name': None,
@@ -98,17 +102,17 @@ def _superblock_metadata(header: bytes, byteorder: str, flavor: str) -> dict:
         'clean': None,
         'tfree': None,
         'tinode': None,
-        'time': _read_u32(header, 414, byteorder),
+        'time': _read_u32(header, 414 + padding, byteorder),
         'interleave_m': None,
         'interleave_n': None,
     }
     if flavor == 'sysv':
-        metadata['interleave_m'] = _read_u16(header, 418, byteorder)
-        metadata['interleave_n'] = _read_u16(header, 420, byteorder)
-        metadata['tfree'] = _read_u32(header, 426, byteorder)
-        metadata['tinode'] = _read_u16(header, 430, byteorder)
-        name = _label_bytes(header[432:438])
-        pack = _label_bytes(header[438:444])
+        metadata['interleave_m'] = _read_u16(header, 418 + padding, byteorder)
+        metadata['interleave_n'] = _read_u16(header, 420 + padding, byteorder)
+        metadata['tfree'] = _read_u32(header, 426 + padding, byteorder)
+        metadata['tinode'] = _read_u16(header, 430 + padding, byteorder)
+        name = _label_bytes(header[432 + padding:438 + padding])
+        pack = _label_bytes(header[438 + padding:444 + padding])
         metadata['filesystem_name'] = name or None
         metadata['pack_name'] = pack or None
         metadata['volume_label'] = name or pack or None
@@ -223,9 +227,9 @@ def parse_superblock(header: bytes, image_size: int, *,
                      offset: int = SUPERBLOCK_OFFSET) -> dict:
     """Parse the 512-byte old-format System V superblock, validated to fit.
 
-    Supports both the traditional layout (magic at +0x1f8) and the AT&T UNIX PC
-    layout (magic at +0x1f0), in big-, little- or PDP-11 middle-endian byte
-    order.  ``s_type`` 1 is 512-byte blocks, 2 is 1024 and 3 is 2048 (SysV Fs4b).
+    Supports packed and 4-byte-aligned System V superblocks (magic at +0x1f8)
+    and the AT&T UNIX PC layout (magic at +0x1f0).  ``s_type`` 1 is 512-byte blocks,
+    2 is 1024 and 3 is 2048 (SysV Fs4b).
     *offset* records where the superblock was read from (the oldest Torch/UNIX PC
     images place it at 0x200; S5FS-generated 2048-byte SysV images place it in
     block 1 at 0x800).
@@ -238,6 +242,7 @@ def parse_superblock(header: bytes, image_size: int, *,
     unsupported = False
     invalid = False
     truncated = None
+    geometries = []
     for variant, byteorder, magic_offset, type_offset in magic_matches:
         allowed_types = next(a for v, b, mo, to, a in _SUPERBLOCK_LAYOUTS
                              if (v, b, mo, to) == (variant, byteorder, magic_offset, type_offset))
@@ -247,7 +252,8 @@ def parse_superblock(header: bytes, image_size: int, *,
             continue
         block_size = SUPERBLOCK_BLOCK_SIZES[type_value]
         isize = _read_u16(header, 0, byteorder)
-        fsize = _read_u32(header, 2, byteorder)
+        aligned = variant == 'aligned'
+        fsize = _read_u32(header, 4 if aligned else 2, byteorder)
         if not (3 <= isize < fsize):
             invalid = True
             continue
@@ -256,12 +262,13 @@ def parse_superblock(header: bytes, image_size: int, *,
             invalid = True
             continue
         if fs_size > image_size:
-            truncated = (f'System V filesystem is truncated (needs {fs_size} bytes, '
-                         f'image has {image_size})')
+            if truncated is None:
+                truncated = (f'System V filesystem is truncated (needs {fs_size} bytes, '
+                             f'image has {image_size})')
             continue
         naddr, laddr = _block_profile('sysv', block_size)
-        metadata = _superblock_metadata(header, byteorder, 'sysv')
-        return {
+        metadata = _superblock_metadata(header, byteorder, 'sysv', aligned=aligned)
+        geometries.append({
             'isize': isize, 'fsize': fsize, 'fs_size': fs_size,
             'block_size': block_size, 'byteorder': byteorder,
             'variant': variant, 'magic_offset': magic_offset,
@@ -269,7 +276,11 @@ def parse_superblock(header: bytes, image_size: int, *,
             'flavor': 'sysv', 'naddr': naddr, 'laddr': laddr,
             'superblock_offset': offset,
             **metadata,
-        }
+        })
+    if geometries:
+        # The layouts share a magic. Use the extent and clean-state checksum
+        # to break ties, with the established packed layout first otherwise.
+        return max(geometries, key=lambda g: (g['fs_size'] == image_size, g['clean'] is True))
     if truncated is not None:
         raise ValueError(truncated)
     if unsupported:
@@ -392,7 +403,10 @@ def sysv_container_format(geometry: dict | None) -> str:
         if geometry.get('byteorder') == 'pdp11':
             return 'V7/2.xBSD (PDP-11)'
         return 'V7/2.xBSD'
-    return 'System V (AT&T UNIX PC)' if geometry.get('variant') == 'unixpc' else 'System V'
+    return {
+        'unixpc': 'System V (AT&T UNIX PC)',
+        'aligned': 'System V (4-byte-aligned s5)',
+    }.get(geometry.get('variant'), 'System V')
 
 
 def _geometry_layout(geometry: dict) -> tuple[int, str]:

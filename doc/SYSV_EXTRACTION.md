@@ -1,8 +1,8 @@
-# Torch Unix, AT&T UNIX PC, System V and V7/2.xBSD filesystem extraction
+# Torch Unix, AT&T UNIX PC, INTERACTIVE UNIX, System V and V7/2.xBSD extraction
 
-Arcology recognises the Torch `XpArTiTiOnS` partition header and the AT&T UNIX PC
-(3B1) Volume Header Block (VHB), and extracts their System V filesystems with a
-built-in, read-only reader. No host mount or external filesystem tool is used.
+Arcology recognises the Torch `XpArTiTiOnS` partition header, the AT&T UNIX PC
+(3B1) Volume Header Block (VHB), and INTERACTIVE UNIX disk slices. It extracts
+their System V filesystems with a built-in, read-only reader. No host mount or external filesystem tool is used.
 The same reader supports traditional big-, little- and PDP-11 middle-endian
 layouts, 512-, 1024- and 2048-byte blocks (SysV `Fs4b`), magic-less V7 / 2.xBSD /
 3BSD / 4.x superblocks, filesystems embedded in UNIX PC logical slices, and
@@ -84,6 +84,31 @@ Key points for extraction:
   (`070707` both byte orders), new ASCII (`070701`/`070702`) and `.Z` LZW
   streams.
 
+## INTERACTIVE UNIX disk slices
+
+An INTERACTIVE UNIX disk can store a Volume Table of Contents (VTOC) inside
+an MBR `0x63` partition. With 512-byte sectors, the Physical Descriptor
+Information (PDINFO) starts at sector 29 relative to that partition. The
+little-endian PDINFO magic `0xca5e600d` is at `+0x04`. The VTOC byte offset
+(relative to the MBR partition) and length are at `+0x54` and `+0x58`.
+
+The VTOC begins with little-endian magic `0x600ddeee` and has a slice count at
+`+0x10`. The slice table starts at `+0x3c` and has up to 16 entries. Each
+12-byte entry contains a 16-bit tag, 16-bit flags, 32-bit absolute starting LBA
+and 32-bit sector count. Arcology checks that slice 0 describes the enclosing
+MBR partition and confirms that the declared child ranges fit and do not
+overlap. An invalid VTOC leaves the original MBR partition available.
+
+Arcology probes mountable Unix slices using their own bytes. Swap, boot,
+non-Unix and alternate-sector slices are retained as raw data. The extractor
+reads contiguous slice bytes. Software alternate-sector remapping is outside
+this implementation.
+
+On [rz25e-scsi0](https://arco-staging.philpem.me.uk/items/301e4a57-acc4000/artefacts/rz25e-scsi0),
+the UNIX MBR partition starts at LBA 2048. Root is VTOC slice 1 at LBA 6144
+and `/usr` is slice 3 at LBA 149504. Both contain little-endian, 1024-byte-block
+System V filesystems with 4-byte-aligned superblock fields.
+
 ## System V / V7 filesystem layout
 
 The traditional Unix (s5fs) filesystem uses 512-, 1024- or 2048-byte blocks and
@@ -95,7 +120,10 @@ big-, little- or PDP-11 middle-endian integers:
   layout has magic `0xfd187e20` at `+0x1f8` and type/version at `+0x1fc`; the
   AT&T UNIX PC `struct filsys` places magic at `+0x1f0` and type at `+0x1f4`.
   Type `1` selects 512-byte blocks, `2` selects 1024 and `3` selects 2048
-  (SysV `Fs4b`).
+  (SysV `Fs4b`). The little-endian, 4-byte-aligned layout used by
+  INTERACTIVE UNIX shares the traditional magic and type offsets. Its
+  `s_fsize` is at `+4`, and fields from `s_time` through `s_fpack` are
+  6 bytes later than in the packed layout.
 - Magic-less V7 / 2.xBSD / 3BSD / 4.x images place their superblock in block 1
   (offset `block_size`). They are identified by self-consistent geometry
   against the image length, a valid root inode and readable `.`/`..` entries.
