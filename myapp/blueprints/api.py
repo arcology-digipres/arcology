@@ -567,6 +567,7 @@ def get_item(uuid):
         Artefact.query.join(Item, Artefact.item_id == Item.id)
         .filter(Artefact.item_id == item.id)
         .filter(artefact_visibility_clause(user, sees_all=sees_all))
+        .options(selectinload(Artefact.tags), selectinload(Artefact.restrictions))
         .all()
     )
     return jsonify(item_to_dict(item, include_artefacts=True, _artefacts=visible_artefacts))
