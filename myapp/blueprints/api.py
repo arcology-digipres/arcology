@@ -61,6 +61,7 @@ from ..services.analysis_queue import (
 from ..services.artefact_lifecycle import (
     ArtefactMoveError,
     apply_deferred_reanalysis_reset,
+    artefact_item_pending_deletion,
     collect_all_analyses,
     delete_artefact_files,
     mark_artefact_pending_deletion,
@@ -1104,6 +1105,10 @@ def _lock_live_artefact(artefact_id, namespace):
         select(Artefact.id).where(Artefact.id == artefact_id, Artefact.pending_deletion.is_(False))
         .with_for_update(read=postgresql)
     ) is None:
+        abort(404)
+    # Take a fresh snapshot after any artefact row lock wait. The item can
+    # have been marked since the endpoint's initial visibility check.
+    if artefact_item_pending_deletion(artefact_id):
         abort(404)
 
 
