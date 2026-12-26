@@ -92,18 +92,21 @@ class TestProgressUpdate(_ApiBase):
             aid = a.id
             self.assertIsNone(a.progress_updated_at)
 
+            current, total = 6_094_323_712, 8_455_200_768
             resp = self.client.put(
                 f'/api/analysis/{aid}',
-                json={'progress_message': 'Hashing extracted files',
-                      'progress_current': 7, 'progress_total': 20},
+                json={'progress_message': 'Scanning historical partition tables',
+                      'progress_current': current, 'progress_total': total},
                 headers=self._worker_headers(),
             )
             self.assertEqual(resp.status_code, 200)
 
             a = self.db.session.get(Analysis, aid)
-            self.assertEqual(a.progress_message, 'Hashing extracted files')
-            self.assertEqual(a.progress_current, 7)
-            self.assertEqual(a.progress_total, 20)
+            self.assertEqual(resp.json['progress_current'], current)
+            self.assertEqual(resp.json['progress_total'], total)
+            self.assertEqual(a.progress_message, 'Scanning historical partition tables')
+            self.assertEqual(a.progress_current, current)
+            self.assertEqual(a.progress_total, total)
             self.assertIsNotNone(a.progress_updated_at)  # server-stamped
 
             # Completion clears the live-progress fields.
