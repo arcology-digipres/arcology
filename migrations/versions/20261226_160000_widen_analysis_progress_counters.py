@@ -14,7 +14,12 @@ depends_on = None
 
 
 def upgrade():
-    if op.get_bind().dialect.name == 'postgresql':
+    dialect = op.get_bind().dialect.name
+    if dialect == 'sqlite':
+        # SQLite INTEGER already holds signed 64-bit values. Recreating the
+        # table could clear references from artefacts with foreign keys enabled.
+        return
+    if dialect == 'postgresql':
         # Change both columns in one statement so PostgreSQL rewrites the table once.
         op.execute(
             'ALTER TABLE analyses ALTER COLUMN progress_current TYPE BIGINT, '
@@ -28,7 +33,10 @@ def upgrade():
 
 
 def downgrade():
-    if op.get_bind().dialect.name == 'postgresql':
+    dialect = op.get_bind().dialect.name
+    if dialect == 'sqlite':
+        return
+    if dialect == 'postgresql':
         # PostgreSQL rejects the downgrade if either column has an out-of-range value.
         op.execute(
             'ALTER TABLE analyses ALTER COLUMN progress_current TYPE INTEGER, '

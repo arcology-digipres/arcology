@@ -833,8 +833,12 @@ class Analysis(db.Model):
     # drive heartbeat-based stale-job detection: a job still reporting progress
     # (or heartbeating) is not stuck, even past STALE_JOB_TIMEOUT_SECONDS.
     progress_message: Mapped[str | None] = mapped_column(Text, nullable=True)
-    progress_current: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    progress_total: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    progress_current: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), 'sqlite'), nullable=True,
+    )
+    progress_total: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), 'sqlite'), nullable=True,
+    )
     progress_updated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     # Number of times this job has been re-queued from RUNNING after going
