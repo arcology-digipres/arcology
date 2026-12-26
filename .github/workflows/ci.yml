@@ -173,6 +173,13 @@ jobs:
           python -c 'from ci.run_app_tests import _run_serial;
           raise SystemExit(_run_serial(["ci.test_move_concurrency"]))'
 
+      - name: PostgreSQL search indexing concurrency regression
+        env:
+          SQLALCHEMY_DATABASE_URI: postgresql://arcology_test:arcology_test@localhost:5432/arcology_test
+        run: >-
+          python -m unittest
+          ci.test_search_index_populate.TestPopulateSearchIndex.test_disjoint_conversion_batches_do_not_wait_on_each_other -v
+
   tlsh-plumbing:
     name: TLSH Plumbing (py-tlsh)
     runs-on: ubuntu-latest
