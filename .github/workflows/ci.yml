@@ -166,12 +166,12 @@ jobs:
         # os.cpu_count(); override with TEST_JOBS) — set TEST_JOBS=1 to debug.
         run: python ci/run_app_tests.py
 
-      - name: PostgreSQL move concurrency regressions
+      - name: PostgreSQL concurrency regressions
         env:
           SQLALCHEMY_DATABASE_URI: postgresql://arcology_test:arcology_test@localhost:5432/arcology_test
         run: >-
           python -c 'from ci.run_app_tests import _run_serial;
-          raise SystemExit(_run_serial(["ci.test_move_concurrency"]))'
+          raise SystemExit(_run_serial(["ci.test_move_concurrency", "ci.test_analysis_enqueue_concurrency"]))'
 
   tlsh-plumbing:
     name: TLSH Plumbing (py-tlsh)
