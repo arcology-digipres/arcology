@@ -27,6 +27,7 @@ from ..tools import (
 from ..tools.acorn import acorn_volume_format, probe_acorn_volumes, verify_dfs_catalogue
 from ..tools.filesystems import EvidenceLevel, Identification, identify_filesystem, signature_candidates
 from ..tools.partition import extract_unixpc_logical_slice
+from ..tools.sybase import inspect_sybase_device, write_sybase_schema
 from ._common import analysis_handler
 from ._protections import queue_extraction_or_protection_remove
 
@@ -311,6 +312,15 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
                 _identify_partition(partition, partition_path, filesystem_hint)
                 fs = partition['filesystem']
 
+            declared_type = partition.get('partition_type', {})
+            sybase = None
+            if (declared_type.get('scheme'), declared_type.get('value')) == ('interactive_vtoc', '7'):
+                sybase = inspect_sybase_device(partition_path)
+                if sybase:
+                    device, _ = sybase
+                    partition['disc_name'] = f"Sybase {device['role']} device"
+                    partition['container_format'] = 'Sybase SQL Server (raw device)'
+
             # Use the resolved filesystem in the derived artefact's label.
             disc_name = partition.get('disc_name')
             if disc_name:
@@ -337,6 +347,23 @@ def process_partition_detect(self, analysis: dict, artefact: dict, work_dir: Pat
             if derived:
                 derived_uuid = derived['artefact']['uuid']
                 part_cf = partition.get('container_format')
+                if sybase:
+                    device, columns = sybase
+                    device['raw_artefact_uuid'] = derived_uuid
+                    partition['sybase'] = device
+                    if columns:
+                        schema_name = _partition_download_filename(f'{artefact_label}_sybase_schema', idx, '.csv')
+                        # Use a stable local/derivation name and keep the download filename descriptive.
+                        schema_path = work_dir / f'sybase_schema_{idx}.csv'
+                        write_sybase_schema(schema_path, device['database_id'], columns)
+                        schema = self.api.register_derived_artefact(
+                            analysis_id, f'Sybase schema (partition {idx}, database {device["database_id"]})',
+                            schema_path, ArtefactType.UNKNOWN, auto_analyse=False,
+                            original_filename=schema_name,
+                        )
+                        if not schema:
+                            raise RuntimeError(f'Failed to register the Sybase schema for partition {idx}')
+                        device['schema_artefact_uuid'] = schema['artefact']['uuid']
                 # Nexus printer partitions are not Filecore formatted; skip
                 # FILE_EXTRACTION so they are only registered as downloadable
                 # raw artefacts (see issue #89).

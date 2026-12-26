@@ -1,0 +1,54 @@
+{% if sybase_devices %}
+<div class="card mb-4">
+    <div class="card-header">Sybase SQL Server devices</div>
+    <div class="list-group list-group-flush">
+        {% for device in sybase_devices %}
+        <div class="list-group-item">
+            <div class="d-flex flex-wrap gap-2 align-items-center">
+                <a href="{{ artefact_url(device.raw) }}">Slice {{ device.slice }}</a>
+                <span>{{ device.role | capitalize }} device</span>
+                <span class="text-muted">{{ (device.pages * 2048) | format_filesize }}</span>
+                {% if device.schema %}
+                <a href="{{ artefact_url(device.schema, 'download') }}" class="ms-auto">
+                    Schema CSV ({{ device.tables }} tables, {{ device.columns }} columns)
+                </a>
+                {% endif %}
+            </div>
+            {% if device.catalog_error %}
+            <div class="small text-muted">Catalog incomplete: {{ device.catalog_error }}</div>
+            {% endif %}
+            {% if device.related %}
+            <ul class="list-unstyled small mb-0 mt-2">
+                {% for related in device.related %}
+                <li>
+                    <strong>{{ related.name }}</strong> <code>{{ related.path }}</code>
+                    {% if related.source %}
+                    <a href="{{ artefact_url(related.source.raw) }}">{{ related.source.raw.label }}</a>
+                    {% if related.source.schema %}
+                    <a href="{{ artefact_url(related.source.schema, 'download') }}" class="ms-2">Schema CSV</a>
+                    {% endif %}
+                    {% endif %}
+                </li>
+                {% endfor %}
+            </ul>
+            {% endif %}
+            {% if device.devices %}
+            <details class="small mt-2">
+                <summary>Database allocations</summary>
+                <ul class="mb-0">
+                    {% for declared in device.devices %}
+                    {% for allocation in declared.allocations %}
+                    <li>{{ allocation.database }} on {{ declared.name }}:
+                        {{ allocation.role }}, {{ (allocation.pages * 2048) | format_filesize }},
+                        starting at database page {{ allocation.start_page }}
+                    </li>
+                    {% endfor %}
+                    {% endfor %}
+                </ul>
+            </details>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+</div>
+{% endif %}

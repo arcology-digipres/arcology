@@ -109,6 +109,23 @@ the UNIX MBR partition starts at LBA 2048. Root is VTOC slice 1 at LBA 6144
 and `/usr` is slice 3 at LBA 149504. Both contain little-endian, 1024-byte-block
 System V filesystems with 4-byte-aligned superblock fields.
 
+## Sybase SQL Server devices
+
+During partition analysis, INTERACTIVE UNIX VTOC slices tagged `OTHER` are
+checked for the little-endian Sybase SQL Server 4.2 device profile observed on
+the ACC4000 images. Identification checks the allocation page together with
+catalog or log page structure. The master catalog supplies logical database
+allocations and raw-device paths. On the artefact page, Arcology links a
+declared device to a visible raw slice on the same item when its VTOC slot,
+device size, database ID, role and starting logical page match uniquely.
+
+Arcology keeps every detected device downloadable as a raw image. When its
+system catalog is readable, the drive's partition analysis publishes a schema
+CSV with the user tables and their column names, declared types, byte widths
+and nullability. Schema files inherit access from their source disk. The CSV
+contains catalog metadata. Row export and transaction-log replay are outside
+this reader's scope.
+
 ## System V / V7 filesystem layout
 
 The traditional Unix (s5fs) filesystem uses 512-, 1024- or 2048-byte blocks and
