@@ -47,7 +47,7 @@ Markdown
 authlib
 
 # Keep the report's Impression resolver in sync with the worker Dockerfile.
-riscos-impression @ https://codeload.github.com/arcology-digipres/riscos-impression/tar.gz/7df1c69c5a761d295ca916dc52fe9b7e2d5bf80b
+riscos-impression @ https://codeload.github.com/arcology-digipres/riscos-impression/tar.gz/9ace3799d695ed15c0033ac9f54c7a2fb5c4887a
 
 # Test reporting (JUnit XML output for CI)
 unittest-xml-reporting
