@@ -10,7 +10,7 @@ import os
 from datetime import datetime, timezone
 from functools import wraps
 from flask import Blueprint, abort, current_app, g, jsonify, request
-from sqlalchemy import and_, func, or_, select, true, update
+from sqlalchemy import and_, func, or_, select, text, true, update
 from sqlalchemy.exc import DBAPIError, IntegrityError, OperationalError
 from sqlalchemy.orm import contains_eager, joinedload, selectinload, undefer
 from sqlalchemy.orm.exc import StaleDataError
@@ -1088,6 +1088,10 @@ def download_extracted_file(uuid):
 # Analysis
 # =============================================================================
 
+# Separate namespace from the per-artefact search index advisory lock.
+_ANALYSIS_ENQUEUE_LOCK_NAMESPACE = 0x41515545  # 'AQUE'
+
+
 @blueprint.route('/artefacts/<string:uuid>/analysis', methods=['POST'])
 @blueprint.route('/artefacts/<string:uuid>/analysis/conversion-batch', methods=['POST'],
                  defaults={'conversion_batch': True}, endpoint='request_conversion_batch')
@@ -1109,16 +1113,6 @@ def request_analysis(uuid, conversion_batch=False):
         return nul_error
 
     hints_json = data.get('hints')
-
-    # Acquire an exclusive row lock on the artefact before the idempotency
-    # check + insert.  Without this, two workers finishing sibling analyses
-    # simultaneously can both pass the "no existing PENDING/RUNNING" check
-    # and both insert duplicate jobs for the same follow-on analysis type.
-    # The lock serialises concurrent request_analysis calls for the same
-    # artefact, ensuring only one insert succeeds per (type, hints) pair.
-    db.session.execute(
-        select(Artefact).where(Artefact.id == artefact.id).with_for_update()
-    )
 
     # Idempotency: return existing PENDING/RUNNING analysis instead of creating a
     # duplicate. Normal COMPLETED/FAILED analyses may be intentionally re-run.
@@ -1147,6 +1141,20 @@ def request_analysis(uuid, conversion_batch=False):
         return error_response('Expected a format conversion batch')
     if is_recovery or is_conversion_batch:
         reusable_statuses.append(AnalysisStatus.COMPLETED)
+
+    # Serialise the idempotency check and insert with other enqueues. On
+    # PostgreSQL a key-share lock still protects the parent from deletion and
+    # conflicts with an older enqueue's FOR UPDATE during a rolling upgrade.
+    # The extracted-file registration lock is compatible with key share.
+    postgresql = db.session.get_bind().dialect.name == 'postgresql'
+    if postgresql:
+        db.session.execute(text('SELECT pg_advisory_xact_lock(:namespace, :artefact_id)'),
+                           {'namespace': _ANALYSIS_ENQUEUE_LOCK_NAMESPACE, 'artefact_id': artefact.id})
+    if db.session.scalar(select(Artefact.id)
+                         .where(Artefact.id == artefact.id, Artefact.pending_deletion.is_(False))
+                         .with_for_update(read=postgresql, key_share=postgresql)) is None:
+        abort(404)
+
     existing_jobs = Analysis.query.filter_by(
         artefact_id=artefact.id,
         analysis_type=analysis_type,
@@ -2018,20 +2026,28 @@ def add_files(uuid):
         return error_response('Only the worker may register extracted files', 403)
     partition = _get_partition_or_404(uuid)
 
-    # Acquire an exclusive row lock on the parent artefact before any writes.
-    # This serialises concurrent add_files() calls for different partitions of
-    # the same artefact, preventing the deadlock that arises when two workers
-    # concurrently UPDATE partitions and both trigger a FK CHECK (FOR KEY SHARE)
-    # on the same artefacts row in a conflicting order.
-    db.session.execute(
-        select(Artefact).where(Artefact.id == partition.artefact_id).with_for_update()
-    )
-
     data, error = _json_object(required=True)
     if error:
         return error
     if 'files' not in data:
         return error_response('files array required')
+
+    # FOR NO KEY UPDATE serialises file registrations for the same artefact
+    # while letting other transactions take the FK/key-share lock to enqueue.
+    postgresql = db.session.get_bind().dialect.name == 'postgresql'
+    if db.session.scalar(select(Artefact.id)
+                         .where(Artefact.id == partition.artefact_id, Artefact.pending_deletion.is_(False))
+                         .with_for_update(key_share=postgresql)) is None:
+        abort(404)
+    if postgresql:
+        # A batch holding the artefact lock may have updated these counters
+        # between our first partition read and acquisition of the lock.
+        partition = db.session.scalar(
+            select(Partition).where(Partition.id == partition.id)
+            .execution_options(populate_existing=True)
+        )
+        if partition is None:
+            abort(404)
 
     # Resolve the final (possibly archive-nested) path for each incoming file up
     # front so parent lookup, duplicate detection and known-file matching all
