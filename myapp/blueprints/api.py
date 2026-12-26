@@ -1088,8 +1088,23 @@ def download_extracted_file(uuid):
 # Analysis
 # =============================================================================
 
-# Separate namespace from the per-artefact search index advisory lock.
+# Distinct namespaces from each other and from the search index lock.
 _ANALYSIS_ENQUEUE_LOCK_NAMESPACE = 0x41515545  # 'AQUE'
+_FILE_REGISTRATION_LOCK_NAMESPACE = 0x46524547  # 'FREG'
+
+
+def _lock_live_artefact(artefact_id, namespace):
+    postgresql = db.session.get_bind().dialect.name == 'postgresql'
+    if postgresql:
+        # Serialize requests of the same kind. Different kinds can both take
+        # FOR SHARE, which still excludes deletions and legacy FOR UPDATE.
+        db.session.execute(text('SELECT pg_advisory_xact_lock(:namespace, :artefact_id)'),
+                           {'namespace': namespace, 'artefact_id': artefact_id})
+    if db.session.scalar(
+        select(Artefact.id).where(Artefact.id == artefact_id, Artefact.pending_deletion.is_(False))
+        .with_for_update(read=postgresql)
+    ) is None:
+        abort(404)
 
 
 @blueprint.route('/artefacts/<string:uuid>/analysis', methods=['POST'])
@@ -1142,18 +1157,7 @@ def request_analysis(uuid, conversion_batch=False):
     if is_recovery or is_conversion_batch:
         reusable_statuses.append(AnalysisStatus.COMPLETED)
 
-    # Serialise the idempotency check and insert with other enqueues. On
-    # PostgreSQL a key-share lock still protects the parent from deletion and
-    # conflicts with an older enqueue's FOR UPDATE during a rolling upgrade.
-    # The extracted-file registration lock is compatible with key share.
-    postgresql = db.session.get_bind().dialect.name == 'postgresql'
-    if postgresql:
-        db.session.execute(text('SELECT pg_advisory_xact_lock(:namespace, :artefact_id)'),
-                           {'namespace': _ANALYSIS_ENQUEUE_LOCK_NAMESPACE, 'artefact_id': artefact.id})
-    if db.session.scalar(select(Artefact.id)
-                         .where(Artefact.id == artefact.id, Artefact.pending_deletion.is_(False))
-                         .with_for_update(read=postgresql, key_share=postgresql)) is None:
-        abort(404)
+    _lock_live_artefact(artefact.id, _ANALYSIS_ENQUEUE_LOCK_NAMESPACE)
 
     existing_jobs = Analysis.query.filter_by(
         artefact_id=artefact.id,
@@ -2032,16 +2036,10 @@ def add_files(uuid):
     if 'files' not in data:
         return error_response('files array required')
 
-    # FOR NO KEY UPDATE serialises file registrations for the same artefact
-    # while letting other transactions take the FK/key-share lock to enqueue.
-    postgresql = db.session.get_bind().dialect.name == 'postgresql'
-    if db.session.scalar(select(Artefact.id)
-                         .where(Artefact.id == partition.artefact_id, Artefact.pending_deletion.is_(False))
-                         .with_for_update(key_share=postgresql)) is None:
-        abort(404)
-    if postgresql:
-        # A batch holding the artefact lock may have updated these counters
-        # between our first partition read and acquisition of the lock.
+    _lock_live_artefact(partition.artefact_id, _FILE_REGISTRATION_LOCK_NAMESPACE)
+    if db.session.get_bind().dialect.name == 'postgresql':
+        # A previous registration may have changed these counters while
+        # this request waited for the registration advisory lock.
         partition = db.session.scalar(
             select(Partition).where(Partition.id == partition.id)
             .execution_options(populate_existing=True)

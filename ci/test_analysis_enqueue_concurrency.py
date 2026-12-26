@@ -5,11 +5,11 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from threading import Event
-from sqlalchemy import event, func, select, text
+from sqlalchemy import event, func, select, text, update
 from sqlalchemy.exc import OperationalError
 from arcology_shared.enums import ArtefactType
 from arcology_shared.hints import HintKey
-from myapp.database import Analysis, Artefact, FilesystemType, Item, Partition
+from myapp.database import Analysis, AnalysisStatus, Artefact, FilesystemType, Item, Partition
 from myapp.extensions import db
 
 
@@ -45,6 +45,7 @@ class TestAnalysisEnqueueConcurrency(unittest.TestCase):
             db.session.add(partition)
             db.session.commit()
             self.artefact_id = artefact.id
+            self.delete_artefact_url = f'/api/artefacts/{artefact.uuid}'
             self.enqueue_url = f'/api/artefacts/{artefact.uuid}/analysis'
             self.files_url = f'/api/partitions/{partition.uuid}/files'
 
@@ -55,15 +56,17 @@ class TestAnalysisEnqueueConcurrency(unittest.TestCase):
             return self.app.test_client().post(url, json=payload,
                                                headers={'X-API-Key': 'enqueue-test-key'})
 
-    @contextmanager
     def _pause_before_insert(self, table, url, payload):
-        inserting = Event()
+        return self._pause_before_statement(f'INSERT INTO {self.schema}.{table} ', url, payload)
+
+    @contextmanager
+    def _pause_before_statement(self, prefix, url, payload):
+        reached = Event()
         release = Event()
-        insert_prefix = f'INSERT INTO {self.schema}.{table} '
 
         def pause(conn, cursor, statement, parameters, context, executemany):
-            if statement.startswith(insert_prefix) and not inserting.is_set():
-                inserting.set()
+            if statement.startswith(prefix) and not reached.is_set():
+                reached.set()
                 if not release.wait(10):
                     raise TimeoutError('paused request was not released')
 
@@ -72,7 +75,7 @@ class TestAnalysisEnqueueConcurrency(unittest.TestCase):
             with ThreadPoolExecutor(max_workers=1) as pool:
                 request = pool.submit(self._post, url, payload)
                 try:
-                    self.assertTrue(inserting.wait(10), 'request never reached its insert')
+                    self.assertTrue(reached.wait(10), f'request never reached {prefix!r}')
                     yield request
                 finally:
                     release.set()
@@ -111,3 +114,91 @@ class TestAnalysisEnqueueConcurrency(unittest.TestCase):
         self.assertEqual(queued.status_code, 201, queued.data)
         self.assertEqual(registered.status_code, 200, registered.data)
         self.assertEqual(registered.json['added'], 1)
+
+    def test_artefact_deletion_cancels_job_from_in_flight_enqueue(self):
+        payload = {'analysis_type': 'metadata_extract'}
+        with self._pause_before_insert('analyses', self.enqueue_url, payload) as enqueue:
+            # The enqueue holds the artefact row lock but its new job is not
+            # visible yet. Deletion must wait before its cancellation sweep.
+            with self.assertRaises(OperationalError) as error, self.app.app_context():
+                db.session.execute(text("SET LOCAL lock_timeout = '1s'"))
+                self.app.test_client().delete(self.delete_artefact_url, headers={'X-API-Key': 'enqueue-test-key'})
+            cause = error.exception.orig
+            self.assertEqual(getattr(cause, 'sqlstate', None) or getattr(cause, 'pgcode', None), '55P03')
+
+        created = enqueue.result()
+        self.assertEqual(created.status_code, 201, created.data)
+        response = self.app.test_client().delete(self.delete_artefact_url, headers={'X-API-Key': 'enqueue-test-key'})
+        self.assertEqual(response.status_code, 204, response.data)
+
+        with self.app.app_context():
+            job = Analysis.query.filter_by(uuid=created.json['uuid']).one()
+            self.assertEqual(job.status, AnalysisStatus.FAILED)
+            self.assertTrue(job.artefact.pending_deletion)
+        self.assertEqual(self._post(self.enqueue_url, payload).status_code, 404)
+
+    def test_enqueue_rechecks_artefact_deletion_after_loading_visibility(self):
+        payload = {'analysis_type': 'metadata_extract'}
+        with self._pause_before_statement('SELECT pg_advisory_xact_lock', self.enqueue_url, payload) as enqueue:
+            # The initial lookup already accepted this artefact. Deletion can
+            # still commit before enqueue reaches its guarded row lock.
+            response = self.app.test_client().delete(
+                self.delete_artefact_url, headers={'X-API-Key': 'enqueue-test-key'},
+            )
+            self.assertEqual(response.status_code, 204, response.data)
+        response = enqueue.result()
+        self.assertEqual(response.status_code, 404, response.data)
+
+    def test_enqueue_conflicts_with_legacy_artefact_deletion_marker(self):
+        payload = {'analysis_type': 'metadata_extract'}
+        with self._pause_before_insert('analyses', self.enqueue_url, payload) as enqueue:
+            with self.assertRaises(OperationalError) as error, self.app.app_context():
+                db.session.execute(text("SET LOCAL lock_timeout = '1s'"))
+                # The older delete route updates the non-key flag directly.
+                db.session.execute(
+                    update(Artefact).where(Artefact.id == self.artefact_id).values(pending_deletion=True)
+                )
+            cause = error.exception.orig
+            self.assertEqual(getattr(cause, 'sqlstate', None) or getattr(cause, 'pgcode', None), '55P03')
+        self.assertEqual(enqueue.result().status_code, 201)
+
+    def test_overlapping_file_registrations_keep_both_partition_counter_deltas(self):
+        first_payload = {'files': [{'path': 'first', 'filename': 'first'}]}
+        second_payload = {'files': [{'path': 'second', 'filename': 'second'}]}
+        first_inserting = Event()
+        release_first = Event()
+        second_read = Event()
+        lock_count = 0
+        insert_prefix = f'INSERT INTO {self.schema}.extracted_files '
+
+        def coordinate_registrations(conn, cursor, statement, parameters, context, executemany):
+            nonlocal lock_count
+            if statement.startswith('SELECT pg_advisory_xact_lock'):
+                lock_count += 1
+                if lock_count == 2:
+                    second_read.set()
+            if statement.startswith(insert_prefix) and not first_inserting.is_set():
+                first_inserting.set()
+                if not release_first.wait(10):
+                    raise TimeoutError('paused registration was not released')
+
+        event.listen(self.engine, 'before_cursor_execute', coordinate_registrations)
+        try:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(self._post, self.files_url, first_payload)
+                try:
+                    self.assertTrue(first_inserting.wait(10), 'first request never reached its insert')
+                    second = pool.submit(self._post, self.files_url, second_payload)
+                    # The second request has read the old partition counters.
+                    self.assertTrue(second_read.wait(10), 'second request never reached its lock')
+                finally:
+                    release_first.set()
+        finally:
+            event.remove(self.engine, 'before_cursor_execute', coordinate_registrations)
+
+        for registered in (first.result(), second.result()):
+            self.assertEqual(registered.status_code, 200, registered.data)
+            self.assertEqual(registered.json['added'], 1)
+        with self.app.app_context():
+            partition = Partition.query.filter_by(artefact_id=self.artefact_id).one()
+            self.assertEqual((partition.total_files, partition.unique_files), (2, 2))
