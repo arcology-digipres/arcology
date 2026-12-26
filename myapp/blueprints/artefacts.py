@@ -100,6 +100,7 @@ from ..services.restrictions import (
     artefact_contained_file_restrictions,
     collect_all_file_restrictions,
     collect_ancestor_file_restrictions,
+    file_restrictions_by_sources,
     grantable_bypass_rtypes,
 )
 from ..services.similarity import (
@@ -1362,6 +1363,25 @@ def _viewer_replay_detail(file_filter, all_artefact_ids):
     return detail
 
 
+def _viewer_media_gate_flags(rows):
+    """Apply the media display gates using batched source restriction reads."""
+    artefact_ids = {row.artefact_id for row in rows}
+    if not artefact_ids:
+        return {}
+    artefacts = {
+        artefact.id: artefact
+        for artefact in Artefact.query.filter(Artefact.id.in_(artefact_ids))
+    }
+    restrictions = file_restrictions_by_sources((row.artefact_id, row.file_path) for row in rows)
+    return {
+        (row.artefact_id, row.file_path): content_gate_flags(
+            current_user, artefacts.get(row.artefact_id),
+            source_restrictions=restrictions.get((row.artefact_id, row.file_path), ()),
+        )
+        for row in rows
+    }
+
+
 def _viewer_replay_groups(all_artefact_ids, current_path):
     """Replay (ARMovie) movies as viewer groups, interleaved with converted outputs.
 
@@ -1379,20 +1399,12 @@ def _viewer_replay_groups(all_artefact_ids, current_path):
         .order_by(ReplayMovie.file_path)
         .all()
     )
-    # Resolve owning artefacts once for the content-gate checks (small N).
-    art_ids = {row.artefact_id for row in rows}
-    artefacts = (
-        {a.id: a for a in Artefact.query.filter(Artefact.id.in_(art_ids)).all()}
-        if art_ids else {}
-    )
+    if current_path:
+        rows = [row for row in rows if (row.file_path or '').startswith(current_path)]
+    gates = _viewer_media_gate_flags(rows)
     groups = []
     for row in rows:
-        # Honour the subdirectory browse filter (?path=), matching the prefix
-        # filter _viewer_collect_groups applies to the converted-output groups.
-        if current_path and not (row.file_path or '').startswith(current_path):
-            continue
-        restricted, explicit = content_gate_flags(
-            current_user, artefacts.get(row.artefact_id), row.file_path)
+        restricted, explicit = gates[row.artefact_id, row.file_path]
         groups.append({
             'label': row.file_path,
             'source_file': row.file_path,
@@ -1477,17 +1489,12 @@ def _viewer_media_groups(all_artefact_ids, current_path):
         .order_by(MediaFile.file_path)
         .all()
     )
-    art_ids = {row.artefact_id for row in rows}
-    artefacts = (
-        {a.id: a for a in Artefact.query.filter(Artefact.id.in_(art_ids)).all()}
-        if art_ids else {}
-    )
+    if current_path:
+        rows = [row for row in rows if (row.file_path or '').startswith(current_path)]
+    gates = _viewer_media_gate_flags(rows)
     groups = []
     for row in rows:
-        if current_path and not (row.file_path or '').startswith(current_path):
-            continue
-        restricted, explicit = content_gate_flags(
-            current_user, artefacts.get(row.artefact_id), row.file_path)
+        restricted, explicit = gates[row.artefact_id, row.file_path]
         groups.append({
             'label': row.file_path,
             'source_file': row.file_path,
@@ -2788,12 +2795,14 @@ def _render_artefact_view(artefact):
     hashdb_ctx = _view_hashdb_context(hashdb_mode)
     restriction_ctx = _view_restriction_maps(all_artefact_ids, files_pagination)
     output_restriction_cache = {}
+    output_owner_cache = {}
     downloadable_pdfs = {}
     if files_pagination:
         for file in files_pagination.items:
             pdf = document_pdfs.get(file.id)
             if pdf and output_access_decision(pdf['filename'], current_user,
-                                              restriction_cache=output_restriction_cache) == 'ok':
+                                              restriction_cache=output_restriction_cache,
+                                              owner_cache=output_owner_cache) == 'ok':
                 downloadable_pdfs[file.id] = pdf
     derived_entries, sidecar_entries = _view_derived_entries(artefact, all_artefact_ids)
     bypass_ctx = _view_admin_bypass(artefact, all_artefact_ids)

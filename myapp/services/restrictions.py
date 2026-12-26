@@ -9,8 +9,7 @@ these collectors.
 Moved verbatim from myapp/blueprints/artefacts.py.
 """
 
-from sqlalchemy import and_, or_, select
-from sqlalchemy.orm import selectinload
+from sqlalchemy import Integer, String, and_, column, or_, select, values
 from ..database import (
     Artefact,
     ArtefactRestriction,
@@ -118,18 +117,46 @@ def file_restrictions_by_path(artefact, paths):
     Paths alone are not unique: unrelated partitions/artefacts can contain the
     same name. Combine matches within the owning artefact conservatively.
     """
-    paths = {p for p in paths if p}
-    result = {p: [] for p in paths}
-    if not paths:
-        return result
-    files = db.session.scalars(
-        db.select(ExtractedFile).join(Partition)
-        .where(Partition.artefact_id == artefact.id, ExtractedFile.path.in_(paths))
-        .options(selectinload(ExtractedFile.restrictions))
-    ).all()
-    for ef in files:
-        result[ef.path].extend(ef.restrictions)
-        result[ef.path].extend(collect_ancestor_file_restrictions(ef))
+    return {
+        path: restrictions for (_, path), restrictions in file_restrictions_by_sources(
+            (artefact.id, path) for path in paths
+        ).items()
+    }
+
+
+def file_restrictions_by_sources(sources):
+    """Load source and enclosing-archive restrictions for (artefact ID, path) pairs."""
+    result = {(artefact_id, path): [] for artefact_id, path in sources if path}
+    keys = list(result)
+    # Two bound values per source. Keep batches within SQLite's host parameter limit.
+    for start in range(0, len(keys), 400):
+        requested = (
+            values(column('artefact_id', Integer), column('path', String))
+            .data(keys[start:start + 400])
+            .cte('requested_file_sources')
+        )
+        ancestry = (
+            select(Partition.artefact_id, ExtractedFile.path, ExtractedFile.id, ExtractedFile.parent_file_id)
+            .select_from(requested)
+            .join(Partition, Partition.artefact_id == requested.c.artefact_id)
+            .join(ExtractedFile, and_(ExtractedFile.partition_id == Partition.id,
+                                     ExtractedFile.path == requested.c.path))
+            .cte('source_file_ancestry', recursive=True)
+        )
+        # Carry the source path and owner through the walk so matching names
+        # on other artefacts remain independent. UNION deduplicates shared
+        # ancestors and terminates if a legacy parent chain contains a cycle.
+        ancestry = ancestry.union(
+            select(ancestry.c.artefact_id, ancestry.c.path, ExtractedFile.id, ExtractedFile.parent_file_id)
+            .join(ancestry, ExtractedFile.id == ancestry.c.parent_file_id)
+        )
+        rows = db.session.execute(
+            select(ancestry.c.artefact_id, ancestry.c.path, ExtractedFileRestriction)
+            .select_from(ancestry)
+            .join(ExtractedFileRestriction, ExtractedFileRestriction.extracted_file_id == ancestry.c.id)
+        )
+        for artefact_id, path, restriction in rows:
+            result[artefact_id, path].append(restriction)
     return result
 
 

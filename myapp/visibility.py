@@ -285,7 +285,7 @@ def can_reveal_explicit(user) -> bool:
     return _is_authenticated(user) and user.can_bypass_restriction(RestrictionType.EXPLICIT)
 
 
-def content_gate_flags(user, artefact, source_file=None) -> tuple[bool, bool]:
+def content_gate_flags(user, artefact, source_file=None, *, source_restrictions=None) -> tuple[bool, bool]:
     """Return ``(restricted, explicit)`` display flags for *artefact*'s outputs.
 
     Single source of truth for the two content gates the viewer applies to any
@@ -300,15 +300,17 @@ def content_gate_flags(user, artefact, source_file=None) -> tuple[bool, bool]:
 
     Gate per **owning** artefact, not just the viewed root. When supplied,
     source_file also contributes its own and enclosing-archive restrictions.
+    Callers can supply those restrictions from a batch lookup.
     Per-artefact bypass grants permit the same consent overlay as global ones.
     """
     if artefact is None:
         return False, False
     restrictions = list(artefact.effective_restrictions)
-    if source_file:
+    if source_file and source_restrictions is None:
         from .services.restrictions import file_restrictions_by_path
 
-        restrictions.extend(file_restrictions_by_path(artefact, [source_file])[source_file])
+        source_restrictions = file_restrictions_by_path(artefact, [source_file])[source_file]
+    restrictions.extend(source_restrictions or ())
     restricted = not can_download_despite_restrictions(user, restrictions, artefact)
     explicit = (
         not restricted
