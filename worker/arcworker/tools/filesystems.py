@@ -226,6 +226,17 @@ def partition_type_metadata(scheme: str, value: str, *, source: str = 'type_fiel
     elif scheme == 'unixpc':
         kind = 'unknown'
         description = f'UNIX PC slice {value}' if value else 'UNIX PC partition'
+    elif scheme == 'interactive_vtoc':
+        kind, description = {
+            '1': ('reserved', 'Unix boot slice'),
+            '2': ('filesystem', 'Unix root slice'),
+            '3': ('swap', 'Unix swap slice'),
+            '4': ('filesystem', 'Unix user slice'),
+            '6': ('reserved', 'Alternate sector area'),
+            '7': ('unknown', 'Non-Unix slice'),
+            '8': ('reserved', 'Alternate track area'),
+            '9': ('reserved', 'Alternate sector slice'),
+        }.get(code, ('unknown', f'Unix VTOC tag 0x{code}'))
     elif (scheme == 'dos' and code == '82') or (
         scheme == 'gpt' and code == '0657fd6d-a4ab-43c4-84e5-0933c84b4f4f'
     ):
@@ -320,8 +331,8 @@ def _ufs1_status(stream: BinaryIO, header: bytes, size: int, require_volume: boo
 def _sysv_status(stream: BinaryIO, header: bytes, size: int, require_volume: bool) -> str:
     """Validate a System V filesystem superblock at offset 0x200.
 
-    Supports the traditional layout (magic +0x1f8) and the AT&T UNIX PC layout
-    (magic +0x1f0), big/little/PDP-11 byte order, and 512/1024/2048-byte blocks.
+    Supports packed and aligned layouts (magic +0x1f8) and the AT&T UNIX PC
+    layout (magic +0x1f0), with 512/1024/2048-byte blocks.
     """
     from .sysv import _superblock_magic_candidates, parse_superblock, validate_root_inode
     if len(header) != 512:

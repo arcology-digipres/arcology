@@ -3,7 +3,7 @@ Partition detection tools.
 
 Tools for detecting partitions and filesystems in raw disc images.
 Supports:
-- sfdisk - Standard MBR/GPT partition tables
+- sfdisk - Standard MBR/GPT partition tables and nested INTERACTIVE UNIX VTOCs
 - Acorn partitioning schemes (ICS/Baildon IDEFS, HCCS, Simtec, and future additions)
 - ADFS signature detection - Acorn ADFS filesystem heuristics
 - file command - Generic format identification
@@ -1489,6 +1489,122 @@ def detect_acorn_partitions(input_path: Path) -> dict:
 # their interpretation; the handler probes bytes inside each accepted extent.
 
 
+_VTOC_SECTOR_SIZE = 512
+_PDINFO_SECTOR = 29
+_PDINFO_MAGIC = 0xCA5E600D
+_VTOC_MAGIC = 0x600DDEEE
+_VTOC_HEADER_SIZE = 60
+_VTOC_SLICE = struct.Struct('<HHII')
+_VTOC_MAX_SLICES = 16
+_VTOC_VALID = 0x200
+_VTOC_UNMOUNTABLE = 0x001
+_VTOC_RAW_TAGS = {1, 3, 6, 7, 8, 9}  # Boot, swap, non-Unix and alternate areas.
+
+
+def _read_interactive_vtoc(stream, parent: dict, image_size: int) -> list[dict]:
+    """Read an INTERACTIVE UNIX PDINFO and its VTOC inside an MBR partition."""
+    from .filesystems import partition_type_metadata
+
+    start = parent['start_byte']
+    parent_size = parent['size_bytes']
+    pdinfo_offset = _PDINFO_SECTOR * _VTOC_SECTOR_SIZE
+    if pdinfo_offset + _VTOC_SECTOR_SIZE > parent_size:
+        return []
+    stream.seek(start + pdinfo_offset)
+    sector = stream.read(_VTOC_SECTOR_SIZE)
+    if (len(sector) != _VTOC_SECTOR_SIZE
+            or struct.unpack_from('<I', sector, 4)[0] != _PDINFO_MAGIC
+            or struct.unpack_from('<I', sector, 0x24)[0] != _VTOC_SECTOR_SIZE):
+        return []
+
+    # PDINFO's VTOC pointer is in bytes relative to the MBR partition.
+    # Each VTOC slice's starting sector is absolute on the disk.
+    offset, length = struct.unpack_from('<IH', sector, 0x54)
+    if (offset < pdinfo_offset or offset + length > parent_size
+            or length < _VTOC_HEADER_SIZE + _VTOC_SLICE.size
+            or length > _VTOC_SECTOR_SIZE):
+        return []
+    stream.seek(start + offset)
+    vtoc = stream.read(length)
+    if len(vtoc) != length or struct.unpack_from('<I', vtoc)[0] != _VTOC_MAGIC:
+        return []
+    count = struct.unpack_from('<H', vtoc, 0x10)[0]
+    if (not 1 < count <= _VTOC_MAX_SLICES
+            or _VTOC_HEADER_SIZE + count * _VTOC_SLICE.size > length):
+        return []
+
+    entries = list(_VTOC_SLICE.iter_unpack(
+        vtoc[_VTOC_HEADER_SIZE:_VTOC_HEADER_SIZE + count * _VTOC_SLICE.size]))
+    tag, flags, first, sectors = entries[0]
+    if (tag != 5 or not flags & _VTOC_VALID or first * _VTOC_SECTOR_SIZE != start
+            or sectors * _VTOC_SECTOR_SIZE != parent_size):
+        return []
+
+    partitions = []
+    for slot, (tag, flags, first, sectors) in enumerate(entries[1:], start=1):
+        if not sectors or not flags & _VTOC_VALID or tag == 5:
+            continue
+        slice_start = first * _VTOC_SECTOR_SIZE
+        slice_size = sectors * _VTOC_SECTOR_SIZE
+        if slice_start < start or slice_start + slice_size > start + parent_size:
+            return []
+        declared_type = partition_type_metadata('interactive_vtoc', f'{tag:x}')
+        partition = {
+            'index': slot,
+            'vtoc_slice': slot,
+            'vtoc_flags': flags,
+            'mbr_partition_index': parent['index'],
+            'partition_type': declared_type,
+            'description': declared_type['description'],
+            'start_sector': first,
+            'size_sectors': sectors,
+            'start_byte': slice_start,
+            'size_bytes': slice_size,
+            'filesystem': 'unknown',
+        }
+        if flags & _VTOC_UNMOUNTABLE or tag in _VTOC_RAW_TAGS:
+            partition['extraction_skip_reason'] = 'INTERACTIVE UNIX VTOC declares a raw slice.'
+        partitions.append(partition)
+
+    ordered = sorted(partitions, key=lambda part: part['start_byte'])
+    if any(a['start_byte'] + a['size_bytes'] > b['start_byte']
+           for a, b in zip(ordered, ordered[1:], strict=False)):
+        return []
+
+    available = []
+    for part in partitions:
+        capture_size = image_size - part['start_byte']
+        if capture_size <= 0:
+            continue
+        if capture_size < part['size_bytes']:
+            part['declared_size_bytes'] = part['size_bytes']
+            part['size_bytes'] = capture_size
+        available.append(part)
+    return available
+
+
+def _expand_interactive_vtoc(input_path: Path, partitions: list[dict]) -> list[dict]:
+    """Expand validated Unix containers, retaining MBR entries on other layouts."""
+    result = []
+    image_size = input_path.stat().st_size
+    next_index = max(part['index'] for part in partitions) + 1
+    with input_path.open('rb') as stream:
+        for part in partitions:
+            slices = []
+            if part['type'].lower().removeprefix('0x').lstrip('0') == '63':
+                slices = _read_interactive_vtoc(stream, part, image_size)
+            if not slices:
+                result.append(part)
+                continue
+            if len(partitions) > 1:
+                # The original slice number remains available in vtoc_slice.
+                for index, slice_part in enumerate(slices, start=next_index):
+                    slice_part['index'] = index
+                next_index += len(slices)
+            result.extend(slices)
+    return result
+
+
 def detect_partitions_sfdisk(input_path: Path, *, timeout: int = 30) -> dict:
     """
     Detect partitions using sfdisk (handles MBR and GPT).
@@ -1631,6 +1747,10 @@ def detect_partitions_sfdisk(input_path: Path, *, timeout: int = 30) -> dict:
                     dropped_partitions.extend(partitions)
                     partitions = []
                     break
+
+        if (table_type == 'dos' and sector_size == _VTOC_SECTOR_SIZE
+                and any(p['type'].lower().removeprefix('0x').lstrip('0') == '63' for p in partitions)):
+            partitions = _expand_interactive_vtoc(input_path, partitions)
 
         result_dict = {
             'success': len(partitions) > 0,

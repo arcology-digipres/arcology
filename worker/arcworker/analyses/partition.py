@@ -44,10 +44,13 @@ def _partition_download_filename(artefact_label: str, index: int, suffix: str) -
 
 def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str) -> None:
     declared_type = partition.get('partition_type', {})
-    riscix_type = declared_type.get('value') if declared_type.get('scheme') == 'riscix' else None
+    scheme = declared_type.get('scheme')
+    if scheme == 'interactive_vtoc' and partition.get('extraction_skip_reason'):
+        return
+    riscix_type = declared_type.get('value') if scheme == 'riscix' else None
     previous_fs = partition.get('filesystem', 'unknown')
     torch_size = (partition.get('declared_size_bytes')
-                  if declared_type.get('scheme') == 'torch' else None)
+                  if scheme == 'torch' else None)
     decision = identify_filesystem(image_path, hints=(
         *partition.get('filesystem_hints', ()), previous_fs, filesystem_hint,
     ), declared_torch_size=torch_size)
@@ -65,14 +68,17 @@ def _identify_partition(partition: dict, image_path: Path, filesystem_hint: str)
             and decision.selected and decision.selected.level >= EvidenceLevel.SIGNATURE
             and decision.status == 'identified'):
         partition.pop('extraction_skip_reason', None)
-    if (declared_type.get('scheme') == 'torch' and decision.status == 'unknown'
+    if (scheme == 'torch' and decision.status == 'unknown'
             and not partition.get('extraction_skip_reason')):
         partition['extraction_skip_reason'] = (
             'Torch partition contents were not identified as a supported filesystem.')
-    if (declared_type.get('scheme') == 'unixpc' and decision.status == 'unknown'
+    if (scheme == 'unixpc' and decision.status == 'unknown'
             and not partition.get('extraction_skip_reason')):
         partition['extraction_skip_reason'] = (
             'UNIX PC partition contents were not identified as a supported filesystem.')
+    if scheme == 'interactive_vtoc' and decision.status == 'unknown':
+        partition['extraction_skip_reason'] = (
+            'Unix VTOC slice contents were not identified as a supported filesystem.')
     # A declaration's old filesystem caption must not outlive contradictory
     # byte evidence. Prefer the probed format (including its ADFS subformat).
     if decision.filesystem != previous_fs or (decision.selected and decision.selected.container_format):
@@ -147,7 +153,8 @@ def probe_disk_layout(input_path: Path, filesystem_hint: str = '', *,
             except subprocess.TimeoutExpired:
                 sfdisk_result = {'success': False, 'error': 'Partition table probe timed out'}
             if sfdisk_result['success'] and any(
-                p['start_byte'] <= 0 or p['start_byte'] + p['size_bytes'] > size
+                p['start_byte'] <= 0
+                or p['start_byte'] + p.get('declared_size_bytes', p['size_bytes']) > size
                 for p in sfdisk_result['partitions']
             ):
                 sfdisk_result = {**sfdisk_result, 'success': False, 'incomplete': True}
