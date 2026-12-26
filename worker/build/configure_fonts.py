@@ -13,6 +13,7 @@ from arcology_shared.fontconfig import (
     MAPPING_FILENAMES,
     collect_aliases,
     drawfile_face_family,
+    drawfile_face_name,
     fontconfig_family_key,
     mapped_font_faces,
     write_config,
@@ -98,20 +99,40 @@ def configured_font_aliases(installed: set[str]) -> set[str]:
     return aliases
 
 
+def configured_font_roots(font_dir: Path) -> list[Path]:
+    roots = [Path(part) for part in os.environ.get('RISCOS_IMPRESSION_FONT_DIR', '').split(os.pathsep) if part]
+    if font_dir not in roots:
+        roots.append(font_dir)
+    return roots
+
+
 def has_usable_fonts(font_dir: Path) -> bool:
     probe = subprocess.run(
         ['fc-scan', str(font_dir)], stdout=subprocess.DEVNULL, check=False,
     )
     if probe.returncode == 0:
         return True
+    roots = configured_font_roots(font_dir)
+    if next(mapped_font_faces(font_dir, search_roots=roots), None) is not None:
+        return True
     if not any((font_dir / name).is_file() for name in MAPPING_FILENAMES):
         return False
 
-    # This probe runs in a short-lived process and can use the same resolver
-    # as the worker, including font files referenced by absolute mappings.
-    from riscos_impression.output.extra_fonts import all_fonts
-    os.environ['RISCOS_IMPRESSION_FONT_DIR'] = str(font_dir)
-    return bool(all_fonts())
+    # Check only mappings from the mount itself. Other roots may supply a
+    # referenced file, but their own mappings must not keep an empty mount active.
+    from riscos_impression.output.ttf_font import TrueTypeFont
+
+    def impression_file(path):
+        try:
+            TrueTypeFont.from_file(path)
+        except Exception:
+            return None
+        return path.name
+
+    return any(
+        next(mapped_font_faces(font_dir / name, impression_file, search_roots=roots), None) is not None
+        for name in MAPPING_FILENAMES if (font_dir / name).is_file()
+    )
 
 
 def register_external_faces(faces, directory):
@@ -155,7 +176,15 @@ def impression_font_aliases():
     # The pinned resolver can load a file through an explicit mapping without
     # making that file's internal names available for lookup. Calling
     # all_fonts() populates the actual lookup table before we snapshot it.
-    extra_fonts.all_fonts()
+    try:
+        extra_fonts.all_fonts()
+    except (OSError, RuntimeError, ValueError) as exc:
+        # An unreadable Impression inventory should not keep the worker
+        # from starting. The resolver sets its cache key before loading.
+        # Clear it so a later attempt cannot read an older lookup table.
+        extra_fonts._LOADED_KEY = None
+        print(f'Could not read Impression font inventory: {exc}', file=sys.stderr)
+        return None
     return sorted(extra_fonts._BY_ALIAS)
 
 
@@ -165,15 +194,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if has_usable_fonts(Path(args[1])) else 1
     font_dir = Path(args[0]) if args else DEFAULT_FONT_DIR
     output_path = Path(args[1]) if len(args) > 1 else DEFAULT_OUTPUT
-    aliases = collect_aliases(font_dir)
     # Impression receives generated defaults first and local overrides last.
     # Use the same root order so later usable mappings win for DrawFile too.
-    roots = [Path(part) for part in os.environ.get('RISCOS_IMPRESSION_FONT_DIR', '').split(os.pathsep)
-             if part] if font_dir == DEFAULT_FONT_DIR else []
-    if font_dir not in roots:
-        roots.append(font_dir)
-    faces = {name.casefold(): path.absolute()
-             for root in roots for name, path, _ in mapped_font_faces(root)}
+    roots = configured_font_roots(font_dir) if font_dir == DEFAULT_FONT_DIR else [font_dir]
+    aliases = collect_aliases(font_dir, search_roots=roots)
+    faces = {drawfile_face_name(name).casefold(): path.absolute()
+             for root in roots for name, path, _ in mapped_font_faces(root, search_roots=roots)}
     extra_font_dir = None
     # fc-cache scans a directory but does not add it to Fontconfig's
     # search paths. Register individual external candidates via a managed

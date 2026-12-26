@@ -298,7 +298,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update && apt-get install -y --no-install-recommends \
         p7zip-full python3 python3-yaml fontforge-nox fontforge-extras fontconfig
-COPY arcology_shared/__init__.py arcology_shared/riscos_text.py /font-tools/arcology_shared/
+COPY arcology_shared/__init__.py arcology_shared/fontconfig.py arcology_shared/riscos_text.py /font-tools/arcology_shared/
 RUN --mount=type=bind,source=worker/build,target=/font-input \
     PYTHONPATH=/font-tools python3 /font-input/collect_fonts.py \
         /font-input/font-archives /font-input/font-mapping.yaml /font-input/font-discs.yaml /font-output

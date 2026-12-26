@@ -12,13 +12,14 @@ Run:
 import importlib.util
 import json
 import os
+import shutil
 import struct
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from worker.build import collect_fonts
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -140,6 +141,7 @@ class TestConfigureFonts(unittest.TestCase):
                 patch.object(collect_fonts, 'convert_native') as convert,
                 patch.object(collect_fonts.subprocess, 'run') as fontconfig,
             ):
+                disc.return_value.image = inputs / 'catalogue.iso'
                 disc.return_value.matches.return_value = True
                 disc.return_value.read.return_value = disc_face
                 fontconfig.return_value.stdout = b'Test Font'
@@ -157,6 +159,94 @@ class TestConfigureFonts(unittest.TestCase):
             shared = mappings['Shared'][0]
             self.assertNotEqual(shared, both)
             self.assertEqual(mappings['Shared'], [shared, *mappings['Both']])
+
+    def test_reads_a_later_copy_of_the_same_disc(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            earlier = root / 'a.iso'
+            later = root / 'b.iso'
+            earlier.touch()
+            later.touch()
+            output = root / 'out'
+            manifest = {'Disc': {'identity': {}, 'fonts': {'Face': {'opentype': 'font.ttf'}}}}
+            with patch.object(collect_fonts, 'Disc') as disc, patch.object(collect_fonts, 'write_preconverted') as write:
+                unreadable, readable = disc.return_value, Mock()
+                readable.image = later
+                unreadable.image = earlier
+                for copy in (unreadable, readable):
+                    copy.matches.return_value = True
+                unreadable.read.return_value = None
+                readable.read.return_value = b'usable'
+                disc.side_effect = [unreadable, readable]
+                collect_fonts.collect(root, {}, manifest, output)
+            self.assertEqual(write.call_args.args[0], b'usable')
+            self.assertIn('Face', json.loads((output / 'drawfile-font-mapping.json').read_text()))
+
+    def test_numbered_outline_requires_the_matching_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            font = root / 'Math'
+            encodings = root / 'Encodings'
+            font.mkdir()
+            encodings.mkdir()
+            (font / 'IntMetric1').write_bytes(b'Math.Regular\0')
+            (font / 'Outlines1').write_bytes(b'FONT')
+            (encodings / 'Base10').write_bytes(b'wrong')
+            native = collect_fonts.NativeTree(root)
+            self.assertEqual(list(native.fonts()), [])
+            (encodings / 'BASE1,fff').write_bytes(b'right')
+            self.assertEqual(dict(native.fonts())['Math.Regular']['base'], 'Encodings/BASE1,fff')
+
+    def test_cross_root_override_is_usable_and_preferred(self):
+        font_dir = Path('/usr/share/fonts/truetype/dejavu')
+        sans = font_dir / 'DejaVuSans.ttf'
+        serif = font_dir / 'DejaVuSerif.ttf'
+        if not (sans.is_file() and serif.is_file()) or importlib.util.find_spec('riscos_impression') is None:
+            self.skipTest('Requires DejaVu fonts and the Impression resolver')
+        from riscos_impression.output.extra_fonts import find_font
+
+        with tempfile.TemporaryDirectory() as tmp:
+            generated = Path(tmp) / 'generated'
+            local = Path(tmp) / 'local'
+            generated.mkdir()
+            local.mkdir()
+            shutil.copyfile(serif, generated / 'default.ttf')
+            shutil.copyfile(sans, generated / 'override.ttf')
+            (generated / 'font-mapping.json').write_text('{"Example.Bold": "default.ttf"}')
+            local_map = local / 'font-mapping.json'
+            local_map.write_text('{"Example.Bold": "override.ttf"}')
+
+            with patch.dict(os.environ, {'RISCOS_IMPRESSION_FONT_DIR': os.pathsep.join(map(str, (generated, local)))}):
+                roots = configure_fonts.configured_font_roots(local)
+                faces = {name: path for root in roots
+                         for name, path, _ in configure_fonts.mapped_font_faces(root, search_roots=roots)}
+                self.assertEqual(faces['Example.Bold'], generated / 'override.ttf')
+                self.assertEqual(find_font('Example.Bold').path, faces['Example.Bold'])
+                self.assertTrue(configure_fonts.has_usable_fonts(local))
+                local_map.write_text('{"Example.Bold": "missing.ttf"}')
+                self.assertFalse(configure_fonts.has_usable_fonts(local))
+
+    def test_collector_separates_exact_drawfile_names_from_impression_keys(self):
+        fonts = Path('/usr/share/fonts/truetype/dejavu')
+        sans = fonts / 'DejaVuSans.ttf'
+        serif = fonts / 'DejaVuSerif.ttf'
+        if not (sans.is_file() and serif.is_file()) or not shutil.which('fc-scan'):
+            self.skipTest('Requires DejaVu fonts and Fontconfig')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'opentype').mkdir()
+            shutil.copyfile(sans, root / 'opentype/Gill.Sans.ttf')
+            shutil.copyfile(serif, root / 'opentype/GillSans.ttf')
+            output = root / 'output'
+            collect_fonts.collect(root, {}, {}, output, {'GillSans': ['Gill.Sans']})
+            impression = json.loads((output / 'font-mapping.json').read_text())
+            drawfile = {name: path for name, path, _ in configure_fonts.mapped_font_faces(output)}
+            self.assertEqual(drawfile['Gill.Sans'].read_bytes(), sans.read_bytes())
+            self.assertEqual(drawfile['GillSans'].read_bytes(), serif.read_bytes())
+            self.assertEqual(impression, {'GillSans': [
+                drawfile['GillSans'].relative_to(output).as_posix(),
+                drawfile['Gill.Sans'].relative_to(output).as_posix(),
+            ]})
 
     def test_registers_a_font_outside_fontconfig_search_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -203,6 +293,19 @@ GillSans:
         ):
             with self.subTest(source=source), self.assertRaises(error):
                 collect_fonts.font_rules(collect_fonts.load_font_yaml(source))
+
+    def test_bad_impression_font_mapping_does_not_abort_inventory(self):
+        if importlib.util.find_spec('riscos_impression') is None:
+            self.skipTest('Requires the Impression resolver')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'font-mapping.json').write_text(
+                '{"Face": "~arcology-missing-user-for-font-tests/font.ttf"}', encoding='utf-8',
+            )
+            with patch.dict(os.environ, {'RISCOS_IMPRESSION_FONT_DIR': str(root)}):
+                self.assertFalse(configure_fonts.has_usable_fonts(root))
+                self.assertIsNone(configure_fonts.impression_font_aliases())
+                self.assertIsNone(configure_fonts.impression_font_aliases())
 
     def test_impression_inventory_excludes_internal_names_of_mapped_only_files(self):
         font = Path('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf')

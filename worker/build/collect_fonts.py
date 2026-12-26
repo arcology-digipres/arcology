@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import re
 import struct
 import subprocess
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from arcology_shared.fontconfig import DRAWFILE_MAPPING_FILENAME
 
 # Bound each font member before asking 7-Zip to extract it into memory.
 # The same limit applies to local font files so both sources behave alike.
@@ -99,8 +101,9 @@ class NativeTree:
                             if not ancestor.is_relative_to(self.root):
                                 break
                             base = next((path.relative_to(self.root).as_posix()
-                                         for path in ancestor.glob('*/[Bb][Aa][Ss][Ee]' + suffix + '*')
-                                         if path.parent.name.casefold() == 'encodings'), None)
+                                         for path in sorted(ancestor.glob('*/[Bb][Aa][Ss][Ee]' + suffix + '*'))
+                                         if path.parent.name.casefold() == 'encodings' and path.is_file()
+                                         and path.name.partition(',')[0].casefold() == f'base{suffix}'), None)
                             if base is not None:
                                 break
                     if base is None:
@@ -172,9 +175,36 @@ def write_preconverted(data, destination):
         raise ValueError('Fontconfig could not identify the face')
 
 
+def impression_mapping(mappings, preferred_names, found):
+    # The pinned Impression resolver strips punctuation and spaces. Assign
+    # each lookup key once so a later spelling cannot override it by accident.
+    groups = {}
+    for name in (*preferred_names, *sorted(mappings, key=str.casefold)):
+        if name not in mappings:
+            continue
+        key = re.sub(r'[^a-z0-9]', '', name.lower())
+        if key:
+            groups.setdefault(key, {})[name] = mappings[name]
+
+    result = {}
+    for group in groups.values():
+        canonical, *others = group
+        paths = group[canonical]
+        exact_names = [name for name in group if name.casefold() in found]
+        if any(group[name][0] != paths[0] for name in others):
+            names = ', '.join(others)
+            first = exact_names[0] if exact_names else canonical
+            print(f'Impression shares one lookup key for {canonical} and {names}. '
+                  f'Trying {first} first.', file=sys.stderr)
+        exact = [found[name.casefold()] for name in exact_names]
+        fallbacks = [path for candidates in group.values() for path in candidates]
+        result[canonical] = list(dict.fromkeys(exact + fallbacks))
+    return result
+
+
 def collect(input_dir, defaults, catalogue, output, alternatives=None, aliases=None):
-    # A disc can be supplied under any filename. Keep one copy per recognised
-    # title and apply catalogue order when building the candidate list below.
+    # A disc can be supplied under any filename. Keep recognised copies in
+    # filename order so a readable copy can replace a damaged one.
     received = {}
     for image in sorted(input_dir.iterdir()):
         if image.suffix.casefold() != '.iso' or not image.is_file():
@@ -188,7 +218,7 @@ def collect(input_dir, defaults, catalogue, output, alternatives=None, aliases=N
         if title is None:
             print(f'Unrecognized font disc: {image.name}', file=sys.stderr)
         else:
-            received.setdefault(title, disc)
+            received.setdefault(title, []).append(disc)
 
     output.mkdir(parents=True, exist_ok=True)
     faces = output / 'catalogue'
@@ -206,8 +236,8 @@ def collect(input_dir, defaults, catalogue, output, alternatives=None, aliases=N
                    if font.is_file() and font.suffix.casefold() in {'.otf', '.ttf'}]
     inputs = [('local preconverted fonts', opentype, ready_faces),
               ('local native fonts', native, list(native.fonts()))]
-    inputs.extend((title, received[title], spec['fonts'].items())
-                  for title, spec in catalogue.items() if title in received)
+    inputs.extend((f'{title} ({disc.image.name})', disc, spec['fonts'].items())
+                  for title, spec in catalogue.items() for disc in received.get(title, ()))
     # Prefer preconverted faces across both input types. Within a format,
     # prefer local copies, then use the order of the discs in the manifest.
     for kind in ('opentype', 'native'):
@@ -257,12 +287,17 @@ def collect(input_dir, defaults, catalogue, output, alternatives=None, aliases=N
         if candidates:
             paths = mappings.setdefault(key, (name, []))[1]
             paths[:] = dict.fromkeys(paths + candidates)
-    # Only the flat JSON and collected fonts are passed to the worker image.
-    # Collected paths are relative to this output directory.
-    (output / 'font-mapping.json').write_text(
-        json.dumps(dict(mappings.values()), indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
-    )
-    print(f'Collected {len(found)} font faces from {len(received)} recognized discs')
+    # DrawFile can distinguish the exact names. Impression needs one
+    # ordered candidate list per normalized key. Both share the font files.
+    drawfile = dict(mappings.values())
+    preferred = (mappings[name.casefold()][0] for name in (*defaults, *(alternatives or {}), *(aliases or {}))
+                 if name.casefold() in mappings)
+    impression = impression_mapping(drawfile, preferred, found)
+    for filename, mapping in ((DRAWFILE_MAPPING_FILENAME, drawfile), ('font-mapping.json', impression)):
+        (output / filename).write_text(
+            json.dumps(mapping, indent=2, ensure_ascii=False) + '\n', encoding='utf-8',
+        )
+    print(f'Collected {len(found)} font faces from {len(received)} recognized disc titles')
 
 
 def font_rules(config):

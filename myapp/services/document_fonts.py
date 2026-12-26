@@ -377,14 +377,14 @@ def _drawfile_families(roots: list[Path]) -> set[str] | None:
     aliases = {
         fontconfig_family_key(alias)
         for root in roots
-        for alias, target in collect_aliases(root, family_for=first_family).items()
+        for alias, target in collect_aliases(root, family_for=first_family, search_roots=roots).items()
         if fontconfig_family_key(target) in installed
     }
     return installed | aliases
 
 
 def _impression_availability(requests, roots):
-    from riscos_impression.output.extra_fonts import find_font
+    from riscos_impression.output import extra_fonts
 
     standard = {name.lower() for name in _STANDARD_PDF_FONTS}
     env_key = 'RISCOS_IMPRESSION_FONT_DIR'
@@ -394,12 +394,18 @@ def _impression_availability(requests, roots):
     os.environ[env_key] = os.pathsep.join(map(str, roots))
     try:
         return {
-            (converter, name, weight, slant): name.lower() in standard or find_font(
+            (converter, name, weight, slant): name.lower() in standard or extra_fonts.find_font(
                 name, bold=weight in {'semibold', 'bold', 'extrabold', 'black'},
                 italic=slant in {'italic', 'oblique'},
             ) is not None
             for converter, name, weight, slant in requests
         }
+    except (OSError, RuntimeError, ValueError):
+        # The resolver can reject local configuration. Standard PDF fonts
+        # are still known, but availability of external faces is unknown.
+        # A failed load has already marked these roots as cached.
+        extra_fonts._LOADED_KEY = None
+        return {request: True if request[1].lower() in standard else None for request in requests}
     finally:
         if previous is None:
             os.environ.pop(env_key, None)
@@ -456,12 +462,16 @@ def _font_availability(rows, roots, manifest_found, draw_families, worker_famili
             # Fontconfig compares family names case-insensitively and ignores
             # spaces, so DejaVuSans and DejaVu Sans refer to the same family.
             normalised = {fontconfig_family_key(family) for family in families}
+            # The renderer first checks its exact face inventory, which
+            # preserves spaces. Fontconfig's blank-insensitive comparison
+            # applies only after the renderer has selected a family.
+            exact_families = {family.casefold() for family in families}
             for request in drawfile:
                 family = fontconfig_family_key(drawfile_face_name(request[1]).split('.', 1)[0])
                 # A full-face scan alias can exist even when the renderer's
                 # usual family-prefix fallback cannot resolve the name.
-                exact = fontconfig_family_key(drawfile_face_family(request[1]))
-                if exact in normalised or family in normalised:
+                exact = drawfile_face_family(request[1]).casefold()
+                if exact in exact_families or family in normalised:
                     available[request] = True
                 elif worker_families is not None:
                     available[request] = False

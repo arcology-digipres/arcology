@@ -254,7 +254,12 @@ Edit `worker/build/font-mapping.yaml` to change the worker's font mappings.
 Each key is a complete RISC OS face name. List equivalent names under
 `aliases`, alternate collected faces under `try_faces`, and installed
 fallback files under `files`. Family names and references are in comments.
-The builder generates the flat JSON map used by Impression and DrawFile.
+The builder generates separate flat JSON maps over the same font files.
+DrawFile keeps exact face names. Impression ignores punctuation and spaces,
+so equivalent lookup keys share one list. For a collision, the builder tries
+collected exact copies before fallbacks. Within each group, names with
+explicit file lists come first, then names with alternate faces, then aliases,
+then other collected spellings. The builder reports different first choices.
 
 For a requested face, the worker tries candidates in this order.
 

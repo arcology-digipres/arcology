@@ -15,9 +15,11 @@ import re
 from collections.abc import Callable
 from functools import cache
 from pathlib import Path
+from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 MAPPING_FILENAMES = ('font-mapping.json', 'fonts.json')
+DRAWFILE_MAPPING_FILENAME = 'drawfile-font-mapping.json'
 
 
 class _FcFontSet(ct.Structure):
@@ -85,7 +87,7 @@ def font_family(path: Path) -> str | None:
     return families[0] if families else None
 
 
-def _candidate_paths(font_dir: Path, mapping_path: Path, candidate: str) -> list[Path]:
+def _candidate_paths(mapping_path: Path, candidate: str, search_roots) -> list[Path]:
     try:
         raw = Path(candidate).expanduser()
     except RuntimeError:
@@ -93,32 +95,38 @@ def _candidate_paths(font_dir: Path, mapping_path: Path, candidate: str) -> list
     if raw.is_absolute():
         return [raw]
     # Match riscos-impression's lookup order: relative to the mapping file
-    # first, then relative to the font root.
-    return [mapping_path.parent / raw, font_dir / raw]
+    # first, then look in all configured directories in root order.
+    return [mapping_path.parent / raw, *(root / raw for root in search_roots if root.is_dir())]
 
 
 def collect_aliases(
     font_dir: Path,
     family_for: Callable[[Path], str | None] = font_family,
+    *, search_roots=None,
 ) -> dict[str, str]:
     """Return ``{RISC OS family prefix: candidate font family}`` mappings."""
     aliases: dict[str, str] = {}
     # DrawFile's legacy fallback uses the first dotted component. The
     # separate per-file rules below also support complete face names.
-    for name, _, actual in mapped_font_faces(font_dir, family_for):
+    for name, _, actual in mapped_font_faces(font_dir, family_for, search_roots=search_roots):
         family = name.split('.', 1)[0].strip()
         if family and actual.casefold() != family.casefold():
             aliases.setdefault(family, actual)
     return aliases
 
 
-def mapped_font_faces(font_dir: Path, family_for=font_family):
+def mapped_font_faces(font_dir: Path, family_for=font_family, *, search_roots=None):
     """Yield each full name, its first usable file, and the file's family."""
-    # With a directory input, use the renderer's recognized map filenames.
-    # An explicit file input is also accepted for callers testing a map.
-    mapping_paths = [font_dir] if font_dir.is_file() else [
-        font_dir / filename for filename in MAPPING_FILENAMES
-    ]
+    search_roots = (font_dir,) if search_roots is None else search_roots
+    drawfile_mapping = font_dir / DRAWFILE_MAPPING_FILENAME
+    if font_dir.is_file():
+        mapping_paths = [font_dir]
+    elif drawfile_mapping.is_file():
+        # The generated DrawFile map preserves names that Impression's
+        # punctuation-insensitive resolver treats as the same face.
+        mapping_paths = [drawfile_mapping]
+    else:
+        mapping_paths = [font_dir / filename for filename in MAPPING_FILENAMES]
     for mapping_path in mapping_paths:
         if mapping_path.suffix.lower() != '.json' or not mapping_path.is_file():
             continue
@@ -140,7 +148,7 @@ def mapped_font_faces(font_dir: Path, family_for=font_family):
                 if not isinstance(candidate, str):
                     continue
                 actual = None
-                for path in _candidate_paths(font_dir, mapping_path, candidate):
+                for path in _candidate_paths(mapping_path, candidate, search_roots):
                     if not path.is_file():
                         continue
                     actual = family_for(path)
@@ -160,7 +168,10 @@ def drawfile_face_name(name: str) -> str:
 
 
 def drawfile_face_family(name: str) -> str:
-    return f'Arcology face {drawfile_face_name(name).casefold()}'
+    # Fontconfig ignores blanks in family names. Escape the face key so
+    # two exact names that differ by a space can still use separate files.
+    face = quote(drawfile_face_name(name).casefold())
+    return f'Arcology face {face}'
 
 
 def write_config(aliases: dict[str, str], output_path: Path, faces=None, extra_font_dir: Path | None = None) -> None:
