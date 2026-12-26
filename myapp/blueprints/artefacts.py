@@ -3651,14 +3651,13 @@ def move(item_id=None, artefact_id=None):
 
     try:
         validate_artefact_move(artefact, target_item, current_user)
+        old_item_name = artefact.item.name
+        move_artefact_to_item(artefact, target_item)
     except ArtefactMoveError as e:
         if e.code == 'source_forbidden':
             abort(403)
         flash(str(e), 'warning' if e.code == 'same_item' else 'danger')
         return _redirect_to_artefact_view(artefact)
-
-    old_item_name = artefact.item.name
-    move_artefact_to_item(artefact, target_item)
 
     flash(f'Artefact "{artefact.label}" moved from "{old_item_name}" to "{target_item.name}".', 'success')
     return _redirect_to_artefact_view(artefact)

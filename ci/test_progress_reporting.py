@@ -83,6 +83,41 @@ class _ApiBase(unittest.TestCase):
         return {'X-API-Key': _WORKER_KEY, 'Content-Type': 'application/json'}
 
 
+class TestSQLiteProgressMigration(unittest.TestCase):
+    def test_migration_preserves_derived_artefact_reference(self):
+        from importlib import import_module
+        from alembic.migration import MigrationContext
+        from alembic.operations import Operations
+        from sqlalchemy import create_engine
+
+        migration = import_module('migrations.versions.20261226_160000_widen_analysis_progress_counters')
+        engine = create_engine('sqlite://')
+        self.addCleanup(engine.dispose)
+        with engine.begin() as connection:
+            connection.exec_driver_sql('PRAGMA foreign_keys=ON')
+            connection.exec_driver_sql(
+                'CREATE TABLE analyses (id INTEGER PRIMARY KEY, progress_current INTEGER, progress_total INTEGER)'
+            )
+            connection.exec_driver_sql(
+                'CREATE TABLE artefacts (id INTEGER PRIMARY KEY, derived_from_analysis_id INTEGER '
+                'REFERENCES analyses(id) ON DELETE SET NULL)'
+            )
+            connection.exec_driver_sql('INSERT INTO analyses VALUES (1, 6094323712, 8455200768)')
+            connection.exec_driver_sql('INSERT INTO artefacts VALUES (1, 1)')
+
+            with Operations.context(MigrationContext.configure(connection)):
+                for migrate in (migration.upgrade, migration.downgrade):
+                    migrate()
+                    self.assertEqual(
+                        connection.exec_driver_sql('SELECT derived_from_analysis_id FROM artefacts').scalar_one(),
+                        1,
+                    )
+                    self.assertEqual(
+                        connection.exec_driver_sql('SELECT progress_current, progress_total FROM analyses').one(),
+                        (6_094_323_712, 8_455_200_768),
+                    )
+
+
 class TestProgressUpdate(_ApiBase):
     def test_progress_update_stamps_and_completion_clears(self):
         from myapp.database import Analysis
@@ -92,18 +127,21 @@ class TestProgressUpdate(_ApiBase):
             aid = a.id
             self.assertIsNone(a.progress_updated_at)
 
+            current, total = 6_094_323_712, 8_455_200_768
             resp = self.client.put(
                 f'/api/analysis/{aid}',
-                json={'progress_message': 'Hashing extracted files',
-                      'progress_current': 7, 'progress_total': 20},
+                json={'progress_message': 'Scanning historical partition tables',
+                      'progress_current': current, 'progress_total': total},
                 headers=self._worker_headers(),
             )
             self.assertEqual(resp.status_code, 200)
 
             a = self.db.session.get(Analysis, aid)
-            self.assertEqual(a.progress_message, 'Hashing extracted files')
-            self.assertEqual(a.progress_current, 7)
-            self.assertEqual(a.progress_total, 20)
+            self.assertEqual(resp.json['progress_current'], current)
+            self.assertEqual(resp.json['progress_total'], total)
+            self.assertEqual(a.progress_message, 'Scanning historical partition tables')
+            self.assertEqual(a.progress_current, current)
+            self.assertEqual(a.progress_total, total)
             self.assertIsNotNone(a.progress_updated_at)  # server-stamped
 
             # Completion clears the live-progress fields.

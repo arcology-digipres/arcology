@@ -15,7 +15,7 @@ import shutil
 from collections import defaultdict
 from dataclasses import dataclass
 from flask import current_app
-from sqlalchemy import or_, select
+from sqlalchemy import or_, select, text
 from sqlalchemy.orm import joinedload
 from arcology_shared.enums import ArtefactType
 from arcology_shared.hints import HintKey
@@ -811,15 +811,56 @@ def validate_artefact_move(artefact, target_item, user, *, sees_all: bool = Fals
         raise ArtefactMoveError('same_item', 'Artefact is already in that item')
 
 
+_ITEM_DELETE_MOVE_LOCK = 0x49444D56  # 'IDMV'
+
+
+def _lock_item_deletion_scope(*, exclusive=False):
+    # An item deletion locks the whole artefact scope. Exclude moves and
+    # direct artefact deletions, which can lock overlapping rows in a
+    # different order. Moves and direct artefact deletions can still overlap.
+    if db.session.get_bind().dialect.name == 'postgresql':
+        statement = (
+            'SELECT pg_advisory_xact_lock(:namespace, 0)' if exclusive
+            else 'SELECT pg_advisory_xact_lock_shared(:namespace, 0)'
+        )
+        db.session.execute(text(statement), {'namespace': _ITEM_DELETE_MOVE_LOCK})
+
+
+def artefact_item_pending_deletion(artefact_id):
+    """Check the owning item and the owners of any derived artefact ancestors."""
+    ancestry = (
+        select(Artefact.item_id, Artefact.parent_artefact_id).where(Artefact.id == artefact_id)
+        .cte('artefact_item_ancestry', recursive=True)
+    )
+    ancestry = ancestry.union(
+        select(Artefact.item_id, Artefact.parent_artefact_id)
+        .join(ancestry, Artefact.id == ancestry.c.parent_artefact_id)
+    )
+    return db.session.scalar(select(
+        select(Item.id).join(ancestry, Item.id == ancestry.c.item_id)
+        .where(Item.pending_deletion.is_(True)).exists()
+    ))
+
+
+def _check_move_sources(artefact_scope):
+    # Check current database state after the advisory wait. In particular,
+    # a legacy derived artefact can belong to a different, pending item.
+    source_items = select(Artefact.item_id).where(artefact_scope)
+    pending_source = select(Item.id).where(Item.id.in_(source_items), Item.pending_deletion.is_(True))
+    if db.session.scalar(select(pending_source.exists())):
+        raise ArtefactMoveError('pending_deletion', 'Cannot move artefacts from an item being deleted')
+
 def _lock_move_destination(item):
     """Serialize moves into an item's slug namespace until commit.
 
     NO KEY UPDATE protects the namespace without blocking the foreign-key
     KEY SHARE locks needed when another move updates an artefact's item_id.
     """
-    db.session.execute(
-        select(Item.id).where(Item.id == item.id).with_for_update(key_share=True)
-    ).one()
+    if db.session.scalar(
+        select(Item.id).where(Item.id == item.id, Item.pending_deletion.is_(False))
+        .with_for_update(key_share=True)
+    ) is None:
+        raise ArtefactMoveError('pending_deletion', 'The target item is no longer available')
 
 
 def move_artefact_to_item(artefact, new_item):
@@ -834,6 +875,14 @@ def move_artefact_to_item(artefact, new_item):
     if artefact.item_id == new_item.id:
         raise ValueError('Artefact is already in this item')
 
+    _lock_item_deletion_scope()
+    if db.session.scalar(
+        select(Artefact.id).where(Artefact.id == artefact.id, Artefact.pending_deletion.is_(False))
+    ) is None:
+        raise ArtefactMoveError('pending_deletion', 'The source artefact is no longer available')
+    _check_move_sources(or_(
+        Artefact.id == artefact.id, Artefact.id.in_(derived_artefact_id_query([artefact.id])),
+    ))
     _lock_move_destination(new_item)
 
     def _update_item_id(art, target_item_id):
@@ -911,6 +960,7 @@ def move_artefacts_to_item(source_item, target_item, artefact_uuids, user,
     through the shared ``ensure_unique_slug`` algorithm, avoiding the
     per-artefact existence queries used by the interactive single-move path.
     """
+    _lock_item_deletion_scope()
     _lock_move_destination(target_item)
     roots = selected_root_artefacts(
         source_item, artefact_uuids, user, sees_all=sees_all, lock=True,
@@ -924,9 +974,11 @@ def move_artefacts_to_item(source_item, target_item, artefact_uuids, user,
         select(Artefact.id).where(Artefact.parent_artefact_id == descendants.c.id)
     )
     descendant_ids = list(db.session.scalars(select(descendants.c.id)))
+    move_scope = Artefact.id.in_(root_ids + descendant_ids)
+    _check_move_sources(move_scope)
     moved = list(db.session.scalars(
         select(Artefact)
-        .where(Artefact.id.in_(root_ids + descendant_ids))
+        .where(move_scope)
         .order_by(Artefact.id)
     ))
 
@@ -1443,22 +1495,29 @@ def _cancel_pending_subtree_analyses(artefact_ids, *, reason):
 def mark_item_pending_deletion(item, *, commit=False):
     """Flag *item* and its whole descendant subtree pending_deletion.
 
-    One bulk UPDATE — cheap, so the web request returns immediately while the
-    task runner does the heavy row deletion.  Also fails any PENDING analyses in
-    the subtree so the worker stops being handed the dying artefacts.
+    Hold the artefact row locks through cancellation so worker requests that
+    reached the subtree first commit before the sweep. Later requests see the
+    item flag after acquiring their artefact lock. The task runner performs
+    the physical deletion.
     """
+    _lock_item_deletion_scope(exclusive=True)
     all_item_ids = _collect_all_item_ids(item)
     Item.query.filter(Item.id.in_(all_item_ids)).update(
         {Item.pending_deletion: True}, synchronize_session=False)
-    _cancel_pending_subtree_analyses(
-        _collect_item_artefact_ids(all_item_ids),
-        reason='cancelled: item is being deleted')
+    artefact_ids = _collect_item_artefact_ids(all_item_ids)
+    if artefact_ids and db.session.get_bind().dialect.name == 'postgresql':
+        artefact_ids = db.session.scalars(
+            select(Artefact.id).where(Artefact.id.in_(artefact_ids))
+            .order_by(Artefact.id).with_for_update(key_share=True)
+        ).all()
+    _cancel_pending_subtree_analyses(artefact_ids, reason='cancelled: item is being deleted')
     if commit:
         db.session.commit()
 
 
 def mark_artefact_pending_deletion(artefact, *, commit=False):
     """Flag *artefact* and its derived subtree pending_deletion (see above)."""
+    _lock_item_deletion_scope()
     all_ids = [artefact.id] + get_all_derived_artefact_ids(artefact)
     Artefact.query.filter(Artefact.id.in_(all_ids)).update(
         {Artefact.pending_deletion: True}, synchronize_session=False)
